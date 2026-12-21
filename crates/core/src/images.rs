@@ -15,12 +15,45 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// YouTube, dan program ini tidak mengambil alamat lain atas dasar jawaban itu.
 const HOSTS: [&str; 3] = ["googleusercontent.com", "ggpht.com", "ytimg.com"];
 
+/// Sisi gambar paling besar yang diminta dari server.
+const MAX_SIDE: u32 = 2048;
+
 /// Alamat gambar yang sama, dengan lebar dan tinggi paling besar `pixels`.
 ///
 /// Server gambar Google menerima ukuran di ujung alamat, misalnya
 /// `=w120-h120-l90-rj`. Alamat yang bentuknya lain dikembalikan apa adanya,
 /// termasuk gambar video dari `i.ytimg.com`, yang ukurannya sudah tetap.
 pub fn sized(url: &str, pixels: u32) -> String {
+    let pixels = pixels.clamp(1, MAX_SIDE);
+    rewrite(url, |_, _| pixels)
+}
+
+/// Alamat gambar yang sama, dengan sisi terpendek `pixels`. Dipakai untuk
+/// gambar yang akan dipotong menjadi persegi: foto penyanyi yang melebar tetap
+/// tajam di sisi pendeknya.
+pub fn covering(url: &str, pixels: u32) -> String {
+    let pixels = pixels.clamp(1, MAX_SIDE);
+    let (mut width, mut height) = (0, 0);
+    rewrite(url, |side, value| {
+        match side {
+            "w" => width = value,
+            "h" => height = value,
+            _ => {}
+        }
+        value
+    });
+    let shorter = width.min(height);
+    if shorter == 0 || width == height {
+        return sized(url, pixels);
+    }
+    let scale = |value: u32| (u64::from(value) * u64::from(pixels) / u64::from(shorter)).clamp(1, u64::from(MAX_SIDE)) as u32;
+    rewrite(url, |side, value| if side == "s" { pixels } else { scale(value) })
+}
+
+/// Mengganti angka ukuran (`w`, `h`, `s`) di ujung alamat gambar Google.
+/// `size_for` menerima huruf sisinya dan angka lama, lalu mengembalikan angka
+/// baru.
+fn rewrite(url: &str, mut size_for: impl FnMut(&str, u32) -> u32) -> String {
     let resizable = host_of(url).is_some_and(|host| is_under(host, HOSTS[0]) || is_under(host, HOSTS[1]));
     let Some((base, options)) = url.rsplit_once('=') else {
         return url.to_owned();
@@ -32,14 +65,16 @@ pub fn sized(url: &str, pixels: u32) -> String {
     let mut changed = false;
     let options: Vec<String> = options
         .split('-')
-        .map(|option| match (option.get(..1), option.get(1..)) {
-            (Some(side @ ("w" | "h" | "s")), Some(digits))
-                if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) =>
-            {
-                changed = true;
-                format!("{side}{pixels}")
+        .map(|option| {
+            let side = option.get(..1).filter(|side| matches!(*side, "w" | "h" | "s"));
+            let value = option.get(1..).filter(|digits| digits.len() <= 5).and_then(|digits| digits.parse::<u32>().ok());
+            match (side, value) {
+                (Some(side), Some(value)) => {
+                    changed = true;
+                    format!("{side}{}", size_for(side, value))
+                }
+                _ => option.to_owned(),
             }
-            _ => option.to_owned(),
         })
         .collect();
     if changed { format!("{base}={}", options.join("-")) } else { url.to_owned() }
@@ -106,12 +141,43 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_short_side_sharp() {
+        // Persegi: sama dengan `sized`.
+        assert_eq!(
+            covering("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", 256),
+            "https://lh3.googleusercontent.com/abc=w256-h256-l90-rj"
+        );
+        // Melebar: sisi pendeknya yang menjadi 256.
+        assert_eq!(
+            covering("https://lh3.googleusercontent.com/abc=w1440-h600-p-l90-rj", 256),
+            "https://lh3.googleusercontent.com/abc=w614-h256-p-l90-rj"
+        );
+        // Meninggi.
+        assert_eq!(
+            covering("https://lh3.googleusercontent.com/abc=w300-h600-l90-rj", 100),
+            "https://lh3.googleusercontent.com/abc=w100-h200-l90-rj"
+        );
+        // Permintaan raksasa dibatasi.
+        assert_eq!(
+            covering("https://lh3.googleusercontent.com/abc=w4000-h10-l90-rj", 2000),
+            "https://lh3.googleusercontent.com/abc=w2048-h2000-l90-rj"
+        );
+        assert_eq!(
+            sized("https://lh3.googleusercontent.com/abc=w10-h10", 999_999),
+            "https://lh3.googleusercontent.com/abc=w2048-h2048"
+        );
+        assert_eq!(covering("https://yt3.ggpht.com/abc=s88-c-k", 176), "https://yt3.ggpht.com/abc=s176-c-k");
+        assert_eq!(covering("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg", 176), "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg");
+    }
+
+    #[test]
     fn leaves_other_addresses_alone() {
         for url in [
             "https://i.ytimg.com/vi/abcdefghijk/sddefault.jpg?sqp=-oaymwEWCJADEOEB&rs=AMzJL3k",
             "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg",
             "https://lh3.googleusercontent.com/abc",
             "https://lh3.googleusercontent.com/abc=l90-rj",
+            "https://lh3.googleusercontent.com/abc=w99999999999",
             "https://example.com/abc=w120-h120",
             "bukan alamat",
             "",

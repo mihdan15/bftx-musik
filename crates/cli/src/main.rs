@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_core::decode::{AudioSource, DecodeReport};
-use bftx_musik_core::model::{ResolveSource, Resolved, Song, is_video_id};
+use bftx_musik_core::model::{Card, Link, Page, ResolveSource, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 use bftx_musik_core::output::Output;
 use bftx_musik_core::{Engine, Error};
 
@@ -17,7 +17,9 @@ const HELP: &str = "\
 Pemakaian: bftx-musik-cli <perintah> [pilihan] <lagu>
 
 Perintah:
-  cari <kata kunci>           Cari lagu di YouTube Music
+  cari <kata kunci>           Cari lagu, album, penyanyi, atau playlist di YouTube Music
+  beranda                     Tampilkan rak-rak beranda
+  buka <ID halaman>           Buka halaman album, playlist, atau penyanyi
   alamat <lagu>               Tampilkan format audio yang dipilih untuk sebuah lagu
   periksa <lagu atau berkas>  Dekode seluruh lagu tanpa suara dan tampilkan hasil ukurnya
   putar <lagu>                Putar lagu
@@ -25,8 +27,12 @@ Perintah:
 <lagu> adalah ID video 11 karakter atau kata kunci. Kata kunci memakai hasil
 pencarian pertama.
 
+<ID halaman> tampil di hasil cari dan beranda. ID album berawalan MPREb_,
+playlist berawalan VL, dan penyanyi berawalan UC.
+
 Pilihan:
-  --json            Keluaran JSON (cari, alamat, periksa)
+  --json            Keluaran JSON (cari, beranda, buka, alamat, periksa)
+  --jenis <jenis>   Yang dicari oleh cari: lagu, album, penyanyi, atau playlist. Bawaan lagu
   --ytdlp           Cari alamat audio lewat yt-dlp, bukan langsung ke YouTube
   --volume <0-100>  Volume awal untuk putar. Bawaan 60
   --mulai <detik>   Mulai memutar dari detik ini
@@ -73,13 +79,26 @@ impl From<&str> for Failure {
 
 type Outcome<T = ()> = Result<T, Failure>;
 
+/// Berapa kartu pertama tiap rak dan lagu pertama tiap halaman yang
+/// ditampilkan. Keluaran JSON memuat semuanya.
+const SHOWN: usize = 5;
+
+/// Yang dicari oleh perintah `cari`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Songs,
+    Links(SearchKind),
+}
+
 struct Options {
     json: bool,
     ytdlp: bool,
+    wanted: Wanted,
     /// Volume awal, 0 sampai 100.
     volume: u8,
     start: Option<Duration>,
-    /// Kata-kata setelah perintah: kata kunci, ID lagu, atau letak berkas.
+    /// Kata-kata setelah perintah: kata kunci, ID lagu, ID halaman, atau
+    /// letak berkas.
     words: Vec<String>,
 }
 
@@ -97,6 +116,8 @@ fn run() -> Outcome {
     let (command, options) = parse_args(std::env::args().skip(1))?;
     match command.as_str() {
         "cari" => search(&options),
+        "beranda" => home(&options),
+        "buka" => open_page(&options),
         "alamat" => address(&options),
         "periksa" => check(&options),
         "putar" => play(&options),
@@ -110,7 +131,8 @@ fn run() -> Outcome {
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Outcome<(String, Options)> {
     let mut command = None;
-    let mut options = Options { json: false, ytdlp: false, volume: 60, start: None, words: Vec::new() };
+    let mut options =
+        Options { json: false, ytdlp: false, wanted: Wanted::Songs, volume: 60, start: None, words: Vec::new() };
 
     while let Some(arg) = args.next() {
         if let Some(flag) = arg.strip_prefix("--") {
@@ -118,6 +140,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Outcome<(String, Option
                 "json" => options.json = true,
                 "ytdlp" => options.ytdlp = true,
                 "help" => command = Some("bantuan".to_owned()),
+                "jenis" => {
+                    let value = args.next().unwrap_or_default();
+                    options.wanted =
+                        parse_wanted(&value).ok_or("--jenis butuh salah satu dari: lagu, album, penyanyi, playlist")?;
+                }
                 "volume" => {
                     let value = args.next().unwrap_or_default();
                     options.volume = parse_volume(&value).ok_or("--volume butuh angka 0 sampai 100")?;
@@ -136,6 +163,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Outcome<(String, Option
     }
 
     Ok((command.unwrap_or_else(|| "bantuan".to_owned()), options))
+}
+
+fn parse_wanted(text: &str) -> Option<Wanted> {
+    match text {
+        "lagu" => Some(Wanted::Songs),
+        "album" => Some(Wanted::Links(SearchKind::Albums)),
+        "penyanyi" => Some(Wanted::Links(SearchKind::Artists)),
+        "playlist" => Some(Wanted::Links(SearchKind::Playlists)),
+        _ => None,
+    }
 }
 
 fn parse_volume(text: &str) -> Option<u8> {
@@ -179,8 +216,38 @@ fn resolve(engine: &Engine, video_id: &str, options: &Options) -> Outcome<(Resol
 fn search(options: &Options) -> Outcome {
     let query = query(options)?;
     let engine = Engine::new();
+    let kind = match options.wanted {
+        Wanted::Songs => return search_songs(&engine, &query, options),
+        Wanted::Links(kind) => kind,
+    };
+    let noun = match kind {
+        SearchKind::Albums => "album",
+        SearchKind::Artists => "penyanyi",
+        SearchKind::Playlists => "playlist",
+    };
     let started = Instant::now();
-    let songs = engine.search_songs(&query)?;
+    let links = engine.search_links(&query, kind)?;
+    let took = started.elapsed();
+
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&links)?);
+        return Ok(());
+    }
+    if links.is_empty() {
+        println!("Tidak ada {noun} untuk \"{query}\".");
+        return Ok(());
+    }
+    for (index, link) in links.iter().enumerate() {
+        println!("{:>2}. {}", index + 1, link.title);
+        println!("    {}", link_details(link));
+    }
+    println!("\n{} {noun} dalam {} ms. {}.", links.len(), took.as_millis(), image_summary(links.iter().map(|link| link.thumbnail.as_deref())));
+    Ok(())
+}
+
+fn search_songs(engine: &Engine, query: &str, options: &Options) -> Outcome {
+    let started = Instant::now();
+    let songs = engine.search_songs(query)?;
     let took = started.elapsed();
 
     if options.json {
@@ -197,6 +264,52 @@ fn search(options: &Options) -> Outcome {
     }
     println!("\n{} lagu dalam {} ms.", songs.len(), took.as_millis());
     Ok(())
+}
+
+fn home(options: &Options) -> Outcome {
+    if !options.words.is_empty() {
+        return Err("beranda tidak butuh kata kunci".into());
+    }
+    let engine = Engine::new();
+    let started = Instant::now();
+    let shelves = engine.home()?;
+    let took = started.elapsed();
+
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&shelves)?);
+        return Ok(());
+    }
+    for shelf in &shelves {
+        print_shelf(shelf);
+    }
+    println!("\n{} rak dalam {} ms.", shelves.len(), took.as_millis());
+    Ok(())
+}
+
+fn open_page(options: &Options) -> Outcome {
+    let target = page_target(&options.words)?;
+    let engine = Engine::new();
+    let started = Instant::now();
+    let page = engine.open(&target)?;
+    let took = started.elapsed();
+
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&page)?);
+        return Ok(());
+    }
+    print_page(&page);
+    println!("\nDibuka dalam {} ms.", took.as_millis());
+    Ok(())
+}
+
+/// Halaman yang dimaksud perintah `buka`. Jenisnya dikenali dari awalan ID.
+fn page_target(words: &[String]) -> Outcome<Target> {
+    let [id] = words else {
+        return Err("tulis satu ID halaman setelah buka, misalnya: buka MPREb_HqjvbBKX781".into());
+    };
+    Target::from_browse_id(id).ok_or_else(|| {
+        format!("ID halaman tidak dikenal: {id}. ID album berawalan MPREb_, playlist VL, penyanyi UC").into()
+    })
 }
 
 fn address(options: &Options) -> Outcome {
@@ -393,6 +506,111 @@ fn song_details(song: &Song) -> String {
     parts.join(" | ")
 }
 
+fn link_details(link: &Link) -> String {
+    let mut parts = vec![link.subtitle.clone(), link.target.browse_id().to_owned()];
+    parts.retain(|part| !part.is_empty());
+    parts.join(" | ")
+}
+
+fn target_noun(target: &Target) -> &'static str {
+    match target {
+        Target::Album(_) => "album",
+        Target::Playlist(_) => "playlist",
+        Target::Artist(_) => "penyanyi",
+    }
+}
+
+fn card_noun(card: &Card) -> &'static str {
+    match card {
+        Card::Song(_) => "lagu",
+        Card::Link(link) => target_noun(&link.target),
+    }
+}
+
+/// Isi rak per jenis kartu, misalnya "12 lagu, 3 album".
+fn shelf_counts(shelf: &Shelf) -> String {
+    let mut parts = Vec::new();
+    for noun in ["lagu", "album", "playlist", "penyanyi"] {
+        let count = shelf.cards.iter().filter(|card| card_noun(card) == noun).count();
+        if count > 0 {
+            parts.push(format!("{count} {noun}"));
+        }
+    }
+    parts.join(", ")
+}
+
+/// Server dan akhiran ukuran sebuah alamat gambar. Bagian tengahnya yang
+/// panjang tidak ditampilkan.
+fn image_note(url: &str) -> String {
+    let rest = url.strip_prefix("https://").unwrap_or(url);
+    let (path, query) = rest.split_once('?').map_or((rest, None), |(path, query)| (path, Some(query)));
+    let host = path.split('/').next().unwrap_or_default();
+    match (query, path.rsplit_once('=')) {
+        // ytimg menaruh ukuran di nama berkas, diikuti tanda tangan.
+        (Some(_), _) => format!("{host} {}", path.rsplit('/').next().unwrap_or_default()),
+        // Server gambar Google menaruh ukuran sesudah tanda sama dengan.
+        (None, Some((_, size))) => format!("{host} ={size}"),
+        (None, None) => host.to_owned(),
+    }
+}
+
+/// Berapa kartu yang punya gambar, dan seperti apa alamat salah satunya.
+fn image_summary<'a>(thumbnails: impl Iterator<Item = Option<&'a str>>) -> String {
+    let thumbnails: Vec<Option<&str>> = thumbnails.collect();
+    let present = thumbnails.iter().flatten().count();
+    match thumbnails.iter().flatten().next() {
+        Some(url) => format!("Gambar {present} dari {}, misalnya {}", thumbnails.len(), image_note(url)),
+        None => format!("Gambar 0 dari {}", thumbnails.len()),
+    }
+}
+
+fn print_shelf(shelf: &Shelf) {
+    println!("{} ({})", shelf.title, shelf_counts(shelf));
+    for card in shelf.cards.iter().take(SHOWN) {
+        match card {
+            Card::Song(song) => println!("  lagu      {} | {}", song.title, song_details(song)),
+            Card::Link(link) => println!("  {:<9} {} | {}", target_noun(&link.target), link.title, link_details(link)),
+        }
+    }
+    if shelf.cards.len() > SHOWN {
+        println!("  dan {} lagi", shelf.cards.len() - SHOWN);
+    }
+    println!("  {}", image_summary(shelf.cards.iter().map(Card::thumbnail)));
+}
+
+fn print_page(page: &Page) {
+    println!("Jenis       : {}", target_noun(&page.target));
+    println!("Judul       : {}", page.title);
+    println!("Keterangan  : {}", if page.subtitle.is_empty() { "tidak ada" } else { &page.subtitle });
+    println!("Gambar      : {}", page.thumbnail.as_deref().map_or_else(|| "tidak ada".to_owned(), image_note));
+
+    let songs = &page.songs;
+    let count = |has: fn(&Song) -> bool| songs.iter().filter(|song| has(song)).count();
+    println!(
+        "Lagu        : {} ({} berdurasi, {} bersampul, {} berpenyanyi, {} beralbum)",
+        songs.len(),
+        count(|song| song.duration_secs.is_some()),
+        count(|song| song.thumbnail.is_some()),
+        count(|song| !song.artists.is_empty()),
+        count(|song| song.album.is_some()),
+    );
+    for (index, song) in songs.iter().take(SHOWN).enumerate() {
+        println!("{:>4}. {}", index + 1, song.title);
+        println!("      {}", song_details(song));
+    }
+    if songs.len() > SHOWN {
+        println!("      dan {} lagi", songs.len() - SHOWN);
+    }
+    if !songs.is_empty() {
+        println!("      {}", image_summary(songs.iter().map(|song| song.thumbnail.as_deref())));
+    }
+
+    println!("Rak         : {}", page.shelves.len());
+    for shelf in &page.shelves {
+        print_shelf(shelf);
+    }
+}
+
 fn print_resolved(resolved: &Resolved, took: Duration) {
     let format = &resolved.format;
     let unknown = || "tidak diketahui".to_owned();
@@ -498,6 +716,102 @@ mod tests {
         assert!(args("putar --mulai -3 x").is_err());
         assert!(args("putar --mulai inf x").is_err());
         assert!(args("cari --ngawur x").is_err());
+        assert!(args("cari --jenis video x").is_err());
+        assert!(args("cari hindia --jenis").is_err());
+    }
+
+    #[test]
+    fn what_to_search_for() {
+        assert_eq!(args("cari hindia").ok().unwrap().1.wanted, Wanted::Songs);
+        assert_eq!(args("cari --jenis lagu hindia").ok().unwrap().1.wanted, Wanted::Songs);
+
+        let (command, options) = args("cari --jenis album menari dengan bayangan").ok().unwrap();
+        assert_eq!(command, "cari");
+        assert_eq!(options.wanted, Wanted::Links(SearchKind::Albums));
+        assert_eq!(options.words, ["menari", "dengan", "bayangan"]);
+
+        assert_eq!(args("cari hindia --jenis penyanyi").ok().unwrap().1.wanted, Wanted::Links(SearchKind::Artists));
+        assert_eq!(args("--jenis playlist cari hindia").ok().unwrap().1.wanted, Wanted::Links(SearchKind::Playlists));
+    }
+
+    #[test]
+    fn new_commands_keep_their_words() {
+        let (command, options) = args("beranda --json").ok().unwrap();
+        assert_eq!(command, "beranda");
+        assert!(options.json && options.words.is_empty());
+
+        let (command, options) = args("buka MPREb_HqjvbBKX781").ok().unwrap();
+        assert_eq!(command, "buka");
+        assert_eq!(options.words, ["MPREb_HqjvbBKX781"]);
+    }
+
+    #[test]
+    fn page_kind_from_the_id() {
+        let target = |line: &str| page_target(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(target("MPREb_HqjvbBKX781").ok(), Some(Target::Album("MPREb_HqjvbBKX781".to_owned())));
+        assert_eq!(target("VLPL1234-abc_").ok(), Some(Target::Playlist("VLPL1234-abc_".to_owned())));
+        assert_eq!(target("UCzhVLh7xVyH3MpqO_KY6SYg").ok(), Some(Target::Artist("UCzhVLh7xVyH3MpqO_KY6SYg".to_owned())));
+
+        // ID lagu, kata kunci, lebih dari satu ID, dan tanpa ID.
+        for line in ["_BJpBN9ZReQ", "hindia", "MPREb_a MPREb_b", ""] {
+            assert!(target(line).is_err(), "{line:?}");
+        }
+    }
+
+    fn link(target: Target, subtitle: &str, thumbnail: Option<&str>) -> Link {
+        Link { target, title: "Judul".to_owned(), subtitle: subtitle.to_owned(), thumbnail: thumbnail.map(str::to_owned) }
+    }
+
+    #[test]
+    fn link_line() {
+        let album = link(Target::Album("MPREb_x".to_owned()), "Album • Hindia • 2019", None);
+        assert_eq!(link_details(&album), "Album • Hindia • 2019 | MPREb_x");
+        let artist = link(Target::Artist("UCx".to_owned()), "", None);
+        assert_eq!(link_details(&artist), "UCx");
+    }
+
+    #[test]
+    fn image_addresses_are_shortened() {
+        let cover = "https://yt3.googleusercontent.com/7v11omfKA2rNdTbuQSe1=w544-h544-l90-rj";
+        assert_eq!(image_note(cover), "yt3.googleusercontent.com =w544-h544-l90-rj");
+        assert_eq!(image_note("https://yt3.ggpht.com/caXxCVt5zhzO=s576"), "yt3.ggpht.com =s576");
+        assert_eq!(
+            image_note("https://i.ytimg.com/vi/HtWjEHbl0Q4/hq720.jpg?sqp=-oaymwEXCNUGEOADIAQqCwjVARCqCBh4INgESFo&rs=AMzJL3n"),
+            "i.ytimg.com hq720.jpg"
+        );
+        assert_eq!(image_note("https://lh3.googleusercontent.com/tanpa-ukuran"), "lh3.googleusercontent.com");
+
+        let none: [Option<&str>; 2] = [None, None];
+        assert_eq!(image_summary(none.into_iter()), "Gambar 0 dari 2");
+        assert_eq!(
+            image_summary([None, Some(cover)].into_iter()),
+            "Gambar 1 dari 2, misalnya yt3.googleusercontent.com =w544-h544-l90-rj"
+        );
+    }
+
+    #[test]
+    fn shelf_contents_by_kind() {
+        let song = Song {
+            video_id: "_BJpBN9ZReQ".to_owned(),
+            title: "Evaluasi".to_owned(),
+            artists: Vec::new(),
+            album: None,
+            duration_secs: None,
+            thumbnail: None,
+            explicit: false,
+        };
+        let shelf = Shelf {
+            title: "Campuran".to_owned(),
+            cards: vec![
+                Card::Link(link(Target::Artist("UCx".to_owned()), "", None)),
+                Card::Song(song.clone()),
+                Card::Link(link(Target::Album("MPREb_x".to_owned()), "", None)),
+                Card::Song(song),
+                Card::Link(link(Target::Playlist("VLx".to_owned()), "", None)),
+            ],
+        };
+        assert_eq!(shelf_counts(&shelf), "2 lagu, 1 album, 1 playlist, 1 penyanyi");
+        assert_eq!(shelf_counts(&Shelf { title: "Kosong".to_owned(), cards: Vec::new() }), "");
     }
 
     #[test]

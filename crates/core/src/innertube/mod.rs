@@ -1,15 +1,18 @@
 //! Klien InnerTube, API yang dipakai situs dan aplikasi YouTube sendiri.
 //!
-//! Dua klien dipakai. Pencarian memakai klien web YouTube Music (`WEB_REMIX`)
-//! karena hanya klien itu yang mengembalikan hasil berbentuk lagu, album, dan
-//! penyanyi. Alamat audio memakai klien visionOS karena jawabannya memuat
-//! alamat yang langsung bisa diambil, tanpa tanda tangan yang harus dipecahkan
-//! dengan menjalankan JavaScript pemutar YouTube.
+//! Dua klien dipakai. Pencarian, beranda, dan halaman album, playlist, dan
+//! penyanyi memakai klien web YouTube Music (`WEB_REMIX`) karena hanya klien
+//! itu yang mengembalikan hasil berbentuk lagu, album, dan penyanyi. Alamat
+//! audio memakai klien visionOS karena jawabannya memuat alamat yang langsung
+//! bisa diambil, tanpa tanda tangan yang harus dipecahkan dengan menjalankan
+//! JavaScript pemutar YouTube.
 
+mod browse;
 mod player;
 mod search;
 
 use std::sync::Mutex;
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -19,14 +22,35 @@ use crate::error::{Error, Result};
 use crate::http::UA_WEB;
 use crate::model::{Link, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 
+pub use browse::{parse_feed, parse_page};
 pub use player::{parse_formats, parse_player};
-pub use search::parse_search_songs;
+pub use search::{parse_search_links, parse_search_songs};
 
 const MUSIC_API: &str = "https://music.youtube.com/youtubei/v1";
 const YOUTUBE_API: &str = "https://www.youtube.com/youtubei/v1";
 
 /// Saringan "Lagu" pada pencarian YouTube Music.
 const FILTER_SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
+/// Saringan "Album".
+const FILTER_ALBUMS: &str = "EgWKAQIYAWoMEA4QChADEAQQCRAF";
+/// Saringan "Artis".
+const FILTER_ARTISTS: &str = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
+/// Saringan "Playlist unggulan", yaitu playlist susunan YouTube Music.
+const FILTER_FEATURED_PLAYLISTS: &str = "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU=";
+/// Saringan "Playlist komunitas", yaitu playlist buatan pengguna.
+const FILTER_COMMUNITY_PLAYLISTS: &str = "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU=";
+
+/// Halaman yang isinya dijadikan rak beranda.
+const BROWSE_HOME: &str = "FEmusic_home";
+const BROWSE_EXPLORE: &str = "FEmusic_explore";
+const BROWSE_CHARTS: &str = "FEmusic_charts";
+
+/// Paling banyak rak di beranda.
+const MAX_HOME_SHELVES: usize = 10;
+/// Umpan beranda tidak dilanjutkan lagi kalau raknya sudah sebanyak ini.
+const ENOUGH_FEED_SHELVES: usize = 5;
+/// Paling banyak lanjutan umpan beranda yang diminta.
+const MAX_FEED_CONTINUATIONS: usize = 2;
 
 const VISIONOS_NAME: &str = "VISIONOS";
 const VISIONOS_NAME_ID: &str = "101";
@@ -60,37 +84,131 @@ impl Client {
 
     /// Mencari lagu di YouTube Music.
     pub fn search_songs(&self, query: &str) -> Result<Vec<Song>> {
-        let body = json!({
-            "context": {
-                "client": {
-                    "clientName": "WEB_REMIX",
-                    "clientVersion": web_remix_version(),
-                    "hl": self.hl,
-                    "gl": self.gl,
-                }
-            },
-            "query": query,
-            "params": FILTER_SONGS,
-        });
-        let headers = [("User-Agent", UA_WEB), ("Origin", "https://music.youtube.com")];
-        let url = format!("{MUSIC_API}/search?prettyPrint=false");
-        let answer = self.post(&url, &headers, &body, "pencarian")?;
+        let answer = self.search(query, FILTER_SONGS)?;
         Ok(parse_search_songs(&answer))
     }
 
     /// Mencari album, penyanyi, atau playlist di YouTube Music.
-    pub fn search_links(&self, _query: &str, _kind: SearchKind) -> Result<Vec<Link>> {
-        Err(Error::Parse("pencarian album, penyanyi, dan playlist belum dibuat".to_owned()))
+    ///
+    /// YouTube Music memisahkan playlist susunannya sendiri dari playlist
+    /// buatan pengguna, jadi pencarian playlist meminta keduanya sekaligus dan
+    /// menyelang-nyeling hasilnya. Kalau salah satu gagal, hasil yang satunya
+    /// tetap dikembalikan.
+    pub fn search_links(&self, query: &str, kind: SearchKind) -> Result<Vec<Link>> {
+        let filter = match kind {
+            SearchKind::Albums => FILTER_ALBUMS,
+            SearchKind::Artists => FILTER_ARTISTS,
+            SearchKind::Playlists => {
+                let (featured, community) = thread::scope(|scope| {
+                    let community = scope.spawn(|| self.search(query, FILTER_COMMUNITY_PLAYLISTS));
+                    let featured = self.search(query, FILTER_FEATURED_PLAYLISTS);
+                    (featured, joined(community))
+                });
+                let links = |answer: Result<Value>| answer.map(|answer| parse_search_links(&answer, kind));
+                return match (links(featured), links(community)) {
+                    (Ok(featured), Ok(community)) => Ok(search::interleave(featured, community)),
+                    (Ok(found), Err(_)) | (Err(_), Ok(found)) => Ok(found),
+                    (Err(err), Err(_)) => Err(err),
+                };
+            }
+        };
+        let answer = self.search(query, filter)?;
+        Ok(parse_search_links(&answer, kind))
     }
 
     /// Rak-rak beranda YouTube Music untuk pengunjung tanpa akun.
+    ///
+    /// Umpan beranda tanpa akun hanya berisi beberapa rak, jadi halaman
+    /// jelajah dan tangga lagu ikut diminta, bersamaan. Rak dari ketiganya
+    /// diambil bergiliran sampai paling banyak sepuluh. Sumber yang gagal
+    /// dilewati. Galat hanya dikembalikan kalau tidak ada rak sama sekali.
     pub fn home(&self) -> Result<Vec<Shelf>> {
-        Err(Error::Parse("beranda belum dibuat".to_owned()))
+        let sources = thread::scope(|scope| {
+            let explore = scope.spawn(|| self.feed(BROWSE_EXPLORE));
+            let charts = scope.spawn(|| self.feed(BROWSE_CHARTS));
+            let feed = self.home_feed();
+            [feed, joined(explore), joined(charts)]
+        });
+
+        let mut failure = None;
+        let mut found = Vec::new();
+        for source in sources {
+            match source {
+                Ok(shelves) => found.push(shelves),
+                Err(err) => failure = failure.or(Some(err)),
+            }
+        }
+        let shelves = browse::arrange(found, MAX_HOME_SHELVES);
+        if shelves.is_empty() {
+            return Err(failure.unwrap_or_else(|| Error::Parse("beranda tidak memuat rak yang dikenal".to_owned())));
+        }
+        Ok(shelves)
     }
 
     /// Membuka halaman album, playlist, atau penyanyi.
-    pub fn open(&self, _target: &Target) -> Result<Page> {
-        Err(Error::Parse("halaman album, playlist, dan penyanyi belum dibuat".to_owned()))
+    ///
+    /// Playlist hanya dibaca halaman pertamanya, paling banyak seratus lagu.
+    pub fn open(&self, target: &Target) -> Result<Page> {
+        let answer = self.browse(target.browse_id(), "halaman")?;
+        parse_page(&answer, target)
+    }
+
+    /// Umpan beranda, ditambah lanjutannya selama raknya masih sedikit.
+    fn home_feed(&self) -> Result<Vec<Shelf>> {
+        let mut answer = self.browse(BROWSE_HOME, "beranda")?;
+        let mut shelves = parse_feed(&answer);
+
+        // Lanjutan hanya dijawab kalau permintaannya membawa pengenal
+        // pengunjung anonim dari jawaban pertama. Pengenal itu dipakai untuk
+        // lanjutan umpan ini saja dan tidak disimpan.
+        let visitor = answer.pointer("/responseContext/visitorData").and_then(Value::as_str).map(str::to_owned);
+        let Some(visitor) = visitor else { return Ok(shelves) };
+        for _ in 0..MAX_FEED_CONTINUATIONS {
+            if shelves.len() >= ENOUGH_FEED_SHELVES {
+                break;
+            }
+            let Some(token) = browse::next_continuation(&answer).map(str::to_owned) else { break };
+            // Lanjutan yang gagal tidak membatalkan rak yang sudah didapat.
+            let Ok(next) = self.music("browse", Some(&visitor), json!({ "continuation": token }), "beranda") else {
+                break;
+            };
+            shelves.extend(parse_feed(&next));
+            answer = next;
+        }
+        Ok(shelves)
+    }
+
+    /// Rak-rak dari satu halaman berbentuk umpan.
+    fn feed(&self, browse_id: &str) -> Result<Vec<Shelf>> {
+        Ok(parse_feed(&self.browse(browse_id, "beranda")?))
+    }
+
+    fn search(&self, query: &str, filter: &str) -> Result<Value> {
+        self.music("search", None, json!({ "query": query, "params": filter }), "pencarian")
+    }
+
+    fn browse(&self, browse_id: &str, what: &'static str) -> Result<Value> {
+        self.music("browse", None, json!({ "browseId": browse_id }), what)
+    }
+
+    /// Mengirim permintaan sebagai klien web YouTube Music tanpa akun.
+    /// `fields` adalah isi permintaan selain keterangan klien.
+    fn music(&self, endpoint: &str, visitor: Option<&str>, fields: Value, what: &'static str) -> Result<Value> {
+        let mut client = json!({
+            "clientName": "WEB_REMIX",
+            "clientVersion": web_remix_version(),
+            "hl": self.hl,
+            "gl": self.gl,
+        });
+        let mut headers = vec![("User-Agent", UA_WEB), ("Origin", "https://music.youtube.com")];
+        if let Some(visitor) = visitor {
+            client["visitorData"] = Value::from(visitor);
+            headers.push(("X-Goog-Visitor-Id", visitor));
+        }
+        let mut body = fields;
+        body["context"] = json!({ "client": client });
+        let url = format!("{MUSIC_API}/{endpoint}?prettyPrint=false");
+        self.post(&url, &headers, &body, what)
     }
 
     /// Meminta alamat audio sebuah lagu.
@@ -113,11 +231,11 @@ impl Client {
                 .pointer("/responseContext/visitorData")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            if let Some(fresh) = fresh {
-                if known.as_deref() != Some(fresh.as_str()) {
-                    answer = self.player_request(video_id, Some(fresh.as_str()))?;
-                    self.set_visitor(Some(fresh));
-                }
+            if let Some(fresh) = fresh
+                && known.as_deref() != Some(fresh.as_str())
+            {
+                answer = self.player_request(video_id, Some(fresh.as_str()))?;
+                self.set_visitor(Some(fresh));
             }
         }
 
@@ -186,6 +304,12 @@ impl Client {
 
 fn playability_status(answer: &Value) -> Option<&str> {
     answer.pointer("/playabilityStatus/status").and_then(Value::as_str)
+}
+
+/// Hasil permintaan yang dijalankan di utas lain. Utas yang berhenti karena
+/// panik dianggap permintaan yang gagal.
+fn joined<T>(handle: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
+    handle.join().unwrap_or_else(|_| Err(Error::Network("permintaan terhenti sebelum selesai".to_owned())))
 }
 
 /// Versi klien web YouTube Music berbentuk `1.TTTTBBHH.01.00`. Server menerima
