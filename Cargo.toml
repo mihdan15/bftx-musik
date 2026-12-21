@@ -31,8 +31,9 @@ rodio = { version = "0.23", default-features = false, features = ["playback"] }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "accesskit", "clipboard", "default_fonts", "system_fonts"] }
 # Uji tampilan tanpa membuka jendela.
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
-# Menyimpan potret jendela ke PNG di program pemeriksa.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Membuka sampul dan foto (JPEG, PNG, WebP), dan menyimpan potret jendela ke
+# PNG di program pemeriksa.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 # Pustaka pihak ketiga dioptimalkan juga di build dev, supaya dekode audio
 # tidak tersendat saat diuji tanpa --release.

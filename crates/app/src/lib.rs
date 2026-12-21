@@ -1,23 +1,29 @@
 //! Jendela aplikasi BFTX Musik.
 //!
 //! [`view`] menggambar jendela dari keadaan yang diberikan. [`App`]
-//! menyambungkannya ke mesin: pencarian berjalan di utas sendiri, dan lagu
-//! diputar oleh pengendali pemutar di mesin.
+//! menyambungkannya ke mesin: beranda, hasil cari, dan halaman dimuat di utas
+//! sendiri, sampul dimuat oleh [`images`], dan lagu diputar oleh pengendali
+//! pemutar di mesin.
 
+pub mod images;
+mod pages;
+mod parts;
 pub mod theme;
 pub mod view;
 mod widgets;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use bftx_musik_core::model::Song;
-use bftx_musik_core::player::Player;
+use bftx_musik_core::model::{Link, Page, SearchKind, Shelf, Song, Target};
+use bftx_musik_core::player::{Player, Snapshot};
 use bftx_musik_core::{Engine, Error};
 use eframe::egui;
 
-use crate::view::{Action, Results, ViewState};
+use crate::images::{Fetcher, Images};
+use crate::view::{Action, Content, Load, Route, SearchResults, ViewState};
 
 /// Nama aplikasi, dipakai untuk judul jendela.
 pub const NAME: &str = "BFTX Musik";
@@ -27,8 +33,9 @@ pub fn options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
-            .with_inner_size([1000.0, 680.0])
-            .with_min_inner_size([720.0, 480.0]),
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([900.0, 600.0])
+            .with_icon(Arc::new(theme::icon())),
         ..Default::default()
     }
 }
@@ -38,23 +45,98 @@ pub fn run() -> eframe::Result {
     eframe::run_native(NAME, options(), Box::new(|creation| Ok(Box::new(App::new(&creation.egui_ctx)))))
 }
 
-/// Hasil satu pencarian dari utas pencari.
-struct Searched {
-    /// Nomor urut pencarian, untuk membuang hasil pencarian yang sudah disusul.
-    id: u64,
-    query: String,
-    outcome: Result<Vec<Song>, Error>,
+/// Halaman yang disimpan, supaya kembali ke sana tidak memuat ulang.
+const PAGES_KEPT: usize = 24;
+/// Panjang riwayat untuk tombol kembali.
+const HISTORY_KEPT: usize = 60;
+
+/// Yang diminta ke mesin. Dijalankan di utas tersendiri.
+#[derive(Clone)]
+enum Request {
+    Home,
+    Songs { search: u64, query: String },
+    Links { search: u64, kind: SearchKind, query: String },
+    Page(Target),
+}
+
+/// Jawaban sebuah [`Request`].
+enum Arrival {
+    Home(Load<Vec<Shelf>>),
+    Songs { search: u64, songs: Load<Vec<Song>> },
+    Links { search: u64, kind: SearchKind, links: Load<Vec<Link>> },
+    Page { target: Target, page: Load<Page> },
+}
+
+impl Request {
+    /// Menjalankan permintaan. Boleh menunggu jaringan.
+    fn run(self, engine: &Engine) -> Arrival {
+        match self {
+            Request::Home => Arrival::Home(loaded(engine.home())),
+            Request::Songs { search, query } => Arrival::Songs { search, songs: loaded(engine.search_songs(&query)) },
+            Request::Links { search, kind, query } => {
+                Arrival::Links { search, kind, links: loaded(engine.search_links(&query, kind)) }
+            }
+            Request::Page(target) => {
+                let page = loaded(engine.open(&target));
+                Arrival::Page { target, page }
+            }
+        }
+    }
+
+    /// Jawaban untuk permintaan yang tidak sempat dijalankan.
+    fn failed(self, detail: &str) -> Arrival {
+        match self {
+            Request::Home => Arrival::Home(failed(detail)),
+            Request::Songs { search, .. } => Arrival::Songs { search, songs: failed(detail) },
+            Request::Links { search, kind, .. } => Arrival::Links { search, kind, links: failed(detail) },
+            Request::Page(target) => Arrival::Page { target, page: failed(detail) },
+        }
+    }
+}
+
+fn loaded<T>(outcome: Result<T, Error>) -> Load<T> {
+    match outcome {
+        Ok(value) => Load::Ready(value),
+        Err(err) => Load::Failed { offline: matches!(err, Error::Network(_)), detail: err.to_string() },
+    }
+}
+
+fn failed<T>(detail: &str) -> Load<T> {
+    Load::Failed { offline: false, detail: detail.to_owned() }
+}
+
+/// Judul jendela: lagu yang sedang dimuat atau diputar, supaya terbaca dari
+/// bilah tugas. Tanpa lagu, nama aplikasi.
+fn window_title(player: &Snapshot) -> String {
+    match &player.song {
+        None => NAME.to_owned(),
+        Some(song) => {
+            let artists = song.artist_line();
+            if artists.is_empty() { song.title.clone() } else { format!("{} \u{00B7} {artists}", song.title) }
+        }
+    }
 }
 
 pub struct App {
     engine: Arc<Engine>,
     player: Player,
+    images: Images,
     view: ViewState,
-    results: Results,
+    /// Halaman yang sedang dibuka.
+    route: Route,
+    /// Halaman-halaman sebelumnya, untuk tombol kembali.
+    history: Vec<Route>,
+    home: Load<Vec<Shelf>>,
+    search: Option<SearchResults>,
     /// Nomor urut pencarian terakhir.
     search_id: u64,
-    searched: Receiver<Searched>,
-    for_searches: Sender<Searched>,
+    pages: HashMap<Target, Load<Page>>,
+    /// Antrean yang terakhir dikirim ke pemutar.
+    queue: Vec<Song>,
+    /// Judul jendela yang terakhir dipasang.
+    title: String,
+    arrivals: Receiver<Arrival>,
+    for_arrivals: Sender<Arrival>,
     ctx: egui::Context,
 }
 
@@ -64,83 +146,216 @@ impl App {
         let engine = Arc::new(Engine::new());
         let repaint = ctx.clone();
         let player = Player::for_engine(Arc::clone(&engine), move || repaint.request_repaint());
-        let (for_searches, searched) = mpsc::channel();
-        App {
+        let for_images = Arc::clone(&engine);
+        let fetch: Fetcher = Arc::new(move |url: &str| for_images.fetch_image(url).map_err(|err| err.to_string()));
+        let (for_arrivals, arrivals) = mpsc::channel();
+        let mut app = App {
             engine,
             player,
+            images: Images::new(ctx, fetch),
             view: ViewState::default(),
-            results: Results::None,
+            route: Route::Home,
+            history: Vec::new(),
+            home: Load::Loading,
+            search: None,
             search_id: 0,
-            searched,
-            for_searches,
+            pages: HashMap::new(),
+            queue: Vec::new(),
+            title: NAME.to_owned(),
+            arrivals,
+            for_arrivals,
             ctx: ctx.clone(),
-        }
+        };
+        app.send(Request::Home);
+        app
     }
 
     pub fn player(&self) -> &Player {
         &self.player
     }
 
-    pub fn results(&self) -> &Results {
-        &self.results
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
+
+    pub fn home(&self) -> &Load<Vec<Shelf>> {
+        &self.home
+    }
+
+    /// Pencarian terakhir. Kosong sebelum ada pencarian.
+    pub fn search(&self) -> Option<&SearchResults> {
+        self.search.as_ref()
+    }
+
+    /// Isi halaman `target`, kalau halaman itu pernah dibuka dan masih disimpan.
+    pub fn page(&self, target: &Target) -> Option<&Load<Page>> {
+        self.pages.get(target)
+    }
+
+    /// Antrean yang terakhir dikirim ke pemutar.
+    pub fn queue(&self) -> &[Song] {
+        &self.queue
+    }
+
+    pub fn images(&self) -> &Images {
+        &self.images
     }
 
     /// Menggambar satu bingkai dan menjalankan apa yang diminta pengguna.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
-        self.collect_searches();
+        while let Ok(arrival) = self.arrivals.try_recv() {
+            self.accept(arrival);
+        }
+        self.images.begin_frame();
+
         let snapshot = self.player.snapshot();
-        for action in view::draw(ui, &mut self.view, &self.results, &snapshot) {
+        let title = window_title(&snapshot);
+        if title != self.title {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        let content = Content {
+            route: &self.route,
+            can_go_back: !self.history.is_empty(),
+            home: &self.home,
+            search: self.search.as_ref(),
+            page: match &self.route {
+                Route::Page(target) => self.pages.get(target),
+                _ => None,
+            },
+            queue: &self.queue,
+            player: &snapshot,
+        };
+        for action in view::draw(ui, &mut self.view, &mut self.images, &content) {
             self.apply(action);
         }
     }
 
     fn apply(&mut self, action: Action) {
         match action {
-            Action::Search(query) => self.search(query),
-            Action::Play(index) => {
-                if let Results::Found { songs, .. } = &self.results {
-                    self.player.play(songs.clone(), index);
+            Action::Go(route) => self.go(route),
+            Action::Back => {
+                if let Some(route) = self.history.pop() {
+                    self.route = route;
+                    self.entered();
                 }
+            }
+            Action::Search(query) => {
+                self.start_search(query);
+                self.go(Route::Search);
+            }
+            Action::Play { songs, index } => {
+                self.queue.clone_from(&songs);
+                self.player.play(songs, index);
             }
             Action::TogglePause => self.player.toggle_pause(),
             Action::Next => self.player.next(),
             Action::Previous => self.player.previous(),
             Action::Seek(position) => self.player.seek(position),
             Action::SetVolume(volume) => self.player.set_volume(volume),
+            Action::Retry => match self.route.clone() {
+                Route::Home => {
+                    self.home = Load::Loading;
+                    self.send(Request::Home);
+                }
+                Route::Search => {
+                    if let Some(query) = self.search.as_ref().map(|search| search.query.clone()) {
+                        self.start_search(query);
+                    }
+                }
+                Route::Page(target) => self.load_page(target),
+                Route::Queue => {}
+            },
         }
     }
 
-    /// Mencari di utas sendiri, supaya jendela tidak menunggu jaringan.
-    fn search(&mut self, query: String) {
-        self.search_id += 1;
-        let id = self.search_id;
-        self.results = Results::Searching { query: query.clone() };
+    fn go(&mut self, route: Route) {
+        if route == self.route {
+            return;
+        }
+        let from = std::mem::replace(&mut self.route, route);
+        self.history.push(from);
+        if self.history.len() > HISTORY_KEPT {
+            self.history.remove(0);
+        }
+        self.entered();
+    }
 
+    /// Dipanggil tiap halaman yang dibuka berganti: memuat isinya kalau belum
+    /// ada, atau kalau tadi gagal.
+    fn entered(&mut self) {
+        if let Route::Page(target) = &self.route
+            && !matches!(self.pages.get(target), Some(Load::Ready(_) | Load::Loading))
+        {
+            self.load_page(target.clone());
+        }
+    }
+
+    fn load_page(&mut self, target: Target) {
+        if self.pages.len() >= PAGES_KEPT {
+            // Yang dibuang hanya halaman yang sudah tidak bisa dicapai dengan
+            // tombol kembali.
+            let (history, route) = (&self.history, &self.route);
+            let reachable = |kept: &Target| {
+                history.iter().chain([route]).any(|route| matches!(route, Route::Page(target) if target == kept))
+            };
+            self.pages.retain(|kept, _| reachable(kept));
+        }
+        self.pages.insert(target.clone(), Load::Loading);
+        self.send(Request::Page(target));
+    }
+
+    /// Mengirim empat pencarian sekaligus: lagu, album, penyanyi, dan playlist.
+    fn start_search(&mut self, query: String) {
+        self.search_id += 1;
+        let search = self.search_id;
+        self.search = Some(SearchResults::started(search, query.clone()));
+        self.send(Request::Songs { search, query: query.clone() });
+        for kind in [SearchKind::Albums, SearchKind::Artists, SearchKind::Playlists] {
+            self.send(Request::Links { search, kind, query: query.clone() });
+        }
+    }
+
+    /// Menjalankan permintaan di utas sendiri, supaya jendela tidak menunggu
+    /// jaringan. Jawabannya diambil [`App::frame`].
+    fn send(&mut self, request: Request) {
         let engine = Arc::clone(&self.engine);
-        let sender = self.for_searches.clone();
+        let sender = self.for_arrivals.clone();
         let ctx = self.ctx.clone();
-        let spawned = thread::Builder::new().name("bftx-musik-cari".to_owned()).spawn(move || {
-            let outcome = engine.search_songs(&query);
-            let _ = sender.send(Searched { id, query, outcome });
+        let work = request.clone();
+        let spawned = thread::Builder::new().name("bftx-musik-muat".to_owned()).spawn(move || {
+            let _ = sender.send(work.run(&engine));
             ctx.request_repaint();
         });
         if let Err(err) = spawned {
-            self.results = Results::Failed { offline: false, detail: err.to_string() };
+            self.accept(request.failed(&err.to_string()));
         }
     }
 
-    /// Mengambil hasil pencarian yang sudah selesai.
-    fn collect_searches(&mut self) {
-        for searched in self.searched.try_iter() {
-            if searched.id != self.search_id {
-                continue;
-            }
-            self.results = match searched.outcome {
-                Ok(songs) => Results::Found { query: searched.query, songs },
-                Err(err) => {
-                    Results::Failed { offline: matches!(err, Error::Network(_)), detail: err.to_string() }
+    /// Menyimpan jawaban dari utas pemuat. Jawaban untuk pencarian yang sudah
+    /// disusul, atau halaman yang sudah dibuang, dilewati.
+    fn accept(&mut self, arrival: Arrival) {
+        match arrival {
+            Arrival::Home(home) => self.home = home,
+            Arrival::Songs { search, songs } => {
+                if let Some(results) = self.search.as_mut().filter(|results| results.id == search) {
+                    results.songs = songs;
                 }
-            };
+            }
+            Arrival::Links { search, kind, links } => {
+                if let Some(results) = self.search.as_mut().filter(|results| results.id == search) {
+                    match kind {
+                        SearchKind::Albums => results.albums = links,
+                        SearchKind::Artists => results.artists = links,
+                        SearchKind::Playlists => results.playlists = links,
+                    }
+                }
+            }
+            Arrival::Page { target, page } => {
+                if let Some(slot) = self.pages.get_mut(&target) {
+                    *slot = page;
+                }
+            }
         }
     }
 }
@@ -148,5 +363,34 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bftx_musik_core::model::Named;
+
+    use super::*;
+
+    #[test]
+    fn window_title_follows_the_song() {
+        let mut player = Snapshot::default();
+        assert_eq!(window_title(&player), "BFTX Musik");
+
+        let mut song = Song {
+            video_id: "aaaaaaaaaa1".to_owned(),
+            title: "Jalan Pulang".to_owned(),
+            artists: vec![Named { name: "Senja Kala".to_owned(), browse_id: None }],
+            album: None,
+            duration_secs: Some(243),
+            thumbnail: None,
+            explicit: false,
+        };
+        player.song = Some(song.clone());
+        assert_eq!(window_title(&player), "Jalan Pulang \u{00B7} Senja Kala");
+
+        song.artists.clear();
+        player.song = Some(song);
+        assert_eq!(window_title(&player), "Jalan Pulang");
     }
 }

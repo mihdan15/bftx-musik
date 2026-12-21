@@ -3,17 +3,19 @@
 //! Uji di `tests/` menggambar lewat pustaka uji, bukan lewat jendela. Program
 //! ini membuka jendela aplikasi yang sebenarnya, dengan kartu grafis dan font
 //! sistem komputer ini, tetapi di luar layar, tanpa mengambil fokus, dan tanpa
-//! tombol di bilah tugas. Setelah beberapa bingkai ia menyimpan potret
-//! jendelanya ke `jendela-nyata.png`, lalu menutup sendiri. Tidak ada lagu
-//! yang dicari atau diputar.
+//! tombol di bilah tugas. Berandanya diambil dari YouTube Music, jadi butuh
+//! internet. Setelah beranda dan sampul yang terlihat selesai dimuat, ia
+//! menyimpan potret jendelanya ke `jendela-nyata.png`, lalu menutup sendiri.
+//! Tidak ada lagu yang diputar.
 //!
 //! ```text
 //! cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret>
 //! ```
 //!
-//! Di bawah tampilan aplikasi digambar beberapa baris contoh aksara, dengan
-//! font yang sama seperti judul dan keterangan lagu, supaya terlihat aksara
-//! mana yang bisa ditampilkan komputer ini.
+//! Dengan kata `aksara` di belakangnya, di bagian bawah jendela digambar
+//! beberapa baris contoh aksara, dengan font yang sama seperti judul dan
+//! keterangan lagu, supaya terlihat aksara mana yang bisa ditampilkan komputer
+//! ini. Potretnya disimpan ke `jendela-aksara.png`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -21,27 +23,40 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use bftx_musik_app::view::Load;
 use bftx_musik_app::{App, NAME, theme};
-use eframe::egui::{self, Align2, pos2};
+use eframe::egui::{self, Align2, Rect, pos2};
 
 /// Bingkai yang dilewatkan dulu, supaya font sistem sempat dimuat.
 const WARM_UP_FRAMES: u32 = 12;
 const WARM_UP_TIME: Duration = Duration::from_millis(1500);
+/// Bingkai berturut-turut tanpa gambar yang masih ditunggu, sebelum potret
+/// diambil.
+const CALM_FRAMES: u32 = 10;
+/// Kalau beranda atau sampulnya belum selesai setelah selama ini, potret
+/// diambil apa adanya.
+const PATIENCE: Duration = Duration::from_secs(20);
 /// Batas waktu sampai potret harus sudah jadi.
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(40);
 
-const SAMPLES: [&str; 4] = [
+const SAMPLES: [&str; 5] = [
     "Latin beraksen: Beyonc\u{e9}, Sigur R\u{f3}s, M\u{f6}tley Cr\u{fc}e, \u{110}en V\u{e2}u, Fran\u{e7}oise, \u{15e}ebnem",
     "Jepang \u{65e5}\u{672c}\u{8a9e} \u{304b}\u{306a} \u{30ab}\u{30bf}\u{30ab}\u{30ca}   Korea \u{d55c}\u{ad6d}\u{c5b4}   Mandarin \u{4e2d}\u{6587}\u{6b4c}\u{66f2}",
     "Thai \u{e44}\u{e17}\u{e22}   Arab \u{627}\u{644}\u{639}\u{631}\u{628}\u{64a}\u{629}   Hindi \u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}   Rusia \u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}   Yunani \u{395}\u{3bb}\u{3bb}\u{3b7}\u{3bd}\u{3b9}\u{3ba}\u{3ac}",
     "Tanda: \u{2019} \u{201c} \u{201d} \u{2026} \u{b7} \u{266a} \u{2665} \u{2605} \u{2122} \u{a9} \u{20ac}",
+    "Emoji: Hujan + Perasaan \u{1f327}\u{fe0f}\u{1f3b6}   Favorit selamanya! \u{1faf6}   \u{1f525} \u{2764}\u{fe0f} \u{2728} \u{1f3a7} \u{1f1ee}\u{1f1e9} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
 ];
 
 struct Probe {
     app: App,
     target: PathBuf,
+    /// Contoh aksara ikut digambar.
+    samples: bool,
     started: Instant,
     frames: u32,
+    /// Bingkai berturut-turut dengan beranda sudah dimuat dan tanpa gambar
+    /// yang masih ditunggu.
+    calm: u32,
     asked: bool,
     done: bool,
     adapter: Option<String>,
@@ -51,13 +66,15 @@ struct Probe {
 }
 
 impl Probe {
-    fn new(ctx: &egui::Context, target: PathBuf, outcome: Sender<Result<String, String>>) -> Probe {
+    fn new(ctx: &egui::Context, target: PathBuf, samples: bool, outcome: Sender<Result<String, String>>) -> Probe {
         let (for_shots, shots) = mpsc::channel();
         Probe {
             app: App::new(ctx),
             target,
+            samples,
             started: Instant::now(),
             frames: 0,
+            calm: 0,
             asked: false,
             done: false,
             adapter: None,
@@ -75,15 +92,27 @@ impl Probe {
         }
 
         std::fs::create_dir_all(&self.target).map_err(|err| format!("{}: {err}", self.target.display()))?;
-        let file = self.target.join("jendela-nyata.png");
+        let name = if self.samples { "jendela-aksara.png" } else { "jendela-nyata.png" };
+        let file = self.target.join(name);
         let (width, height) = (image.width() as u32, image.height() as u32);
         let picture = image::RgbaImage::from_raw(width, height, raw.to_vec())
             .ok_or_else(|| "ukuran potret tidak cocok dengan isinya".to_owned())?;
         picture.save(&file).map_err(|err| format!("{}: {err}", file.display()))?;
 
+        let home = match self.app.home() {
+            Load::Loading => "belum selesai dimuat".to_owned(),
+            Load::Ready(shelves) => {
+                let cards: usize = shelves.iter().map(|shelf| shelf.cards.len()).sum();
+                format!("{} rak, {cards} kartu", shelves.len())
+            }
+            Load::Failed { detail, .. } => format!("gagal dimuat ({detail})"),
+        };
+        let (covers, bytes) = self.app.images().usage();
         Ok(format!(
-            "Kartu grafis : {}\nPotret       : {width} x {height} piksel, skala layar {scale}, {} bingkai dalam {} ms\nBerkas       : {}",
+            "Kartu grafis : {}\nBeranda      : {home}\nSampul       : {covers} gambar, {:.1} MB di memori, {} masih ditunggu\nPotret       : {width} x {height} piksel, skala layar {scale}, {} bingkai dalam {} ms\nBerkas       : {}",
             self.adapter.as_deref().unwrap_or("tidak diketahui"),
+            bytes as f64 / (1024.0 * 1024.0),
+            self.app.images().waiting(),
             self.frames,
             self.started.elapsed().as_millis(),
             file.display(),
@@ -114,13 +143,17 @@ impl eframe::App for Probe {
             self.finish(ctx, outcome);
             return;
         }
-        if self.started.elapsed() > LIMIT {
+        let waited = self.started.elapsed();
+        if waited > LIMIT {
             let problem = format!("belum ada potret setelah {} detik dan {} bingkai", LIMIT.as_secs(), self.frames);
             self.finish(ctx, Err(problem));
             return;
         }
 
-        if !self.asked && self.frames >= WARM_UP_FRAMES && self.started.elapsed() >= WARM_UP_TIME {
+        let settled = !self.app.home().is_loading() && self.app.images().waiting() == 0;
+        self.calm = if settled { self.calm + 1 } else { 0 };
+        let warm = self.frames >= WARM_UP_FRAMES && waited >= WARM_UP_TIME;
+        if !self.asked && warm && (self.calm >= CALM_FRAMES || waited >= PATIENCE) {
             self.asked = true;
             let sender = self.for_shots.clone();
             let repaint = ctx.clone();
@@ -135,12 +168,17 @@ impl eframe::App for Probe {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frames += 1;
         self.app.frame(ui);
+        if !self.samples {
+            return;
+        }
 
+        let window = ui.ctx().content_rect();
+        let top = window.bottom() - 24.0 - SAMPLES.len() as f32 * 46.0;
         let painter = ui.painter();
-        let bottom = ui.ctx().content_rect().bottom();
-        let mut y = bottom - 24.0 - SAMPLES.len() as f32 * 46.0;
+        painter.rect_filled(Rect::from_min_max(pos2(window.left(), top - 16.0), window.max), 0, theme::BG);
+        let mut y = top;
         for sample in SAMPLES {
-            painter.text(pos2(40.0, y), Align2::LEFT_TOP, sample, theme::semibold(15.0), theme::NAVY);
+            painter.text(pos2(40.0, y), Align2::LEFT_TOP, sample, theme::semibold(15.0), theme::TEXT);
             painter.text(pos2(40.0, y + 21.0), Align2::LEFT_TOP, sample, theme::regular(13.0), theme::MUTED);
             y += 46.0;
         }
@@ -148,10 +186,12 @@ impl eframe::App for Probe {
 }
 
 fn main() -> ExitCode {
-    let Some(target) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("Pemakaian: cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret>");
+    let mut arguments = std::env::args_os().skip(1);
+    let Some(target) = arguments.next().map(PathBuf::from) else {
+        eprintln!("Pemakaian: cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret> [aksara]");
         return ExitCode::from(2);
     };
+    let samples = arguments.next().is_some_and(|word| word == "aksara");
 
     let mut options = bftx_musik_app::options();
     // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
@@ -161,7 +201,7 @@ fn main() -> ExitCode {
     let run = eframe::run_native(
         NAME,
         options,
-        Box::new(move |creation| Ok(Box::new(Probe::new(&creation.egui_ctx, target, outcome)))),
+        Box::new(move |creation| Ok(Box::new(Probe::new(&creation.egui_ctx, target, samples, outcome)))),
     );
     if let Err(err) = run {
         eprintln!("Jendela tidak bisa dibuka: {err}");

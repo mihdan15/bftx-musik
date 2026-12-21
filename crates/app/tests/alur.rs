@@ -1,5 +1,6 @@
-//! Uji alur nyata lewat aplikasi yang sebenarnya: cari di YouTube Music,
-//! putar, jeda, lompat, lagu berikutnya.
+//! Uji alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda,
+//! lompat, lagu berikutnya, lalu halaman album, halaman penyanyi, dan antrean.
+//! Semuanya memakai YouTube Music yang sebenarnya.
 //!
 //! Butuh internet dan perangkat suara, jadi tidak ikut `cargo test` biasa:
 //!
@@ -8,20 +9,28 @@
 //! ```
 //!
 //! Volumenya nol sejak sebelum lagu pertama. Tidak ada suara yang keluar.
-//! Kalau `BFTX_MUSIK_POTRET` diisi nama folder, jendelanya digambar ke PNG di
-//! sana pada akhir uji.
+//! Kalau `BFTX_MUSIK_POTRET` diisi nama folder, tiap halaman digambar ke PNG
+//! di sana.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_app::App;
-use bftx_musik_app::view::Results;
-use bftx_musik_core::model::Song;
+use bftx_musik_app::view::{Load, Route, SearchResults};
+use bftx_musik_core::model::{Link, Page, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
-use eframe::egui::{Key, Role, Theme, vec2};
+use eframe::egui::{Key, Role, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+
+/// Ukuran jendela aplikasi saat baru dibuka. Potret diambil pada ukuran ini.
+const WINDOW: Vec2 = vec2(1180.0, 760.0);
+/// Jendela uji lebih tinggi dari itu. Klik di uji ini klik tetikus sungguhan,
+/// jadi kartu album dan penyanyi di bawah daftar lagu harus ikut terlihat.
+const TALL: Vec2 = vec2(1180.0, 1100.0);
+/// Jendela yang sangat tinggi, untuk memotret seluruh isi sebuah halaman.
+const WHOLE_PAGE: Vec2 = vec2(1180.0, 2600.0);
 
 /// Menjalankan bingkai demi bingkai sampai `done` terpenuhi, lalu satu bingkai
 /// lagi supaya yang tergambar sudah memakai keadaan terbaru. Mengembalikan
@@ -35,12 +44,7 @@ fn pump(harness: &mut Harness<'_, App>, what: &str, limit: Duration, done: impl 
             harness.step();
             return took;
         }
-        assert!(
-            started.elapsed() < limit,
-            "tidak kunjung {what}: {:?}, hasil cari {}",
-            harness.state().player().snapshot(),
-            describe(harness.state().results()),
-        );
+        assert!(started.elapsed() < limit, "tidak kunjung {what}: {}", describe(harness.state()));
         thread::sleep(Duration::from_millis(30));
     }
 }
@@ -54,25 +58,73 @@ fn idle(harness: &mut Harness<'_, App>, time: Duration) {
     }
 }
 
-fn describe(results: &Results) -> String {
-    match results {
-        Results::None => "belum ada".to_owned(),
-        Results::Searching { query } => format!("sedang mencari {query}"),
-        Results::Found { songs, .. } => format!("{} lagu", songs.len()),
-        Results::Failed { detail, .. } => format!("gagal: {detail}"),
+/// Menjalankan bingkai sampai sampul yang terlihat selesai dimuat.
+/// Mengembalikan jumlah gambar yang tersimpan dan memorinya.
+fn settle_covers(harness: &mut Harness<'_, App>) -> (usize, usize) {
+    let started = Instant::now();
+    let mut calm = 0;
+    while calm < 8 && started.elapsed() < Duration::from_secs(30) {
+        harness.step();
+        calm = if harness.state().images().waiting() == 0 { calm + 1 } else { 0 };
+        thread::sleep(Duration::from_millis(30));
     }
+    harness.state().images().usage()
+}
+
+fn describe(app: &App) -> String {
+    let search = app.search().map_or("belum ada".to_owned(), parts_of);
+    format!("halaman {:?}, cari: {search}, pemutar {:?}", app.route(), app.player().snapshot())
+}
+
+fn parts_of(search: &SearchResults) -> String {
+    format!(
+        "lagu {}, album {}, penyanyi {}, playlist {}",
+        count(&search.songs),
+        count(&search.albums),
+        count(&search.artists),
+        count(&search.playlists)
+    )
+}
+
+fn count<T>(load: &Load<Vec<T>>) -> String {
+    match load {
+        Load::Loading => "masih dimuat".to_owned(),
+        Load::Ready(items) => items.len().to_string(),
+        Load::Failed { detail, .. } => format!("gagal ({detail})"),
+    }
+}
+
+fn megabytes(bytes: usize) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
 }
 
 fn snapshot(harness: &Harness<'_, App>) -> Snapshot {
     harness.state().player().snapshot()
 }
 
+/// Nama baris sebuah lagu, seperti yang dibacakan pembaca layar.
 fn row_label(song: &Song) -> String {
     format!("{}, {}", song.title, song.artist_line())
 }
 
+/// Nama sebuah kartu, seperti yang dibacakan pembaca layar.
+fn card_label(link: &Link) -> String {
+    if link.subtitle.is_empty() { link.title.clone() } else { format!("{}, {}", link.title, link.subtitle) }
+}
+
 fn press(harness: &mut Harness<'_, App>, button: &str) {
     harness.get_by_role_and_label(Role::Button, button).click();
+}
+
+/// Mengeklik kendali pertama yang bernama `label` di isi halaman. Kendalinya
+/// harus terlihat: di dalam jendela dan tidak tertutup panel pemutar.
+fn click(harness: &mut Harness<'_, App>, label: &str) {
+    // Batang posisi tingginya 28 titik, di tengah panel pemutar setinggi 76.
+    let floor = harness.query_by_role_and_label(Role::Slider, "Posisi lagu").map_or(TALL.y, |bar| bar.rect().top() - 24.0);
+    let node = harness.query_all_by_label(label).next().unwrap_or_else(|| panic!("tidak ada kendali bernama {label}"));
+    let center = node.rect().center();
+    assert!(center.x < TALL.x && center.y < floor, "{label} tidak terlihat: tengahnya di {center:?}");
+    node.click();
 }
 
 /// Lagu terpotong karena YouTube menolak sisa berkasnya. Itu batasan yang
@@ -81,13 +133,41 @@ fn refused_by_youtube(snapshot: &Snapshot) -> bool {
     snapshot.trouble.as_ref().is_some_and(|trouble| trouble.detail.contains("403"))
 }
 
+/// Menggambar jendela ke `<folder>/<name>.png` pada ukuran `size`.
+fn portrait(harness: &mut Harness<'_, App>, folder: Option<&Path>, name: &str, size: Vec2) {
+    let Some(folder) = folder else { return };
+    harness.set_size(size);
+    settle_covers(harness);
+    let image = harness.render().expect("bingkai bisa digambar");
+    image.save(folder.join(format!("{name}.png"))).expect("PNG bisa disimpan");
+    harness.set_size(TALL);
+    harness.step();
+}
+
+/// Membuka halaman `link` dengan mengeklik kartunya, dan menunggu isinya.
+fn open_page(harness: &mut Harness<'_, App>, link: &Link) -> (Page, Duration) {
+    click(harness, &card_label(link));
+    let target: Target = link.target.clone();
+    let took = pump(harness, "memuat halaman", Duration::from_secs(40), |app| {
+        matches!(app.page(&target), Some(Load::Ready(_) | Load::Failed { .. }))
+    });
+    assert_eq!(harness.state().route(), &Route::Page(target.clone()));
+    match harness.state().page(&target) {
+        Some(Load::Ready(page)) => (page.clone(), took),
+        other => panic!("halaman {} tidak termuat: {other:?}", link.title),
+    }
+}
+
 #[test]
 #[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
-fn search_play_pause_seek_next() {
+fn browse_search_play_and_open_pages() {
     let folder = std::env::var("BFTX_MUSIK_POTRET").ok().map(PathBuf::from);
+    if let Some(folder) = &folder {
+        std::fs::create_dir_all(folder).expect("folder tujuan bisa dibuat");
+    }
+    let folder = folder.as_deref();
     // Judul lagu sungguhan bisa memakai aksara di luar font bawaan uji ini.
-    let mut builder =
-        Harness::builder().with_size(vec2(1000.0, 680.0)).with_theme(Theme::Light).allow_missing_glyphs();
+    let mut builder = Harness::builder().with_size(TALL).allow_missing_glyphs();
     if folder.is_some() {
         builder = builder.wgpu();
     }
@@ -97,26 +177,59 @@ fn search_play_pause_seek_next() {
     harness.state().player().set_volume(0.0);
     pump(&mut harness, "senyap", Duration::from_secs(5), |app| app.player().snapshot().volume == 0.0);
 
+    // Beranda dimuat sendiri saat aplikasi dibuka.
+    let took = pump(&mut harness, "memuat beranda", Duration::from_secs(40), |app| !app.home().is_loading());
+    let shelves = match harness.state().home() {
+        Load::Ready(shelves) => shelves.clone(),
+        other => panic!("beranda tidak termuat: {other:?}"),
+    };
+    let cards: usize = shelves.iter().map(|shelf| shelf.cards.len()).sum();
+    println!("Beranda     : {} rak, {cards} kartu dalam {} ms", shelves.len(), took.as_millis());
+    for shelf in &shelves {
+        println!("              {} ({} kartu)", shelf.title, shelf.cards.len());
+    }
+    assert!(!shelves.is_empty() && cards > 0, "beranda kosong");
+    let started = Instant::now();
+    let (covers, bytes) = settle_covers(&mut harness);
+    println!(
+        "Sampul      : {covers} gambar di layar dalam {} ms, {:.1} MB di memori",
+        started.elapsed().as_millis(),
+        megabytes(bytes)
+    );
+    assert!(covers > 0, "tidak ada sampul yang termuat");
+    portrait(&mut harness, folder, "alur-1-beranda", WINDOW);
+    portrait(&mut harness, folder, "alur-1-beranda-seluruhnya", WHOLE_PAGE);
+
     // Cari.
     harness.get_by_role(Role::TextInput).focus();
     harness.step();
     harness.get_by_role(Role::TextInput).type_text("hindia evaluasi");
     harness.step();
     harness.key_press(Key::Enter);
-    let took = pump(&mut harness, "mendapat hasil cari", Duration::from_secs(30), |app| {
-        !matches!(app.results(), Results::None | Results::Searching { .. })
+    let took = pump(&mut harness, "mendapat hasil cari", Duration::from_secs(40), |app| {
+        app.search().is_some_and(|search| {
+            !(search.songs.is_loading()
+                || search.albums.is_loading()
+                || search.artists.is_loading()
+                || search.playlists.is_loading())
+        })
     });
-    let songs = match harness.state().results() {
-        Results::Found { songs, .. } => songs.clone(),
-        other => panic!("pencarian tidak berhasil: {}", describe(other)),
+    assert_eq!(harness.state().route(), &Route::Search);
+    let search = harness.state().search().expect("pencarian ada").clone();
+    println!("Cari        : {} dalam {} ms", parts_of(&search), took.as_millis());
+    let (Load::Ready(songs), Load::Ready(albums), Load::Ready(artists), Load::Ready(_)) =
+        (&search.songs, &search.albums, &search.artists, &search.playlists)
+    else {
+        panic!("ada bagian pencarian yang gagal: {}", parts_of(&search));
     };
-    println!("Cari        : {} lagu dalam {} ms", songs.len(), took.as_millis());
     assert!(songs.len() >= 2, "butuh paling sedikit dua lagu untuk menguji lagu berikutnya");
     let first = &songs[0];
     println!("Lagu pertama: {} ({})", row_label(first), first.video_id);
+    settle_covers(&mut harness);
+    portrait(&mut harness, folder, "alur-2-cari", WINDOW);
 
-    // Putar lagu pertama dengan mengklik barisnya.
-    harness.get_all_by_label(&row_label(first)).next().expect("baris lagu pertama ada").click();
+    // Putar lagu pertama dengan mengeklik barisnya.
+    click(&mut harness, &row_label(first));
     let took = pump(&mut harness, "memutar lagu pertama", Duration::from_secs(40), |app| {
         let snapshot = app.player().snapshot();
         snapshot.status == Status::Playing || snapshot.trouble.is_some()
@@ -125,6 +238,7 @@ fn search_play_pause_seek_next() {
     assert_eq!(started.trouble, None, "lagu pertama gagal dimuat");
     assert_eq!(started.song.as_ref().map(|song| song.video_id.as_str()), Some(first.video_id.as_str()));
     assert_eq!((started.index, started.queue_len, started.volume), (0, songs.len(), 0.0));
+    assert_eq!(harness.state().queue().len(), songs.len());
     let total = started.duration.expect("panjang lagu terbaca");
     if let Some(stated) = first.duration_secs {
         assert!(total.abs_diff(Duration::from_secs(u64::from(stated))) < Duration::from_secs(2), "panjang {total:?}");
@@ -154,7 +268,7 @@ fn search_play_pause_seek_next() {
     pump(&mut harness, "lanjut", Duration::from_secs(5), |app| app.player().snapshot().status == Status::Playing);
     println!("Jeda        : posisi tertahan di {:.1} detik, lalu lanjut", held.as_secs_f64());
 
-    // Lompat ke tengah lagu dengan mengklik batang posisi. Selama lompatan
+    // Lompat ke tengah lagu dengan mengeklik batang posisi. Selama lompatan
     // belum dijalankan, posisi yang dilaporkan diam di tujuan. Lompatan baru
     // dianggap selesai kalau posisinya sudah berjalan lagi dari sana.
     harness.get_by_role_and_label(Role::Slider, "Posisi lagu").click();
@@ -206,9 +320,61 @@ fn search_play_pause_seek_next() {
     idle(&mut harness, Duration::from_millis(800));
     assert!(snapshot(&harness).position > Duration::from_millis(300), "lagu kedua tidak berjalan");
 
-    if let Some(folder) = folder {
-        std::fs::create_dir_all(&folder).expect("folder tujuan bisa dibuat");
-        let image = harness.render().expect("bingkai bisa digambar");
-        image.save(folder.join("alur-nyata.png")).expect("PNG bisa disimpan");
+    // Halaman album: buka dari hasil cari, lalu putar seluruh albumnya.
+    let album = albums.first().expect("pencarian menemukan album");
+    let (page, took) = open_page(&mut harness, album);
+    let with_cover = page.songs.iter().filter(|song| song.thumbnail.is_some()).count();
+    let with_length = page.songs.iter().filter(|song| song.duration_secs.is_some()).count();
+    println!("Album       : {} ({}) dalam {} ms", page.title, page.subtitle, took.as_millis());
+    println!(
+        "              {} lagu, {with_cover} bersampul, {with_length} dengan panjang lagu, sampul halaman {}",
+        page.songs.len(),
+        if page.thumbnail.is_some() { "ada" } else { "tidak ada" }
+    );
+    assert!(!page.songs.is_empty(), "album tanpa lagu");
+    portrait(&mut harness, folder, "alur-3-album", WINDOW);
+    press(&mut harness, &format!("Putar {}", page.title));
+    let opener = page.songs[0].video_id.clone();
+    let took = pump(&mut harness, "memutar album", Duration::from_secs(40), |app| {
+        let snapshot = app.player().snapshot();
+        snapshot.song.as_ref().is_some_and(|song| song.video_id == opener)
+            && (snapshot.status == Status::Playing || snapshot.trouble.is_some())
+    });
+    let from_album = snapshot(&harness);
+    assert_eq!(from_album.trouble, None, "lagu pertama album gagal dimuat");
+    assert_eq!((from_album.index, from_album.queue_len, from_album.volume), (0, page.songs.len(), 0.0));
+    assert_eq!(harness.state().queue().len(), page.songs.len());
+    println!("Putar album : {} siap dalam {} ms", row_label(&page.songs[0]), took.as_millis());
+    let album_opener = page.songs[0].clone();
+
+    // Tombol kembali membawa ke hasil cari lagi.
+    press(&mut harness, "Kembali");
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().route(), &Route::Search);
+
+    // Halaman penyanyi.
+    let artist = artists.first().expect("pencarian menemukan penyanyi");
+    let (page, took) = open_page(&mut harness, artist);
+    println!("Penyanyi    : {} ({}) dalam {} ms", page.title, page.subtitle, took.as_millis());
+    println!("              {} lagu teratas", page.songs.len());
+    for shelf in &page.shelves {
+        println!("              {} ({} kartu)", shelf.title, shelf.cards.len());
     }
+    assert!(!page.songs.is_empty() || !page.shelves.is_empty(), "halaman penyanyi kosong");
+    portrait(&mut harness, folder, "alur-4-penyanyi", WINDOW);
+    portrait(&mut harness, folder, "alur-4-penyanyi-seluruhnya", WHOLE_PAGE);
+
+    // Antrean dibuka dari panel pemutar dan berisi lagu-lagu album tadi.
+    press(&mut harness, "Buka antrean");
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().route(), &Route::Queue);
+    // Sekali di sisi kiri, sekali sebagai judul daftarnya.
+    assert_eq!(harness.query_all_by_label("Antrean").count(), 2, "daftar antrean tidak tampil");
+    harness.get_all_by_label(&row_label(&album_opener)).next().expect("lagu pertama album ada di antrean");
+    portrait(&mut harness, folder, "alur-5-antrean", WINDOW);
+
+    let (covers, bytes) = harness.state().images().usage();
+    println!("Gambar      : {covers} tersimpan di akhir uji, {:.1} MB di memori", megabytes(bytes));
 }
