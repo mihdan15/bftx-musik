@@ -438,6 +438,7 @@ name = "bftx-musik-cli"
 version = "0.1.1"
 dependencies = [
  "bftx-musik-core",
+ "rodio",
  "serde_json",
 ]
 

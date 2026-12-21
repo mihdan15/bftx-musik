@@ -135,6 +135,7 @@ pub fn parse_output(info: &Value, video_id: &str, now: u64) -> Result<Resolved> 
         expires_in_secs,
         source: ResolveSource::YtDlp,
         user_agent,
+        hls_manifest: None,
     })
 }
 

@@ -2,7 +2,7 @@
 
 Pemutar YouTube Music untuk desktop, ditulis dengan Rust. Tanpa akun dan tanpa login Google.
 
-Status per 21 Desember 2026, versi 0.1.1: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Build dan lint tanpa peringatan, dan 151 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, dan kontrol media dengan ikon baki) juga lulus pada tanggal itu. Pemutar mini dan putar tanpa internet belum ada.
+Status per 21 Desember 2026, versi 0.1.1: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Build dan lint tanpa peringatan, dan 156 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, dan HLS di sesi yang terpotong) juga lulus pada tanggal itu. Pemutar mini dan putar tanpa internet belum ada.
 
 ## Unduh
 
@@ -13,7 +13,7 @@ Exe untuk Windows 10 dan 11 64-bit ada di halaman [Releases](https://github.com/
 
 Tidak perlu dipasang, dan tidak butuh Visual C++ Redistributable. Saat pertama dibuka di luar mode portabel, BFTX Musik membuat pintasan "BFTX Musik" di menu Start, supaya Windows mengenali namanya. Pintasan itu bisa dimatikan di halaman Pengaturan. Exe-nya belum ditandatangani dengan sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka, dan Smart App Control yang menyala bisa menolaknya. `SHA256SUMS.txt` di halaman rilis berisi sidik SHA-256 kedua zip dan `bftx-musik.exe` di dalamnya, untuk memastikan unduhannya utuh.
 
-Ada satu masalah besar yang belum punya jalan keluar: pada sebagian sesi, YouTube hanya melayani kira-kira satu menit pertama tiap lagu. Rinciannya ada di bagian Batasan.
+Pada sebagian sesi, YouTube hanya melayani kira-kira 1 MB pertama berkas tiap lagu. Di sesi itu BFTX Musik memutar versi HLS lagu yang sama, yang segmennya tetap dilayani. Rinciannya ada di bagian Cara kerja mesin dan Batasan.
 
 ## Isi repo
 
@@ -35,6 +35,7 @@ Modul di `crates/core/src`:
 | `images` | Mengunduh sampul dan foto dari server gambar YouTube, dan meminta ukuran yang pas. |
 | `ytdlp` | Jalur cadangan untuk alamat audio lewat program yt-dlp. |
 | `stream` | Mengunduh audio per potongan sambil lagu diputar. |
+| `hls` | Versi HLS lagu: membaca daftar segmen, mengunduh segmen berurutan, dan menyambungnya menjadi satu aliran AAC. |
 | `decode` | Mengubah AAC menjadi sampel suara. |
 | `output` | Mengirim sampel ke perangkat suara. |
 | `player` | Pengendali pemutar: antrean, lagu berikutnya, jeda, lompat, volume, putar otomatis, dan penyamaan kekerasan. |
@@ -138,7 +139,7 @@ cargo build
 cargo test
 ```
 
-`cargo test` menjalankan 151 uji. Tidak ada yang memakai jaringan, mengeluarkan suara, atau menyentuh pengaturan dan koleksi pengguna. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela. Lirik di uji itu buatan sendiri, bukan lirik lagu sungguhan.
+`cargo test` menjalankan 156 uji. Tidak ada yang memakai jaringan, mengeluarkan suara, atau menyentuh pengaturan dan koleksi pengguna. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela. Lirik di uji itu buatan sendiri, bukan lirik lagu sungguhan.
 
 Format dan lint, keduanya harus bersih sebelum commit:
 
@@ -242,11 +243,16 @@ cargo musik lirik hindia evaluasi
 cargo musik serupa hindia evaluasi
 ```
 
+```powershell
+cargo musik hls hindia evaluasi
+```
+
 - `beranda` menampilkan rak-rak beranda dan lima kartu pertama tiap rak.
 - `cari` menampilkan daftar lagu. Dengan `--jenis album`, `--jenis penyanyi`, atau `--jenis playlist`, yang dicari jenis itu, dan tiap baris membawa ID halamannya.
 - `buka` membuka halaman album (ID berawalan `MPREb_`), playlist (`VL`), atau penyanyi (`UC`), lalu menampilkan judul, keterangan, lagu, dan raknya.
 - `alamat` menampilkan format audio yang dipilih. Alamatnya sendiri tidak dicetak, kecuali dengan `--json`.
-- `periksa` mengunduh dan mendekode seluruh lagu tanpa suara, lalu melaporkan panjang dan kekerasannya. Bisa juga diberi letak berkas `.m4a`.
+- `periksa` mengunduh dan mendekode seluruh lagu tanpa suara lewat jalur yang sama dengan jendela, lalu melaporkan jalurnya (berkas utuh atau HLS), panjang, dan kekerasannya. Bisa juga diberi letak berkas `.m4a`.
+- `hls` memeriksa apakah berkas utuh lagu itu dipotong di sesi ini, lalu membuka versi HLS-nya, melompat maju ke tengah lagu dan mundur ke detik 10, dan mendekode seluruhnya tanpa suara. Tidak ada alamat yang dicetak.
 - `putar` memutar lagu. Selama lagu berjalan, ketik `j` (jeda atau lanjut), `s 90` (lompat ke detik 90), `v 40` (volume), atau `q` (berhenti), lalu tekan Enter.
 - `lirik` mencari lagu, lalu liriknya dengan urutan yang sama seperti di jendela, dan menampilkan sumber dan ringkasannya: tersinkron atau tidak, jumlah baris, dan rentang waktunya. Dengan `--ytm` hanya YouTube Music yang ditanya. Isi liriknya baru tampil dengan `--teks`. Perintah ini butuh kata kunci, bukan ID video.
 - `serupa` menampilkan lagu-lagu dari radio YouTube Music untuk sebuah lagu, yaitu lagu yang dipakai putar otomatis.
@@ -278,14 +284,17 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 17. Antrean. Antrean disimpan dalam urutan putar. Acak memakai Fisher-Yates dengan pengacak xorshift yang diberi benih dari jam, dan urutan aslinya disimpan selama acak menyala. Lagu tambahan dari putar otomatis masuk ke urutan putar dan urutan asli sekaligus.
 18. Penyamaan kekerasan. Jawaban alamat audio membawa `loudnessDb`, selisih kenyaringan lagu terhadap acuan YouTube. Lagu dengan selisih positif dikalikan `10^(-dB/20)` setelah volume, jadi lagu yang 6 dB lebih nyaring diputar setengah kekuatannya. Lagu yang lebih pelan dari acuan tidak dikeraskan, sama seperti di YouTube.
 19. Ikon baki. Ikon dipasang lewat `Shell_NotifyIconW` dengan jendela tersembunyi miliknya sendiri di utas jendela aplikasi, jadi tidak ada utas atau pustaka tambahan. Klik dan pilihan menu diteruskan lewat saluran. Kalau Explorer dimulai ulang, ikonnya dipasang lagi. Selama jendela tersembunyi, eframe tidak menggambar, tetapi tetap menjalankan `App::logic` setiap ada permintaan gambar ulang, misalnya dari pemutar atau ikon baki. Riwayat putar, kontrol media, dan ikon baki diurus di sana.
-20. Nama di Windows. Sebelum jendela dibuat, proses ini memakai pengenal aplikasi `BFTX.Musik` lewat `SetCurrentProcessExplicitAppUserModelID`, dan di utas lain memastikan pintasan `BFTX Musik.lnk` di folder Programs menu Start menunjuk exe yang sedang berjalan dan membawa pengenal yang sama (sifat `System.AppUserModel.ID`). Windows mencocokkan sesi kontrol media dengan pintasan itu untuk nama dan ikonnya. Tanpa pintasan, pengenal itu tidak dipasang, karena jendela yang disematkan ke bilah tugas butuh pintasan untuk dibuka lagi.
-21. Ikon dan keterangan exe. `crates/app/build.rs` menulis berkas `.rc` berisi ikon dan keterangan versi, mengubahnya dengan `rc.exe` dari Windows SDK, lalu menautkan hasilnya hanya ke `bftx-musik.exe`.
+20. HLS untuk sesi yang terpotong. Jawaban `player` klien visionOS membawa `hlsManifestUrl` selain alamat berkas utuh. Pada lagu pertama sebuah sesi, mesin meminta satu byte berkas utuh di posisi 1.200.000. Kalau ditolak dengan 403, sesi itu terpotong, dan semua lagunya dibuka lewat HLS. Daftar utama HLS memuat beberapa daftar audio, dan yang dipakai itag 234, AAC-LC kembaran itag 140. Itag 233 (HE-AAC) tidak bisa didekode symphonia. Tiap segmen berbentuk "packed audio" Apple: tanda ID3 berisi waktu, lalu bingkai AAC berformat ADTS. Segmen diunduh berurutan, tanda ID3-nya dibuang, dan sisanya disambung menjadi satu aliran ADTS di memori, lalu dibaca pembaca ADTS symphonia. Lompat maju menunggu segmen sampai posisi tujuan terunduh, dan lompat mundur membaca ulang dari awal aliran. Kalau berkas utuh baru ditolak di tengah lagu, pemutar memuat ulang lagu itu sekali lewat HLS dan melanjutkannya dari posisi terakhir. Diukur 21 Desember 2026 di sesi yang terpotong: lagu 3:17 (28 segmen) dan 4:02 (35 segmen) terdekode penuh dalam kurang dari 1 detik, segmen pertama siap dalam 0,44 sampai 0,51 detik, lompat maju ke tengah lagu 0,58 detik, dan lompat mundur 4 milidetik.
+21. Nama di Windows. Sebelum jendela dibuat, proses ini memakai pengenal aplikasi `BFTX.Musik` lewat `SetCurrentProcessExplicitAppUserModelID`, dan di utas lain memastikan pintasan `BFTX Musik.lnk` di folder Programs menu Start menunjuk exe yang sedang berjalan dan membawa pengenal yang sama (sifat `System.AppUserModel.ID`). Windows mencocokkan sesi kontrol media dengan pintasan itu untuk nama dan ikonnya. Tanpa pintasan, pengenal itu tidak dipasang, karena jendela yang disematkan ke bilah tugas butuh pintasan untuk dibuka lagi.
+22. Ikon dan keterangan exe. `crates/app/build.rs` menulis berkas `.rc` berisi ikon dan keterangan versi, mengubahnya dengan `rc.exe` dari Windows SDK, lalu menautkan hasilnya hanya ke `bftx-musik.exe`.
 
 ## Batasan yang sudah diketahui
 
-- Pada sebagian sesi, server audio hanya melayani bagian awal tiap lagu dan menjawab 403 untuk sisanya. Permintaan sampai byte ke-704 KiB dilayani, permintaan yang melewati 1.152 KiB ditolak. Batas pastinya belum diukur, kemungkinan 1 MiB atau sekitar satu menit audio. Diukur 21 Desember 2026: 6 dari 16 sesi baru kena, lagu pendek maupun panjang. Sesi yang kena membawa angka `52227522` di parameter `fexp` alamat audionya, dan token `spc` sepanjang 66 huruf, bukan 60. Tanda itu menempel pada `visitorData`: sesi yang sama selalu kena atau selalu bebas. Mesin ini mengunduh 128 KiB lalu potongan 512 KiB, jadi lagu berhenti di 640 KiB (sekitar 40 detik) dengan galat `server menjawab 403 untuk berkas audio`. Di jendela, keterangannya "Lagu berhenti sebelum selesai.". Alamat dari yt-dlp kena aturan yang sama.
+- Pada sebagian sesi, server audio hanya melayani bagian awal tiap lagu dan menjawab 403 untuk sisanya. Permintaan sampai byte ke-704 KiB dilayani, permintaan yang melewati 1.152 KiB ditolak. Batas pastinya belum diukur, kemungkinan 1 MiB atau sekitar satu menit audio. Diukur 21 Desember 2026: 6 dari 16 sesi baru kena, lagu pendek maupun panjang. Sesi yang kena membawa angka `52227522` di parameter `fexp` alamat audionya, dan token `spc` sepanjang 66 huruf, bukan 60. Tanda itu menempel pada `visitorData`: sesi yang sama selalu kena atau selalu bebas. Mesin ini mengunduh 128 KiB lalu potongan 512 KiB, jadi tanpa jalan lain lagu berhenti di 640 KiB (sekitar 40 detik) dengan galat `server menjawab 403 untuk berkas audio`. Alamat dari yt-dlp kena aturan yang sama.
 
-  Ini uji coba YouTube untuk mewajibkan token bukti keaslian klien (PO token) pada klien visionOS. Polanya sama dengan yang dicatat yt-dlp di kode sumbernya untuk klien `android_vr`: sejak Juli 2026 sebagian permintaan diminta token, dan sejak 17 Agustus 2026 semuanya ditolak. Belum ada jalan keluarnya di repo ini.
+  Segmen HLS lagu yang sama tidak dipotong, jadi di sesi yang terpotong mesin memutar versi HLS (lihat Cara kerja mesin). Keterangan "Lagu berhenti sebelum selesai." hanya muncul kalau versi HLS juga gagal, misalnya karena jawaban YouTube tidak membawanya. YouTube bisa sewaktu-waktu memotong HLS juga.
+
+  Ini uji coba YouTube untuk mewajibkan token bukti keaslian klien (PO token) pada klien visionOS. Polanya sama dengan yang dicatat yt-dlp di kode sumbernya untuk klien `android_vr`: sejak Juli 2026 sebagian permintaan diminta token, dan sejak 17 Agustus 2026 semuanya ditolak. Repo ini tidak membuat token itu dan tidak mengakali pemeriksaannya. Versi HLS adalah format yang dikirim YouTube sendiri dalam jawaban yang sama.
 - Seluruh lagu ditampung di memori. Lagu 3 menit sekitar 3 MB, jadi aman. Berkas di atas 1 GiB ditolak. Rekaman berjam-jam (ratusan MB) nanti perlu ditulis ke berkas.
 - Lompat jauh ke depan pada rekaman panjang masih lambat, karena symphonia menelusuri bagian berkas satu per satu dan semua yang dilewati ikut terunduh. Diukur pada rekaman 23 menit (21,8 MB): lompat dari awal ke menit 21:40 butuh 7 detik. Selama itu tidak ada suara. Di alat baris perintah, perintah lain ikut menunggu. Di jendela, tombol lain tetap bekerja. Jalan keluarnya pembaca MP4 sendiri yang memakai tabel `sidx`.
 - Dekode dan pembacaan jaringan berjalan di utas suara milik rodio. Kalau jaringan macet, utas itu ikut menunggu (paling lama 40 detik) dan suara diam. Jendela tetap bisa dipakai selama itu. Jalan keluarnya memindahkan dekode ke utas sendiri dengan penyangga sampel.

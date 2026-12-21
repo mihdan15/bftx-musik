@@ -11,6 +11,7 @@
 //! di depan.
 
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -147,7 +148,18 @@ impl RangeReader {
     /// Potongan pertama diambil saat itu juga. Alamat yang salah atau sudah
     /// kedaluwarsa ketahuan di sini, bukan di tengah pemutaran.
     pub fn open(agent: Agent, url: &str, user_agent: &str) -> Result<RangeReader> {
-        let fetcher = Fetcher { agent, url: url.to_owned(), user_agent: user_agent.to_owned() };
+        RangeReader::open_watched(agent, url, user_agent, None)
+    }
+
+    /// Seperti [`RangeReader::open`]. Kalau server menolak sebuah potongan
+    /// dengan 403, `refused` dinyalakan.
+    pub fn open_watched(
+        agent: Agent,
+        url: &str,
+        user_agent: &str,
+        refused: Option<Arc<AtomicBool>>,
+    ) -> Result<RangeReader> {
+        let fetcher = Fetcher { agent, url: url.to_owned(), user_agent: user_agent.to_owned(), refused };
 
         let (first, total) = fetcher.fetch(0, FIRST_CHUNK)?;
         let length = total.ok_or_else(|| Error::Parse("server tidak menyebut ukuran berkas audio".to_owned()))?;
@@ -184,7 +196,7 @@ impl RangeReader {
 
     /// Pegangan untuk melihat kemajuan unduhan dari utas lain.
     pub fn progress(&self) -> Progress {
-        Progress(Arc::clone(&self.shared))
+        Progress(Arc::clone(&self.shared) as Arc<dyn Tracker>)
     }
 }
 
@@ -273,30 +285,64 @@ impl Drop for RangeReader {
     }
 }
 
-/// Kemajuan unduhan sebuah [`RangeReader`].
-#[derive(Clone)]
-pub struct Progress(Arc<Shared>);
+/// Unduhan yang kemajuannya bisa dilihat dari utas lain: berkas utuh di sini,
+/// atau segmen HLS di [`crate::hls`].
+pub(crate) trait Tracker: Send + Sync {
+    fn total(&self) -> u64;
+    fn done(&self) -> u64;
+    fn error(&self) -> Option<String>;
+    fn cancel(&self);
+}
 
-impl Progress {
-    pub fn total_bytes(&self) -> u64 {
-        self.0.length
+impl Tracker for Shared {
+    fn total(&self) -> u64 {
+        self.length
     }
 
+    fn done(&self) -> u64 {
+        self.lock().have.total()
+    }
+
+    fn error(&self) -> Option<String> {
+        self.lock().error.clone()
+    }
+
+    fn cancel(&self) {
+        self.lock().closed = true;
+        self.wake.notify_all();
+    }
+}
+
+/// Kemajuan unduhan sebuah lagu.
+#[derive(Clone)]
+pub struct Progress(Arc<dyn Tracker>);
+
+impl Progress {
+    pub(crate) fn from_tracker(tracker: Arc<dyn Tracker>) -> Progress {
+        Progress(tracker)
+    }
+
+    /// Ukuran seluruhnya: byte untuk berkas utuh, jumlah segmen untuk HLS.
+    pub fn total_bytes(&self) -> u64 {
+        self.0.total()
+    }
+
+    /// Bagian yang sudah terunduh, dalam satuan yang sama dengan
+    /// [`Progress::total_bytes`].
     pub fn downloaded_bytes(&self) -> u64 {
-        self.0.lock().have.total()
+        self.0.done()
     }
 
     /// Pesan galat pengunduh, kalau unduhan berhenti sebelum selesai.
     pub fn error(&self) -> Option<String> {
-        self.0.lock().error.clone()
+        self.0.error()
     }
 
     /// Menghentikan unduhan. Pembacaan yang sedang menunggu data langsung
     /// gagal, sehingga utas suara tidak tertahan saat pemutaran dihentikan.
     /// Data yang sudah terunduh tetap bisa dibaca.
     pub fn cancel(&self) {
-        self.0.lock().closed = true;
-        self.0.wake.notify_all();
+        self.0.cancel();
     }
 }
 
@@ -304,6 +350,8 @@ struct Fetcher {
     agent: Agent,
     url: String,
     user_agent: String,
+    /// Dinyalakan saat server menolak potongan dengan 403.
+    refused: Option<Arc<AtomicBool>>,
 }
 
 impl Fetcher {
@@ -348,6 +396,28 @@ impl Fetcher {
     }
 }
 
+/// Meminta satu byte berkas di `url` pada posisi `at`. `Some(true)` kalau
+/// server menolaknya dengan 403, `Some(false)` kalau dilayani, `None` kalau
+/// tidak bisa diketahui, misalnya karena jaringan putus.
+pub fn probe_refused(agent: &Agent, url: &str, user_agent: &str, at: u64) -> Option<bool> {
+    let range = format!("bytes={at}-{at}");
+    let response = agent
+        .get(url)
+        .config()
+        .timeout_recv_response(Some(CHUNK_RESPONSE_TIMEOUT))
+        .build()
+        .header("Range", range.as_str())
+        .header("User-Agent", user_agent)
+        .header("Accept-Encoding", "identity")
+        .call()
+        .ok()?;
+    match response.status().as_u16() {
+        206 | 200 => Some(false),
+        403 => Some(true),
+        _ => None,
+    }
+}
+
 /// Awal rentang dan ukuran berkas dari header seperti
 /// `bytes 0-1023/3184040`. Ukuran `*` berarti server tidak menyebutnya.
 fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
@@ -376,6 +446,9 @@ fn download_loop(shared: &Shared, fetcher: &Fetcher) {
             // Mengulang tidak menolong untuk 4xx: alamat kedaluwarsa atau
             // ditolak. Pengunduh berhenti di sini.
             Err(err @ Error::Status { code: 400..=499, .. }) => {
+                if let (Error::Status { code: 403, .. }, Some(refused)) = (&err, &fetcher.refused) {
+                    refused.store(true, Ordering::Relaxed);
+                }
                 shared.lock().error = Some(err.to_string());
                 shared.wake.notify_all();
                 return;

@@ -75,9 +75,15 @@ pub struct AudioSource {
 impl AudioSource {
     /// Membuka sumber audio berwadah MP4 dan mendekode paket pertamanya.
     pub fn open(source: Box<dyn MediaSource>) -> Result<AudioSource> {
+        AudioSource::open_as(source, "m4a")
+    }
+
+    /// Membuka sumber audio yang wadahnya ditebak dari ekstensi `extension`,
+    /// misalnya `aac` untuk aliran ADTS dari HLS.
+    pub fn open_as(source: Box<dyn MediaSource>, extension: &str) -> Result<AudioSource> {
         let stream = MediaSourceStream::new(source, Default::default());
         let mut hint = Hint::new();
-        hint.with_extension("m4a");
+        hint.with_extension(extension);
         let format = symphonia::default::get_probe()
             .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
             .map_err(decode_error)?;
@@ -136,6 +142,15 @@ impl AudioSource {
     /// Panjang lagu menurut kepala berkas.
     pub fn duration(&self) -> Option<Duration> {
         self.total
+    }
+
+    /// Memakai `total` sebagai panjang lagu kalau wadahnya tidak menyebut
+    /// panjang, seperti aliran ADTS.
+    pub fn with_duration(mut self, total: Duration) -> AudioSource {
+        if self.total.is_none() && !total.is_zero() {
+            self.total = Some(total);
+        }
+        self
     }
 
     /// Galat yang menghentikan dekode sebelum akhir lagu, kalau ada.

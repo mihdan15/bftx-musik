@@ -35,6 +35,7 @@ pub fn parse_player(answer: &Value, video_id: &str) -> Result<Resolved> {
         expires_in_secs: answer.pointer("/streamingData/expiresInSeconds").and_then(as_u64),
         source: ResolveSource::InnerTube,
         user_agent: UA_VISIONOS.to_owned(),
+        hls_manifest: answer.pointer("/streamingData/hlsManifestUrl").and_then(Value::as_str).map(str::to_owned),
     })
 }
 

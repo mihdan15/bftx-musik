@@ -4,6 +4,7 @@
 
 pub mod decode;
 pub mod error;
+pub mod hls;
 pub mod http;
 pub mod images;
 pub mod innertube;
@@ -16,6 +17,8 @@ pub mod stream;
 pub mod ytdlp;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ureq::Agent;
@@ -26,18 +29,35 @@ use crate::decode::AudioSource;
 use crate::model::{Link, Page, Resolved, SearchKind, Shelf, Song, Target};
 use crate::stream::{Progress, RangeReader};
 
+/// Posisi byte yang diminta untuk memeriksa potongan berkas utuh: di luar
+/// bagian yang selalu dilayani (704 KiB) dan di luar batas potongannya
+/// (sekitar 1 MiB). Lihat bagian Batasan di README.
+const CUT_PROBE_AT: u64 = 1_200_000;
+
 /// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
 pub struct Engine {
     agent: Agent,
     innertube: innertube::Client,
     ytdlp: Option<PathBuf>,
+    /// Server memotong berkas utuh di sesi ini: ketahuan dari pemeriksaan,
+    /// atau dari unduhan yang ditolak dengan 403. Sesudahnya lagu diputar
+    /// lewat HLS.
+    cut: Arc<AtomicBool>,
+    /// Pemeriksaan potongan sudah dijalankan sekali.
+    cut_checked: AtomicBool,
 }
 
 impl Engine {
     /// Membuat mesin dengan yt-dlp yang ditemukan di komputer ini, kalau ada.
     pub fn new() -> Engine {
         let agent = http::new_agent();
-        Engine { innertube: innertube::Client::new(agent.clone()), agent, ytdlp: ytdlp::find() }
+        Engine {
+            innertube: innertube::Client::new(agent.clone()),
+            agent,
+            ytdlp: ytdlp::find(),
+            cut: Arc::new(AtomicBool::new(false)),
+            cut_checked: AtomicBool::new(false),
+        }
     }
 
     /// Letak yt-dlp yang dipakai sebagai jalur cadangan.
@@ -141,11 +161,60 @@ impl Engine {
 
     /// Membuka audio sebuah lagu sampai siap diputar. Mengembalikan sumber
     /// audionya dan pegangan untuk melihat kemajuan unduhan.
+    ///
+    /// Biasanya berkas utuh yang diambil. Kalau server memotong berkas utuh di
+    /// sesi ini, versi HLS lagu yang sama yang diputar: format yang dikirim
+    /// YouTube sendiri dalam jawaban yang sama, yang segmennya tetap dilayani.
+    /// Kalau HLS gagal dibuka, berkas utuh tetap dicoba.
     pub fn open_audio(&self, resolved: &Resolved) -> Result<(AudioSource, Progress)> {
-        let reader = RangeReader::open(self.agent.clone(), &resolved.format.url, &resolved.user_agent)?;
+        if let Some(manifest) = resolved.hls_manifest.as_deref()
+            && self.progressive_is_cut(resolved)
+            && let Ok(opened) = self.open_hls(manifest, &resolved.user_agent)
+        {
+            return Ok(opened);
+        }
+        let reader = RangeReader::open_watched(
+            self.agent.clone(),
+            &resolved.format.url,
+            &resolved.user_agent,
+            Some(Arc::clone(&self.cut)),
+        )?;
         let progress = reader.progress();
         let source = AudioSource::open(Box::new(reader))?;
         Ok((source, progress))
+    }
+
+    /// Membuka audio HLS dari daftar `manifest`.
+    pub fn open_hls(&self, manifest: &str, user_agent: &str) -> Result<(AudioSource, Progress)> {
+        let opened = hls::open(self.agent.clone(), manifest, user_agent)?;
+        let progress = opened.reader.progress();
+        let source = AudioSource::open_as(Box::new(opened.reader), "aac")?.with_duration(opened.duration);
+        Ok((source, progress))
+    }
+
+    /// Benar kalau server memotong berkas utuh di sesi ini. Potongan itu
+    /// menempel pada pengenal pengunjung yang dipakai selama aplikasi
+    /// berjalan, jadi cukup diperiksa sekali, dengan meminta satu byte di
+    /// luar batas potongannya. Unduhan yang kemudian ditolak dengan 403 juga
+    /// menandai sesi ini terpotong.
+    pub fn progressive_is_cut(&self, resolved: &Resolved) -> bool {
+        if self.cut.load(Ordering::Relaxed) {
+            return true;
+        }
+        if self.cut_checked.load(Ordering::Relaxed) {
+            return false;
+        }
+        // Berkas yang lebih pendek dari batasnya tidak terkena potongan.
+        if resolved.format.content_length.is_none_or(|length| length <= CUT_PROBE_AT) {
+            return false;
+        }
+        let refused = stream::probe_refused(&self.agent, &resolved.format.url, &resolved.user_agent, CUT_PROBE_AT);
+        let Some(refused) = refused else { return false };
+        self.cut_checked.store(true, Ordering::Relaxed);
+        if refused {
+            self.cut.store(true, Ordering::Relaxed);
+        }
+        refused
     }
 }
 

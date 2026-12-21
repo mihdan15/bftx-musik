@@ -26,6 +26,7 @@ Perintah:
   putar <lagu>                Putar lagu
   lirik <kata kunci>          Cari lirik lagu di LRCLIB, lalu di YouTube Music
   serupa <lagu>               Tampilkan lagu-lagu serupa dari radio lagu itu
+  hls <lagu>                  Periksa potongan berkas utuh dan dekode versi HLS tanpa suara
 
 <lagu> adalah ID video 11 karakter atau kata kunci. Kata kunci memakai hasil
 pencarian pertama.
@@ -132,6 +133,7 @@ fn run() -> Outcome {
         "putar" => play(&options),
         "lirik" => lyrics(&options),
         "serupa" => similar(&options),
+        "hls" => hls_check(&options),
         "bantuan" => {
             print!("{HELP}");
             Ok(())
@@ -349,6 +351,86 @@ fn address(options: &Options) -> Outcome {
 }
 
 /// Lirik lagu dari LRCLIB. Tanpa --teks hanya ringkasannya yang ditampilkan.
+/// Memeriksa jalur HLS sebuah lagu tanpa suara: apakah server memotong berkas
+/// utuhnya di sesi ini, apakah jawaban YouTube membawa versi HLS, dan apakah
+/// versi itu bisa didekode sampai habis. Tidak ada alamat yang dicetak.
+fn hls_check(options: &Options) -> Outcome {
+    const AT: u64 = 1_200_000;
+    let query = query(options)?;
+    let engine = Engine::new();
+    let (video_id, song) = find_song(&engine, &query)?;
+    let resolved = engine.resolve(&video_id)?;
+    match &song {
+        Some(song) => println!("Lagu   : {} | {}", song.title, song_details(song)),
+        None => println!("Lagu   : {video_id}"),
+    }
+
+    let length = resolved.format.content_length.unwrap_or(0);
+    let whole = if length <= AT {
+        "lebih pendek dari 1,2 MB, jadi tidak terkena potongan".to_owned()
+    } else {
+        let agent = bftx_musik_core::http::new_agent();
+        match bftx_musik_core::stream::probe_refused(&agent, &resolved.format.url, &resolved.user_agent, AT) {
+            Some(true) => "ditolak (403) setelah 1,2 MB: sesi ini terpotong".to_owned(),
+            Some(false) => "dilayani setelah 1,2 MB: sesi ini tidak terpotong".to_owned(),
+            None => "tidak bisa diperiksa".to_owned(),
+        }
+    };
+    println!("Berkas : itag {}, {:.1} MB, {whole}", resolved.format.itag, length as f64 / 1_048_576.0);
+
+    let Some(manifest) = resolved.hls_manifest.as_deref() else {
+        println!("HLS    : tidak ada di jawaban YouTube");
+        return Ok(());
+    };
+    let started = Instant::now();
+    let (source, progress) = engine.open_hls(manifest, &resolved.user_agent)?;
+    let stated = source.duration().map_or(0.0, |duration| duration.as_secs_f64());
+    println!(
+        "HLS    : {} segmen, {} menurut daftar, siap dalam {} ms",
+        progress.total_bytes(),
+        clock(stated.round() as u64),
+        started.elapsed().as_millis()
+    );
+    // Lompat maju ke tengah lagu lalu mundur ke detik 10, dengan sumber kedua
+    // supaya dekode seluruh lagu di bawah tetap dari awal.
+    let (mut probe, _) = engine.open_hls(manifest, &resolved.user_agent)?;
+    let middle = Duration::from_secs_f64(stated / 2.0);
+    let rate = f64::from(rodio::Source::sample_rate(&probe).get()) * f64::from(rodio::Source::channels(&probe).get());
+    let mut jumps = Vec::new();
+    for target in [middle, Duration::from_secs(10)] {
+        let started = Instant::now();
+        let landed = rodio::Source::try_seek(&mut probe, target);
+        let heard = probe.by_ref().take((rate * 2.0) as usize).count();
+        jumps.push(match landed {
+            Ok(()) if heard as f64 >= rate * 1.9 => {
+                format!("{} berhasil ({} ms)", clock(target.as_secs()), started.elapsed().as_millis())
+            }
+            Ok(()) => format!("{} hanya {:.1} detik terdengar", clock(target.as_secs()), heard as f64 / rate),
+            Err(err) => format!("{} gagal: {err}", clock(target.as_secs())),
+        });
+    }
+    println!("Lompat : maju ke {}, mundur ke {}", jumps[0], jumps[1]);
+    drop(probe);
+
+    let started = Instant::now();
+    let report = source.measure();
+    println!(
+        "Dekode : {:.1} dari {:.1} detik, {} Hz, {} kanal, puncak {:.2}, {} dari {} segmen dalam {} ms",
+        report.seconds,
+        stated,
+        report.sample_rate,
+        report.channels,
+        report.peak,
+        progress.downloaded_bytes(),
+        progress.total_bytes(),
+        started.elapsed().as_millis()
+    );
+    if let Some(failure) = report.failure.or_else(|| progress.error()) {
+        println!("Galat  : {failure}");
+    }
+    Ok(())
+}
+
 /// Lagu-lagu dari radio YouTube Music sebuah lagu, yang dipakai putar
 /// otomatis setelah antrean habis.
 fn similar(options: &Options) -> Outcome {
@@ -462,7 +544,13 @@ fn check(options: &Options) -> Outcome {
         if !options.json {
             print_resolved(&resolved, resolve_took);
             println!("Suara siap  : {} ms setelah alamat didapat", ready.as_millis());
-            println!("Terunduh    : {} dari {} byte", progress.downloaded_bytes(), progress.total_bytes());
+            if engine.progressive_is_cut(&resolved) {
+                println!("Jalur       : HLS, karena berkas utuh terpotong di sesi ini");
+                println!("Terunduh    : {} dari {} segmen", progress.downloaded_bytes(), progress.total_bytes());
+            } else {
+                println!("Jalur       : berkas utuh");
+                println!("Terunduh    : {} dari {} byte", progress.downloaded_bytes(), progress.total_bytes());
+            }
         }
         (report, took)
     };

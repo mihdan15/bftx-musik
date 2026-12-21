@@ -200,6 +200,9 @@ pub struct Resolved {
     pub source: ResolveSource,
     /// User-Agent yang harus dipakai saat mengambil `format.url`.
     pub user_agent: String,
+    /// Alamat daftar HLS lagu yang sama, kalau jawaban YouTube membawanya.
+    /// Dipakai saat berkas utuhnya dipotong.
+    pub hls_manifest: Option<String>,
 }
 
 /// Benar kalau `s` berbentuk ID video YouTube: 11 karakter dari huruf, angka,

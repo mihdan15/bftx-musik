@@ -217,6 +217,8 @@ impl Player {
                 extending: None,
                 extended_for: None,
                 ended_waiting: false,
+                reloaded: None,
+                resume: None,
                 status: Status::Idle,
                 progress: None,
                 seek: None,
@@ -351,6 +353,10 @@ struct Controller {
     /// Antrean habis selagi lagu serupa masih dicari. Begitu lagunya datang,
     /// pemutaran berlanjut.
     ended_waiting: bool,
+    /// Lagu yang sudah dimuat ulang setelah server menolak sisa berkasnya.
+    reloaded: Option<String>,
+    /// Lagu yang dimuat ulang itu dan posisi untuk melanjutkannya.
+    resume: Option<(String, Duration)>,
     status: Status,
     /// Unduhan lagu yang sedang diputar.
     progress: Option<Progress>,
@@ -491,6 +497,9 @@ impl Controller {
             self.status = Status::Idle;
             return;
         };
+        if self.reloaded.as_deref() != Some(song.video_id.as_str()) {
+            self.reloaded = None;
+        }
         self.status = Status::Loading;
         self.trouble = None;
         self.ended_at = None;
@@ -531,6 +540,13 @@ impl Controller {
             output.play(loaded.source);
             self.progress = loaded.progress;
             self.status = Status::Playing;
+        }
+        // Lagu yang dimuat ulang setelah terputus dilanjutkan dari posisinya.
+        if let Some((id, at)) = self.resume.take()
+            && self.queue.current().is_some_and(|song| song.video_id == id)
+            && !at.is_zero()
+        {
+            self.seek_to(at);
         }
     }
 
@@ -574,6 +590,7 @@ impl Controller {
         let download_error = self.progress.as_ref().and_then(Progress::error);
         let decode_error = self.output.as_ref().and_then(Output::failure);
         match download_error.or(decode_error) {
+            Some(detail) if detail.contains("403") && self.reload_after_cut() => {}
             Some(detail) => self.fail(TroubleKind::Cut, detail),
             None if self.repeat == Repeat::One => self.start_current(),
             None if self.queue.advance(self.repeat == Repeat::All) => self.start_current(),
@@ -653,8 +670,25 @@ impl Controller {
         }
     }
 
+    /// Memuat ulang lagu yang terputus karena server menolak sisa berkas
+    /// utuhnya (403), sekali per lagu, lalu melanjutkannya dari posisi
+    /// terakhir. Mesin sudah menandai sesinya terpotong, jadi pemuatan ulang
+    /// memakai versi HLS. Benar kalau lagunya dimuat ulang.
+    fn reload_after_cut(&mut self) -> bool {
+        let Some(id) = self.queue.current().map(|song| song.video_id.clone()) else { return false };
+        if self.reloaded.as_deref() == Some(id.as_str()) {
+            return false;
+        }
+        let at = self.position();
+        self.reloaded = Some(id.clone());
+        self.resume = Some((id, at));
+        self.start_current();
+        true
+    }
+
     /// Menghentikan lagu dan mencatat sebabnya.
     fn fail(&mut self, kind: TroubleKind, detail: String) {
+        self.resume = None;
         self.ended_at = Some(self.position());
         self.halt();
         self.status = Status::Idle;
