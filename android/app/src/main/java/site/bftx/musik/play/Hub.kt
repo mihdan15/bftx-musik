@@ -1,0 +1,201 @@
+package site.bftx.musik.play
+
+import android.content.ComponentName
+import android.content.Context
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import site.bftx.musik.data.Song
+
+/** Keadaan pemutar yang digambar tampilan. */
+data class PlayState(
+    val song: Song? = null,
+    val index: Int = 0,
+    val queue: List<Song> = emptyList(),
+    val playing: Boolean = false,
+    /** Lagu sedang dimuat atau menunggu data. */
+    val loading: Boolean = false,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val shuffle: Boolean = false,
+    val repeat: Int = Player.REPEAT_MODE_OFF,
+    /** Masih ada lagu berikutnya menurut urutan putar, termasuk saat acak dan ulang. */
+    val hasNext: Boolean = false,
+)
+
+/**
+ * Sambungan tampilan ke layanan pemutar lewat MediaController. Perintah yang datang sebelum
+ * sambungannya siap ditahan lalu dijalankan berurutan.
+ */
+class Hub(private val context: Context, private val scope: CoroutineScope) {
+    private var controller: MediaController? = null
+    private var connecting = false
+    private val waiting = ArrayDeque<(MediaController) -> Unit>()
+    private var ticker: Job? = null
+
+    private val _state = MutableStateFlow(PlayState())
+    val state: StateFlow<PlayState> = _state
+
+    fun connect() {
+        if (controller != null || connecting) return
+        connecting = true
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener({
+            connecting = false
+            val built = runCatching { future.get() }.getOrNull() ?: return@addListener
+            controller = built
+            built.addListener(listener)
+            while (waiting.isNotEmpty()) waiting.removeFirst()(built)
+            publish()
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun release() {
+        ticker?.cancel()
+        ticker = null
+        controller?.release()
+        controller = null
+    }
+
+    private fun withController(action: (MediaController) -> Unit) {
+        val ready = controller
+        if (ready != null) {
+            action(ready)
+        } else {
+            waiting.addLast(action)
+            connect()
+        }
+    }
+
+    /** Mengganti antrean dengan [songs] dan memutar lagu ke-[index]. */
+    fun play(songs: List<Song>, index: Int) {
+        if (songs.isEmpty()) return
+        PlayNotes.error.value = null
+        withController { c ->
+            c.setMediaItems(songs.map { Items.of(it) }, index.coerceIn(0, songs.lastIndex), 0L)
+            c.prepare()
+            c.play()
+        }
+    }
+
+    /** Memutar [songs] dalam urutan acak, mulai dari lagu acak. */
+    fun playShuffled(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        PlayNotes.error.value = null
+        withController { c ->
+            c.shuffleModeEnabled = true
+            c.setMediaItems(songs.map { Items.of(it) }, songs.indices.random(), 0L)
+            c.prepare()
+            c.play()
+        }
+    }
+
+    fun togglePause() = withController { c ->
+        if (c.playWhenReady && c.playbackState != Player.STATE_ENDED && c.playerError == null) {
+            c.pause()
+        } else {
+            if (c.playbackState == Player.STATE_ENDED) c.seekToDefaultPosition()
+            if (c.playbackState == Player.STATE_IDLE || c.playerError != null) c.prepare()
+            c.play()
+        }
+    }
+
+    fun next() = withController { c ->
+        if (!c.hasNextMediaItem()) return@withController
+        c.seekToNextMediaItem()
+        resume(c)
+    }
+
+    /** Mengulang lagu dari awal kalau sudah lewat 3 detik, atau pindah ke lagu sebelumnya. */
+    fun previous() = withController { c ->
+        c.seekToPrevious()
+        resume(c)
+    }
+
+    fun seekTo(positionMs: Long) = withController { c -> c.seekTo(positionMs.coerceAtLeast(0)) }
+
+    /** Memutar lagu ke-[index] di antrean sekarang. */
+    fun jumpTo(index: Int) = withController { c ->
+        if (index !in 0 until c.mediaItemCount) return@withController
+        c.seekTo(index, 0)
+        resume(c)
+    }
+
+    fun toggleShuffle() = withController { c -> c.shuffleModeEnabled = !c.shuffleModeEnabled }
+
+    /** Mati, ulang semua, ulang satu lagu, lalu mati lagi. */
+    fun cycleRepeat() = withController { c ->
+        c.repeatMode = when (c.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+    }
+
+    /** Setelah pindah lagu, pemutar yang tadi gagal dimuat ulang dan dijalankan. */
+    private fun resume(c: MediaController) {
+        PlayNotes.error.value = null
+        if (c.playbackState == Player.STATE_IDLE || c.playerError != null) c.prepare()
+        c.play()
+    }
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) = publish()
+    }
+
+    private fun publish() {
+        val c = controller ?: return
+        val queue = (0 until c.mediaItemCount).mapNotNull { Items.song(c.getMediaItemAt(it)) }
+        val index = c.currentMediaItemIndex
+        _state.value = PlayState(
+            song = Items.song(c.currentMediaItem),
+            index = if (queue.size == c.mediaItemCount) index else 0,
+            queue = queue,
+            playing = c.isPlaying,
+            loading = c.playbackState == Player.STATE_BUFFERING && c.playWhenReady,
+            positionMs = c.currentPosition.coerceAtLeast(0),
+            durationMs = duration(c),
+            shuffle = c.shuffleModeEnabled,
+            repeat = c.repeatMode,
+            hasNext = c.hasNextMediaItem(),
+        )
+        if (c.isPlaying) {
+            if (ticker == null) ticker = scope.launch { tick() }
+        } else {
+            ticker?.cancel()
+            ticker = null
+        }
+    }
+
+    /** Posisi lagu diperbarui dua kali sedetik selama lagu berjalan. */
+    private suspend fun tick() {
+        while (scope.isActive) {
+            delay(500)
+            val c = controller ?: return
+            _state.value = _state.value.copy(positionMs = c.currentPosition.coerceAtLeast(0), durationMs = duration(c))
+        }
+    }
+
+    /**
+     * Panjang lagu menurut pemutar. Sebelum pemutar tahu, dipakai panjang dari jawaban YouTube,
+     * lalu panjang dari data lagu. Panjang di data lagu YouTube Music bisa berbeda dari audionya,
+     * jadi hanya dipakai sementara.
+     */
+    private fun duration(c: MediaController): Long {
+        val reported = c.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+        if (reported > 0) return reported
+        val item = c.currentMediaItem ?: return 0L
+        val seconds = Streams.known(item.mediaId)?.duration ?: Items.song(item)?.duration ?: return 0L
+        return seconds * 1000L
+    }
+}

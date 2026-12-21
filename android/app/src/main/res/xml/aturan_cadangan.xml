@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sesi akun Google tidak dicadangkan: kuncinya ada di Keystore HP ini dan tidak ikut pindah. -->
+<full-backup-content>
+    <exclude domain="file" path="akun.bin" />
+</full-backup-content>

@@ -3,6 +3,7 @@
 //! memanggil apa yang ada di sini.
 
 pub mod account;
+#[cfg(feature = "playback")]
 pub mod decode;
 pub mod error;
 pub mod hls;
@@ -11,14 +12,19 @@ pub mod images;
 pub mod innertube;
 pub mod lyrics;
 pub mod model;
+#[cfg(feature = "playback")]
 pub mod output;
+#[cfg(feature = "playback")]
 pub mod player;
 pub mod queue;
+#[cfg(feature = "playback")]
 pub mod stream;
 pub mod ytdlp;
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "playback")]
 use std::sync::Arc;
+#[cfg(feature = "playback")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -27,13 +33,16 @@ use ureq::Agent;
 pub use crate::error::{Error, Result};
 
 use crate::account::Session;
+#[cfg(feature = "playback")]
 use crate::decode::AudioSource;
 use crate::model::{Account, AccountLibrary, Link, Page, Resolved, SearchKind, Shelf, Song, Target};
+#[cfg(feature = "playback")]
 use crate::stream::{Progress, RangeReader};
 
 /// Posisi byte yang diminta untuk memeriksa potongan berkas utuh: di luar
 /// bagian yang selalu dilayani (704 KiB) dan di luar batas potongannya
 /// (sekitar 1 MiB). Lihat bagian Batasan di README.
+#[cfg(feature = "playback")]
 const CUT_PROBE_AT: u64 = 1_200_000;
 
 /// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
@@ -44,8 +53,10 @@ pub struct Engine {
     /// Server memotong berkas utuh di sesi ini: ketahuan dari pemeriksaan,
     /// atau dari unduhan yang ditolak dengan 403. Sesudahnya lagu diputar
     /// lewat HLS.
+    #[cfg(feature = "playback")]
     cut: Arc<AtomicBool>,
     /// Pemeriksaan potongan sudah dijalankan sekali.
+    #[cfg(feature = "playback")]
     cut_checked: AtomicBool,
 }
 
@@ -57,7 +68,9 @@ impl Engine {
             innertube: innertube::Client::new(agent.clone()),
             agent,
             ytdlp: ytdlp::find(),
+            #[cfg(feature = "playback")]
             cut: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "playback")]
             cut_checked: AtomicBool::new(false),
         }
     }
@@ -189,6 +202,16 @@ impl Engine {
         }
     }
 
+    /// Alamat daftar audio HLS (AAC, itag 234) untuk lagu yang sudah dicari
+    /// alamatnya. Dipakai pemutar Android, yang memutar daftar itu sendiri.
+    pub fn hls_audio_playlist(&self, resolved: &Resolved) -> Result<String> {
+        let manifest = resolved
+            .hls_manifest
+            .as_deref()
+            .ok_or_else(|| Error::Parse("jawaban YouTube tidak membawa daftar HLS".to_owned()))?;
+        hls::audio_playlist_url(&self.agent, manifest, &resolved.user_agent)
+    }
+
     /// Membuka audio sebuah lagu sampai siap diputar. Mengembalikan sumber
     /// audionya dan pegangan untuk melihat kemajuan unduhan.
     ///
@@ -196,6 +219,7 @@ impl Engine {
     /// sesi ini, versi HLS lagu yang sama yang diputar: format yang dikirim
     /// YouTube sendiri dalam jawaban yang sama, yang segmennya tetap dilayani.
     /// Kalau HLS gagal dibuka, berkas utuh tetap dicoba.
+    #[cfg(feature = "playback")]
     pub fn open_audio(&self, resolved: &Resolved) -> Result<(AudioSource, Progress)> {
         if let Some(manifest) = resolved.hls_manifest.as_deref()
             && self.progressive_is_cut(resolved)
@@ -215,6 +239,7 @@ impl Engine {
     }
 
     /// Membuka audio HLS dari daftar `manifest`.
+    #[cfg(feature = "playback")]
     pub fn open_hls(&self, manifest: &str, user_agent: &str) -> Result<(AudioSource, Progress)> {
         let opened = hls::open(self.agent.clone(), manifest, user_agent)?;
         let progress = opened.reader.progress();
@@ -227,6 +252,7 @@ impl Engine {
     /// berjalan, jadi cukup diperiksa sekali, dengan meminta satu byte di
     /// luar batas potongannya. Unduhan yang kemudian ditolak dengan 403 juga
     /// menandai sesi ini terpotong.
+    #[cfg(feature = "playback")]
     pub fn progressive_is_cut(&self, resolved: &Resolved) -> bool {
         if self.cut.load(Ordering::Relaxed) {
             return true;

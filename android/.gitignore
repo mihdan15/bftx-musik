@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+keystore.properties
+*.jks
+# Pustaka Rust hasil cargo-ndk, dibangun ulang oleh Gradle.
+app/src/main/jniLibs/

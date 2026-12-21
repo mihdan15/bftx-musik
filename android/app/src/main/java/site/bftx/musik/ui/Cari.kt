@@ -1,0 +1,136 @@
+package site.bftx.musik.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import site.bftx.musik.data.Link
+
+const val EMPTY_SEARCH = "Ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter."
+
+/** Lagu yang tampil di hasil cari sebelum diminta tampil semua. */
+private const val SONGS_SHOWN = 5
+
+@Composable
+fun SearchScreen(vm: AppVm, actions: Actions) {
+    val focus = LocalFocusManager.current
+    Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = vm.query,
+            onValueChange = { vm.query = it },
+            placeholder = { Text("Cari lagu, album, atau penyanyi", style = Gaya.Biasa.copy(color = Warna.Samar)) },
+            singleLine = true,
+            leadingIcon = { Icon(Ikon.Cari, contentDescription = null, tint = Warna.Redup) },
+            trailingIcon = {
+                if (vm.query.isNotEmpty()) {
+                    IconButton(onClick = { vm.query = "" }) {
+                        Icon(Ikon.Tutup, contentDescription = "Kosongkan kolom cari", tint = Warna.Redup)
+                    }
+                }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                vm.runSearch(vm.query)
+                focus.clearFocus()
+            }),
+            textStyle = Gaya.Utama.copy(color = Warna.Teks),
+            shape = RoundedCornerShape(50),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Warna.Aksen,
+                unfocusedBorderColor = Warna.Garis,
+                cursorColor = Warna.Pink,
+                focusedContainerColor = Warna.Permukaan,
+                unfocusedContainerColor = Warna.Permukaan,
+            ),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+        )
+        when (val search = vm.search) {
+            null -> Note(EMPTY_SEARCH)
+            else -> Results(search, actions, onRetry = { vm.runSearch(search.query) })
+        }
+    }
+}
+
+@Composable
+private fun Results(search: SearchUi, actions: Actions, onRetry: () -> Unit) {
+    val parts = listOf(search.songs, search.albums, search.artists, search.playlists)
+    val failures = parts.filterIsInstance<Load.Failed>()
+    if (failures.size == parts.size) {
+        Failure("Pencarian gagal.", failures.first(), onRetry)
+        return
+    }
+    val empty = parts.all { it is Load.Ready && (it.value as List<*>).isEmpty() }
+    if (empty) {
+        Note("Tidak ada hasil untuk \"${search.query}\".")
+        return
+    }
+    var allSongs by remember(search.id) { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item(key = "lagu-judul") { SectionTitle("Lagu") }
+        when (val songs = search.songs) {
+            Load.Loading -> item(key = "lagu-muat") { SectionNote("Memuat", busy = true) }
+            is Load.Failed -> item(key = "lagu-gagal") { SectionNote(if (songs.offline) OFFLINE else "Lagu tidak bisa dimuat.") }
+            is Load.Ready -> {
+                if (songs.value.isEmpty()) {
+                    item(key = "lagu-kosong") { SectionNote("Tidak ada lagu yang cocok.") }
+                } else {
+                    songList(songs.value, actions, "cari", shown = if (allSongs) songs.value.size else SONGS_SHOWN)
+                    if (!allSongs && songs.value.size > SONGS_SHOWN) {
+                        item(key = "lagu-semua") {
+                            Box(Modifier.padding(start = 16.dp, top = 8.dp)) {
+                                Pill("Tampilkan semua lagu", look = PillLook.Quiet, onClick = { allSongs = true })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        linkSection("Album", search.albums, actions, "album")
+        linkSection("Penyanyi", search.artists, actions, "penyanyi")
+        linkSection("Playlist", search.playlists, actions, "playlist")
+    }
+}
+
+private fun LazyListScope.linkSection(title: String, load: Load<List<Link>>, actions: Actions, key: String) {
+    when (load) {
+        Load.Loading -> {
+            item(key = "$key-judul") { SectionTitle(title) }
+            item(key = "$key-muat") { SectionNote("Memuat", busy = true) }
+        }
+        is Load.Failed -> {
+            item(key = "$key-judul") { SectionTitle(title) }
+            item(key = "$key-gagal") { SectionNote(if (load.offline) OFFLINE else "$title tidak bisa dimuat.") }
+        }
+        is Load.Ready -> if (load.value.isNotEmpty()) {
+            item(key = "$key-judul") { SectionTitle(title) }
+            item(key = "$key-isi") {
+                LazyRow(contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    items(load.value, key = { "${it.kind.key}:${it.id}" }) { LinkCard(it, actions) }
+                }
+            }
+        }
+    }
+}

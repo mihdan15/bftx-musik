@@ -12,8 +12,20 @@ serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 rustls.workspace = true
-symphonia.workspace = true
-rodio.workspace = true
+# Dekode dan keluaran suara, hanya untuk pemutar desktop (fitur playback).
+# Versi Android memutar lagu dengan Media3, jadi keduanya tidak ikut.
+symphonia = { workspace = true, optional = true }
+rodio = { workspace = true, optional = true }
 # SHA-1 untuk tanda tangan SAPISIDHASH permintaan atas nama akun. Sudah ikut
 # lewat rustls.
 ring = "0.17"
+
+[features]
+default = ["playback"]
+# Pemutar desktop: unduh, dekode, keluaran suara, dan pengendali pemutar.
+playback = ["dep:symphonia", "dep:rodio"]
+
+# Di Android, sertifikat dibaca dari daftar Mozilla yang ikut di program,
+# karena pemeriksa sertifikat sistem butuh bagian Java tersendiri.
+[target.'cfg(target_os = "android")'.dependencies]
+ureq = { workspace = true, features = ["rustls-webpki-roots"] }

@@ -1,17 +1,31 @@
 # BFTX Musik
 
-Pemutar YouTube Music untuk desktop, ditulis dengan Rust. Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music sendiri.
+Pemutar YouTube Music untuk Windows dan Android, ditulis dengan Rust dan Kotlin. Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music sendiri.
 
-Status per 21 Desember 2026, versi 0.1.1: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Sesudah versi 0.1.1, di cabang main, aplikasi juga bisa masuk dengan akun Google dengan cara yang sama seperti Aeri, lalu menampilkan pustaka YouTube Music akun itu di Koleksi. Build dan lint tanpa peringatan, dan 171 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, HLS di sesi yang terpotong, dan jendela masuk Google sampai kolom email) juga lulus pada tanggal itu. Masuk sampai selesai dengan akun sungguhan belum diuji. Pemutar mini dan putar tanpa internet belum ada.
+Status per 21 Desember 2026, versi 0.2.0. Versi Windows: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Aplikasi juga bisa masuk dengan akun Google dengan cara yang sama seperti Aeri, lalu menampilkan pustaka YouTube Music akun itu di Koleksi.
+
+Versi Android baru di 0.2.0, dengan mesin Rust yang sama. Isinya Beranda dengan spanduk, Cari, halaman album, playlist, dan penyanyi, Koleksi, Pengaturan, masuk dengan akun Google, dan halaman Sedang diputar dengan lirik dan antrean. Musik tetap berjalan saat layar mati atau aplikasi ditutup, dengan notifikasi pemutar dan tombol headset. Rinciannya di bagian Versi Android.
+
+Build dan lint tanpa peringatan. 178 uji Rust dan 7 uji Kotlin lulus. Pemeriksaan yang butuh internet juga lulus pada tanggal itu: alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, HLS di sesi yang terpotong, jendela masuk Google sampai kolom email, dan APK Android di emulator. Masuk sampai selesai dengan akun sungguhan belum diuji, di Windows maupun Android. Pemutar mini di Windows dan putar tanpa internet belum ada.
 
 ## Unduh
 
-Exe untuk Windows 10 dan 11 64-bit ada di halaman [Releases](https://github.com/mihdan15/bftx-musik/releases). Ada dua pilihan:
+Semua berkas ada di halaman [Releases](https://github.com/mihdan15/bftx-musik/releases).
 
-- `bftx-musik-0.1.1-windows-x64.zip`: berisi satu berkas, `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
-- `bftx-musik-0.1.1-windows-x64-portabel.zip`: folder `BFTX Musik` berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
+Untuk Windows 10 dan 11 64-bit ada dua pilihan:
 
-Tidak perlu dipasang, dan tidak butuh Visual C++ Redistributable. Saat pertama dibuka di luar mode portabel, BFTX Musik membuat pintasan "BFTX Musik" di menu Start, supaya Windows mengenali namanya. Pintasan itu bisa dimatikan di halaman Pengaturan. Exe-nya belum ditandatangani dengan sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka, dan Smart App Control yang menyala bisa menolaknya. `SHA256SUMS.txt` di halaman rilis berisi sidik SHA-256 kedua zip dan `bftx-musik.exe` di dalamnya, untuk memastikan unduhannya utuh.
+- `bftx-musik-0.2.0-windows-x64.zip`: berisi satu berkas, `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
+- `bftx-musik-0.2.0-windows-x64-portabel.zip`: folder `BFTX Musik` berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
+
+Untuk Android 8.0 ke atas, pilih satu APK sesuai prosesor HP:
+
+- `bftx-musik-0.2.0-android-arm64.apk` (5,3 MB): hampir semua HP keluaran beberapa tahun terakhir.
+- `bftx-musik-0.2.0-android-armv7.apk` (4,4 MB): HP lama atau HP murah dengan Android 32 bit, misalnya sebagian Android Go. Kalau APK arm64 ditolak saat dipasang, pakai yang ini.
+- `bftx-musik-0.2.0-android-x86_64.apk` (5,7 MB): emulator Android di komputer dan sebagian Chromebook.
+
+APK dipasang dari luar Play Store, jadi Android meminta izin memasang aplikasi dari sumber itu. Ketiganya ditandatangani dengan kunci yang sama. Pembaruan berikutnya bisa dipasang di atasnya tanpa kehilangan koleksi.
+
+Tidak perlu dipasang, dan tidak butuh Visual C++ Redistributable. Saat pertama dibuka di luar mode portabel, BFTX Musik membuat pintasan "BFTX Musik" di menu Start, supaya Windows mengenali namanya. Pintasan itu bisa dimatikan di halaman Pengaturan. Exe-nya belum ditandatangani dengan sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka, dan Smart App Control yang menyala bisa menolaknya. `SHA256SUMS.txt` di halaman rilis berisi sidik SHA-256 semua berkas rilis dan `bftx-musik.exe` di dalam zip, untuk memastikan unduhannya utuh.
 
 Pada sebagian sesi, YouTube hanya melayani kira-kira 1 MB pertama berkas tiap lagu. Di sesi itu BFTX Musik memutar versi HLS lagu yang sama, yang segmennya tetap dilayani. Rinciannya ada di bagian Cara kerja mesin dan Batasan.
 
@@ -22,6 +36,8 @@ Pada sebagian sesi, YouTube hanya melayani kira-kira 1 MB pertama berkas tiap la
 | `crates/core` | Mesin: pencarian, alamat audio, unduh, dekode, keluaran suara, dan pengendali pemutar. |
 | `crates/app` | Jendela aplikasi `bftx-musik`. |
 | `crates/cli` | Alat baris perintah `bftx-musik-cli` untuk mencoba mesin tanpa jendela. |
+| `crates/android` | Jembatan mesin untuk Android: satu fungsi JNI yang menerima perintah dan JSON, lalu menjawab JSON. |
+| `android/` | Aplikasi Android: Kotlin, Jetpack Compose, dan Media3. |
 | `crates/core/tests/data` | Contoh jawaban YouTube untuk uji otomatis. Alamat asli, IP, dan token pelacaknya sudah dibuang. |
 | `crates/app/assets/font` | Font Plus Jakarta Sans dan Geist Mono, beserta teks lisensinya. |
 | `crates/app/assets/bftx-musik.ico` | Ikon exe, dibuat dari gambar ikon di `theme` oleh contoh `ikon`. |
@@ -134,6 +150,47 @@ Pintasan papan ketik dan tetikus:
 
 Kalau lagu gagal, baris kedua di bilah bawah menjelaskannya: "Lagu ini tidak bisa diputar." (alamat audio atau unduhan awal gagal), "Lagu berhenti sebelum selesai." (unduhan atau dekode putus di tengah, termasuk penolakan 403 di bagian Batasan), atau "Perangkat suara tidak bisa dibuka.". Arahkan kursor ke kalimat itu untuk membaca keterangan dari mesin. Setelah gagal, pemutar tidak pindah sendiri ke lagu berikutnya.
 
+## Versi Android
+
+Aplikasi Android ada di folder `android/`. Tampilannya Jetpack Compose dengan warna dan huruf yang sama dengan versi Windows. Menu bawahnya Beranda, Cari, Koleksi, dan Pengaturan, dengan pemutar kecil di atasnya. Ketuk pemutar kecil itu untuk membuka halaman Sedang diputar: sampul besar, lirik, atau antrean, dengan batang posisi, acak, dan ulang. Lirik bertimer mengikuti lagu, baris yang diketuk melompat ke bagian itu, dan waktunya bisa digeser setengah detik seperti di Windows.
+
+Musik diputar layanan latar Media3, jadi tetap berjalan saat layar mati atau aplikasi ditutup. Notifikasi pemutar, kontrol di panel Android, dan tombol headset atau Bluetooth ikut bekerja. Lagu dijeda sendiri saat headset dicabut atau saat aplikasi lain mengambil alih suara. Setelah antrean habis, lagu serupa ditambahkan seperti di Windows, dan kekerasan suara disamakan. Koleksi dan pengaturan disimpan di folder milik aplikasi di HP.
+
+Masuk dengan akun Google memakai cara yang sama dengan versi Windows: halaman masuk Google sendiri di WebView, lalu kuki youtube.com dibaca lewat CookieManager. Sesinya disimpan di `akun.bin`, dienkripsi AES-GCM dengan kunci di Android Keystore. Kunci itu tidak bisa dikeluarkan dari HP, dan `akun.bin` tidak ikut dicadangkan. Setelah kukinya diambil, semua kuki dan data situs di WebView dihapus, termasuk sesi google.com.
+
+Cara kerjanya:
+
+1. Mesin. `crates/android` dibangun dengan cargo-ndk untuk arm64-v8a, armeabi-v7a, dan x86_64 menjadi `libbftx_musik_android.so`. Bagian pemutar desktop (unduh, dekode, rodio) tidak ikut, karena fitur `playback` di `crates/core` dimatikan. Kotlin memanggil satu fungsi, `Native.call(perintah, argumen)`, dengan argumen dan jawaban berupa JSON. Bentuk datanya ada di `crates/android/src/dto.rs`.
+2. Pemutaran. Media3 memutar daftar audio HLS (itag 234) dari jawaban klien visionOS, bukan berkas utuhnya, jadi potongan 1 MB di bagian Batasan tidak berlaku di Android. Lagu di antrean memakai alamat `bftx://hls/<id>`, dan alamat sebenarnya baru diminta ke mesin saat lagunya dimuat. Alamat yang ditolak server (403) diminta ulang sekali. Lagu tanpa daftar HLS diputar dari berkas utuhnya.
+3. Jaringan. Alamat audio YouTube terikat ke alamat IP yang memintanya. Mesin meminta lewat ureq di Rust, sedangkan audionya diunduh Media3 lewat OkHttp. Supaya keduanya selalu memakai alamat yang sama, keduanya dibatasi ke IPv4. Sertifikat diperiksa dengan daftar Mozilla yang ikut di pustaka Rust (webpki-roots), karena pemeriksa sertifikat sistem butuh bagian Java tersendiri.
+4. Ukuran. APK arm64 5,3 MB, armeabi-v7a 4,4 MB, dan x86_64 5,7 MB. Pustaka Rust di dalamnya sekitar 2,6 MB untuk arm64.
+
+Alat bangunnya ada di `..\..\.tools`: JDK 17, Android SDK 36, NDK r29, Gradle 8.14.3, dan Rust dengan target Android dan cargo-ndk. APK rilis:
+
+```powershell
+cd android; .\bangun.ps1
+```
+
+Hasilnya ada di `android\app\build\outputs\apk\release`, satu APK per jenis prosesor. Gradle membangun mesin Rust lebih dulu lewat tugas `rustAndroid`. Untuk uji cepat di emulator x86_64 cukup `.\bangun.ps1 ":app:assembleDebug -Pabi=x86_64"`. APK rilis ditandatangani dengan kunci yang disebut di `android\keystore.properties`, yang tidak masuk git. Tanpa berkas itu dipakai kunci debug.
+
+Uji Kotlin (bentuk JSON, koleksi, ukuran gambar, baris lirik, dan kuki):
+
+```powershell
+cd android; .\bangun.ps1 ":app:testDebugUnitTest"
+```
+
+APK rilis arm64 dan x86_64 diuji 21 Desember 2026 di emulator MuMu (Android 15, x86_64 dengan penerjemah arm64). Yang dicoba:
+
+- Beranda, cari, dan halaman album, playlist, dan penyanyi.
+- Putar, jeda, lompat ke tengah lagu, lagu berikutnya, acak, ulang, pindah lagu di akhir lagu, dan lagu serupa sesudah antrean habis.
+- Lirik bertimer dengan label sumber dan tombol geser, serta antrean.
+- Putar di latar dengan notifikasi, dan tombol media headset dari latar.
+- Koleksi yang tetap ada setelah aplikasi dimulai ulang.
+- Mode pesawat: pesan tidak bisa terhubung, Koleksi tetap tampil, dan Coba lagi berhasil setelah internet kembali.
+- Halaman masuk Google sampai kolom email, serta tampilan mendatar dan potret.
+
+Belum diuji: HP sungguhan, APK armeabi-v7a (emulator itu tidak menjalankan arm 32 bit), masuk sampai selesai dengan akun, kontrol di layar kunci, dan Android 8 sampai 14.
+
 ## Membangun dan menguji
 
 ```powershell
@@ -144,7 +201,7 @@ cargo build
 cargo test
 ```
 
-`cargo test` menjalankan 171 uji. Tidak ada yang memakai jaringan, mengeluarkan suara, atau menyentuh pengaturan, koleksi, dan sesi akun pengguna. Uji akun memakai kuki dan nama karangan, dan tanda tangan SAPISIDHASH dibandingkan dengan angka yang dihitung terpisah dengan Node.js. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela. Lirik di uji itu buatan sendiri, bukan lirik lagu sungguhan.
+`cargo test` menjalankan 178 uji. Tidak ada yang memakai jaringan, mengeluarkan suara, atau menyentuh pengaturan, koleksi, dan sesi akun pengguna. Uji akun memakai kuki dan nama karangan, dan tanda tangan SAPISIDHASH dibandingkan dengan angka yang dihitung terpisah dengan Node.js. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela. Lirik di uji itu buatan sendiri, bukan lirik lagu sungguhan.
 
 Format dan lint, keduanya harus bersih sebelum commit:
 
@@ -345,12 +402,15 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 - Dalam mode portabel, folder data yang dibawa ke komputer atau akun Windows lain membuat aplikasi meminta masuk lagi, karena `akun.bin` hanya terbuka di tempat ia dibuat.
 - Jendela masuk butuh WebView2 Runtime. Windows 11 sudah membawanya, Windows 10 lama mungkin belum.
 - Riwayat YouTube Music dibaca halaman pertamanya saja, paling banyak 200 lagu. Playlist dan penyanyi dibaca sampai 8 halaman, sekitar 200 butir.
+- Versi Android tidak ada di Play Store. Aplikasi yang memutar YouTube di luar pemutar resminya melanggar kebijakan Play, jadi APK-nya dibagikan lewat halaman rilis GitHub.
+- Google mengumumkan pada 2025 bahwa mulai September 2026 HP Android bersertifikat di Indonesia hanya memasang aplikasi dari pengembang yang identitasnya sudah diverifikasi Google, termasuk APK yang dipasang di luar Play Store. Kalau aturan itu sudah berlaku di HP Anda, APK ini bisa ditolak saat dipasang.
+- Di Android, tombol putar di headset tidak melanjutkan lagu terakhir kalau aplikasinya sudah dihentikan sistem. Antrean di halaman Sedang diputar tampil dalam urutan aslinya walaupun acak menyala.
 - Kontrol media dan ikon baki hanya ada di Windows. Tombol media di papan ketik, kontrol di layar kunci, dan klik pada ikon baki belum dicoba dengan tangan. Yang sudah diuji adalah tombol yang dikirim lewat Windows dan pesan ke jendela ikon baki oleh pemeriksa `kontrol`. Bagaimana nama aplikasi tampil di menu suara Windows belum dilihat langsung.
 - Belum ada penyimpanan lagu untuk didengar tanpa internet dan pemutar mini.
 
 ## Aturan saat menguji
 
-- Uji yang dijalankan otomatis tidak boleh mengeluarkan suara. Di alat baris perintah pakai `periksa` atau `putar --volume 0`. Di uji yang memakai pengendali pemutar, nolkan volume sebelum lagu pertama.
+- Uji yang dijalankan otomatis tidak boleh mengeluarkan suara. Di emulator atau HP uji, bisukan BFTX Musik dulu dengan `adb shell cmd appops set site.bftx.musik PLAY_AUDIO ignore` (kembalikan dengan `default`). Pemutarnya tetap berjalan, hanya suaranya yang dibisukan sistem. Di alat baris perintah pakai `periksa` atau `putar --volume 0`. Di uji yang memakai pengendali pemutar, nolkan volume sebelum lagu pertama.
 - Berkas audio hasil uji tidak boleh masuk repo. `.gitignore` sudah menolak `*.m4a`, `*.webm`, `*.opus`, dan `*.wav`.
 - Alamat audio memuat IP publik pemintanya. Jangan ditempel ke catatan, isu, atau commit. `alamat --json` mencetak alamat itu.
 - Contoh jawaban YouTube yang disimpan untuk uji dipangkas dan dibersihkan dulu: tanpa `trackingParams`, `clickTrackingParams`, `visitorData`, `responseContext`, dan token lanjutan. Alamat gambar boleh tetap.
@@ -359,6 +419,6 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 
 Semua kode di repo ini ditulis sendiri. Angka pengenal klien visionOS dibaca dari kode sumber yt-dlp, yang dilepas ke domain publik (Unlicense). Tidak ada kode dari Aeri (ytm-rs) atau rustypipe, yang keduanya berlisensi GPL-3.0.
 
-Font Plus Jakarta Sans dan Geist Mono berlisensi SIL Open Font License 1.1. Teks lisensinya ada di `crates/app/assets/font`.
+Font Plus Jakarta Sans dan Geist Mono berlisensi SIL Open Font License 1.1. Teks lisensinya ada di `crates/app/assets/font`, dan di APK ikut di `assets/lisensi`. Ikon di versi Android digambar dari jalur Material Icons (Apache License 2.0). Pustaka Android yang dipakai, yaitu Jetpack Compose, Media3, Coil, dan OkHttp, berlisensi Apache License 2.0.
 
 BFTX Musik berlisensi GNU General Public License versi 3 atau yang lebih baru (GPL-3.0-or-later). Teksnya ada di `LICENSE`. Artinya siapa pun boleh memakai, mempelajari, mengubah, dan menyebarkan program ini, termasuk versi ubahannya, asalkan kode sumbernya ikut dibuka dengan lisensi yang sama.

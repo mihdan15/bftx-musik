@@ -1,0 +1,173 @@
+package site.bftx.musik.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import site.bftx.musik.data.AccountLibrary
+import site.bftx.musik.data.Kind
+import site.bftx.musik.data.LocalLibrary
+import site.bftx.musik.data.Song
+
+const val EMPTY_LIBRARY =
+    "Koleksi masih kosong. Tekan tanda hati di baris lagu, atau Simpan di halaman album, playlist, dan penyanyi."
+const val EMPTY_LIBRARY_ACCOUNT =
+    "Playlist dan riwayat YouTube Music Anda bisa tampil di sini setelah masuk dengan akun Google di Pengaturan."
+const val SESSION_EXPIRED =
+    "YouTube tidak mengenali sesi Google yang tersimpan lagi. Masuk lagi untuk membuka pustaka YouTube Music."
+
+/** Lagu disukai dan riwayat yang tampil sebelum diminta tampil semua. */
+private const val LIBRARY_SONGS = 8
+
+@Composable
+fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary) {
+    val account = vm.account
+    if (library.isEmpty && account == AccountUi.SignedOut) {
+        Note("$EMPTY_LIBRARY\n\n$EMPTY_LIBRARY_ACCOUNT")
+        return
+    }
+    var allLiked by rememberSaveable { mutableStateOf(false) }
+    var allHistory by rememberSaveable { mutableStateOf(false) }
+    var allYoutube by rememberSaveable { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item(key = "kepala") { Header(library, onPlayLiked = { vm.hub.play(library.liked, 0) }) }
+
+        if (account is AccountUi.SignedIn) {
+            youtube(account.library, actions, allYoutube, onShowAll = { allYoutube = true }, onRetry = { vm.loadAccount() })
+        }
+
+        if (library.liked.isNotEmpty()) {
+            item(key = "suka-judul") { SectionTitle("Lagu disukai") }
+            songList(library.liked, actions, "suka", shown = if (allLiked) library.liked.size else LIBRARY_SONGS)
+            if (!allLiked && library.liked.size > LIBRARY_SONGS) {
+                item(key = "suka-semua") { ShowAll("Tampilkan semua lagu disukai") { allLiked = true } }
+            }
+        }
+        linkShelf("Album dan playlist", library.saved.filter { it.kind != Kind.ARTIST }, actions, "simpan")
+        linkShelf("Penyanyi", library.saved.filter { it.kind == Kind.ARTIST }, actions, "penyanyi")
+        if (library.history.isNotEmpty()) {
+            item(key = "riwayat-judul") { SectionTitle("Baru diputar") }
+            songList(library.history, actions, "riwayat", shown = if (allHistory) library.history.size else LIBRARY_SONGS)
+            item(key = "riwayat-tombol") {
+                Row(Modifier.padding(start = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!allHistory && library.history.size > LIBRARY_SONGS) {
+                        Pill("Tampilkan semua riwayat", look = PillLook.Quiet) { allHistory = true }
+                    }
+                    Pill("Hapus riwayat", look = PillLook.Quiet, description = "Hapus riwayat putar") { vm.store.clearHistory() }
+                }
+            }
+        }
+
+        if (account !is AccountUi.SignedIn) {
+            item(key = "ajakan") { AccountPrompt(account, onSignIn = { vm.startSignIn() }) }
+        }
+    }
+}
+
+@Composable
+private fun Header(library: LocalLibrary, onPlayLiked: () -> Unit) {
+    val artists = library.saved.count { it.kind == Kind.ARTIST }
+    val counts = listOf(
+        library.liked.size to "lagu disukai",
+        library.saved.size - artists to "album dan playlist",
+        artists to "penyanyi",
+    ).filter { it.first > 0 }.joinToString(", ") { "${it.first} ${it.second}" }
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+        Text("Koleksi", style = Gaya.Judul)
+        if (counts.isNotEmpty()) Text(counts, style = Gaya.Biasa)
+        if (library.liked.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Pill("Putar lagu disukai", icon = Ikon.Putar, onClick = onPlayLiked)
+        }
+    }
+}
+
+@Composable
+private fun ShowAll(label: String, onClick: () -> Unit) {
+    Box(Modifier.padding(start = 16.dp, top = 8.dp)) { Pill(label, look = PillLook.Quiet, onClick = onClick) }
+}
+
+/** Pustaka YouTube Music akun yang dipakai. */
+private fun LazyListScope.youtube(
+    load: Load<AccountLibrary>,
+    actions: Actions,
+    showAll: Boolean,
+    onShowAll: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    when (load) {
+        Load.Loading -> {
+            item(key = "yt-judul") { SectionTitle("YouTube Music") }
+            item(key = "yt-muat") { SectionNote("Memuat pustaka YouTube Music", busy = true) }
+        }
+        is Load.Failed -> {
+            item(key = "yt-judul") { SectionTitle("YouTube Music") }
+            item(key = "yt-gagal") {
+                Column {
+                    SectionNote(if (load.offline) OFFLINE else "Pustaka YouTube Music tidak bisa dimuat.")
+                    Box(Modifier.padding(start = 16.dp, top = 8.dp)) {
+                        Pill("Coba lagi", look = PillLook.Quiet, description = "Muat ulang pustaka YouTube Music", onClick = onRetry)
+                    }
+                }
+            }
+        }
+        is Load.Ready -> {
+            val found = load.value
+            if (found.isEmpty) {
+                item(key = "yt-judul") { SectionTitle("YouTube Music") }
+                item(key = "yt-kosong") { SectionNote("Pustaka YouTube Music akun ini masih kosong.") }
+                return
+            }
+            linkShelf("Playlist YouTube Music", found.playlists, actions, "yt-playlist")
+            linkShelf("Album YouTube Music", found.albums, actions, "yt-album")
+            linkShelf("Penyanyi yang diikuti", found.artists, actions, "yt-penyanyi")
+            if (found.history.isNotEmpty()) {
+                item(key = "yt-riwayat-judul") { SectionTitle("Riwayat YouTube Music") }
+                historyList(found.history, actions, if (showAll) found.history.size else LIBRARY_SONGS)
+                if (!showAll && found.history.size > LIBRARY_SONGS) {
+                    item(key = "yt-riwayat-semua") { ShowAll("Tampilkan semua riwayat YouTube Music", onShowAll) }
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.historyList(songs: List<Song>, actions: Actions, shown: Int) =
+    songList(songs, actions, "yt-riwayat", shown = shown)
+
+/** Ajakan masuk dengan akun Google, menurut keadaan akunnya. */
+@Composable
+private fun AccountPrompt(account: AccountUi, onSignIn: () -> Unit) {
+    Column {
+        SectionTitle("YouTube Music")
+        when (account) {
+            AccountUi.Checking -> SectionNote("Memeriksa sesi Google", busy = true)
+            else -> {
+                val text = when (account) {
+                    AccountUi.Expired -> SESSION_EXPIRED
+                    is AccountUi.Failed -> "Masuk belum berhasil. ${account.message}"
+                    else -> "Masuk dengan akun Google untuk membawa playlist, album, dan riwayat YouTube Music Anda ke sini."
+                }
+                Text(text, style = Gaya.Biasa, modifier = Modifier.padding(horizontal = 16.dp))
+                Box(Modifier.padding(start = 16.dp, top = 12.dp)) {
+                    Pill(if (account == AccountUi.SignedOut) "Masuk dengan Google" else "Masuk lagi", onClick = onSignIn)
+                }
+            }
+        }
+    }
+}

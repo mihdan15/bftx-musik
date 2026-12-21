@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ureq::Agent;
+use ureq::config::IpFamily;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// User-Agent peramban desktop, dipakai untuk music.youtube.com.
@@ -25,12 +26,13 @@ pub fn new_agent() -> Agent {
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
-        .root_certs(RootCerts::PlatformVerifier)
+        .root_certs(root_certs())
         .unversioned_rustls_crypto_provider(crypto)
         .build();
 
     Agent::config_builder()
         .tls_config(tls)
+        .ip_family(ip_family())
         .https_only(true)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -38,4 +40,18 @@ pub fn new_agent() -> Agent {
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .build()
         .new_agent()
+}
+
+/// Pemeriksa sertifikat: milik sistem operasi, kecuali di Android.
+fn root_certs() -> RootCerts {
+    if cfg!(target_os = "android") { RootCerts::WebPki } else { RootCerts::PlatformVerifier }
+}
+
+/// Di Android hanya IPv4. Alamat audio dari YouTube terikat ke alamat IP
+/// peminta, dan berkasnya diunduh pemutar Android lewat jalur jaringan Java.
+/// Kalau mesin ini meminta lewat IPv6 dan pemutar mengunduh lewat IPv4 (atau
+/// sebaliknya), server menolak unduhannya. Pemutar Android juga dibatasi ke
+/// IPv4, jadi keduanya selalu memakai alamat yang sama.
+fn ip_family() -> IpFamily {
+    if cfg!(target_os = "android") { IpFamily::Ipv4Only } else { IpFamily::Any }
 }
