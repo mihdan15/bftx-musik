@@ -23,6 +23,9 @@ pub enum Error {
     Decode(String),
     /// Perangkat suara tidak bisa dibuka.
     Output(String),
+    /// YouTube tidak mengenali sesi akun Google: belum masuk, sesinya
+    /// sudah berakhir, atau pengguna keluar dari akun itu di tempat lain.
+    SignedOut,
     /// Galat baca tulis.
     Io(std::io::Error),
 }
@@ -46,6 +49,7 @@ impl fmt::Display for Error {
             Error::YtDlp(msg) => write!(f, "yt-dlp gagal: {msg}"),
             Error::Decode(msg) => write!(f, "audio tidak bisa didekode: {msg}"),
             Error::Output(msg) => write!(f, "perangkat suara gagal dibuka: {msg}"),
+            Error::SignedOut => write!(f, "YouTube tidak mengenali sesi akun Google ini"),
             Error::Io(err) => write!(f, "galat baca tulis: {err}"),
         }
     }

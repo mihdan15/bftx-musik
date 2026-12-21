@@ -138,6 +138,36 @@ pub struct Page {
     pub shelves: Vec<Shelf>,
 }
 
+/// Akun Google yang sedang dipakai di YouTube Music.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// Nama yang tampil di YouTube.
+    pub name: String,
+    /// Nama kanal berawalan `@`, kalau ada.
+    pub handle: Option<String>,
+    /// Alamat foto profil.
+    pub photo: Option<String>,
+}
+
+/// Isi pustaka akun di YouTube Music. Urutannya seperti di YouTube Music.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountLibrary {
+    /// Playlist yang dibuat atau disimpan, termasuk playlist lagu yang disukai.
+    pub playlists: Vec<Link>,
+    /// Album yang disimpan.
+    pub albums: Vec<Link>,
+    /// Penyanyi yang diikuti.
+    pub artists: Vec<Link>,
+    /// Lagu yang baru diputar di YouTube Music, tanpa kembar.
+    pub history: Vec<Song>,
+}
+
+impl AccountLibrary {
+    pub fn is_empty(&self) -> bool {
+        self.playlists.is_empty() && self.albums.is_empty() && self.artists.is_empty() && self.history.is_empty()
+    }
+}
+
 /// Jenis hasil pencarian selain lagu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum SearchKind {

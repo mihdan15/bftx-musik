@@ -19,9 +19,9 @@ use std::time::Duration;
 use bftx_musik_app::images::{Fetcher, Images};
 use bftx_musik_app::store::{Library, Settings};
 use bftx_musik_app::theme;
-use bftx_musik_app::view::{self, Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
+use bftx_musik_app::view::{self, AccountState, Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
 use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
-use bftx_musik_core::model::{Card, Link, Named, Page, Shelf, Song, Target};
+use bftx_musik_core::model::{Account, AccountLibrary, Card, Link, Named, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, Trouble, TroubleKind};
 use bftx_musik_core::queue::Repeat;
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, Vec2, pos2, vec2};
@@ -51,6 +51,7 @@ struct Setup {
     settings: Settings,
     start_menu: bool,
     data_folder: Option<PathBuf>,
+    account: AccountState,
     player: Snapshot,
     fetch: Fetcher,
 }
@@ -73,6 +74,7 @@ impl Default for Setup {
             settings: Settings::default(),
             start_menu: true,
             data_folder: None,
+            account: AccountState::SignedOut,
             player: Snapshot::default(),
             fetch: Arc::new(|_: &str| Err("uji ini tidak memuat gambar".to_owned())),
         }
@@ -107,6 +109,7 @@ impl eframe::App for Scene {
             settings: &setup.settings,
             start_menu: setup.start_menu,
             data_folder: setup.data_folder.as_deref(),
+            account: &setup.account,
             player: &setup.player,
         };
         let actions = view::draw(ui, &mut self.state, &mut self.images, &content);
@@ -1155,6 +1158,9 @@ fn library_page_lists_likes_saves_and_history() {
     empty.get_by_label(
         "Koleksi masih kosong. Tekan tanda hati di baris lagu, atau Simpan di halaman album, playlist, dan penyanyi.",
     );
+    empty.get_by_label(
+        "Playlist dan riwayat YouTube Music Anda bisa tampil di sini setelah masuk dengan akun Google di Pengaturan.",
+    );
 
     let all = songs();
     let mut library = Library::default();
@@ -1192,6 +1198,124 @@ fn library_page_lists_likes_saves_and_history() {
             Action::ClearHistory,
         ]
     );
+}
+
+/// Akun karangan untuk uji.
+fn made_up_account() -> Account {
+    Account { name: "Nama Rekaan".to_owned(), handle: Some("@namarekaan".to_owned()), photo: None }
+}
+
+/// Pustaka YouTube Music karangan: playlist, album, penyanyi, dan riwayat.
+fn youtube_library() -> AccountLibrary {
+    let mut liked = playlist("LM", "Lagu yang disukai", 41);
+    liked.subtitle = "Playlist otomatis".to_owned();
+    AccountLibrary {
+        playlists: vec![liked, playlists()[0].clone(), playlists()[2].clone()],
+        albums: vec![albums()[2].clone(), albums()[3].clone()],
+        artists: vec![artists()[1].clone()],
+        history: songs(),
+    }
+}
+
+fn signed_in(library: Load<AccountLibrary>) -> AccountState {
+    AccountState::SignedIn { account: made_up_account(), library }
+}
+
+#[test]
+fn settings_page_signs_in_and_out() {
+    let mut harness = harness_sized(Setup { route: Route::Settings, ..Setup::default() }, TALL);
+    harness.run();
+    harness.get_by_label("Akun Google");
+    harness.get_by_label_contains("BFTX Musik tidak melihat kata sandi Anda");
+    harness.get_by_label_contains("terenkripsi untuk akun Windows ini");
+    press(&mut harness, "Masuk dengan Google");
+    assert_eq!(taken(&mut harness), [Action::SignIn]);
+
+    let setup = Setup { route: Route::Settings, account: signed_in(Load::Loading), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    harness.get_by_label("Masuk sebagai Nama Rekaan");
+    harness.get_by_label("@namarekaan");
+    assert!(harness.query_by_label("Masuk dengan Google").is_none());
+    press(&mut harness, "Keluar dari akun Google");
+    assert_eq!(taken(&mut harness), [Action::SignOut]);
+
+    // Selama jendela masuk terbuka, tombolnya tidak ada.
+    let setup = Setup { route: Route::Settings, account: AccountState::SigningIn, ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    // Lingkaran tunggu terus bergerak, jadi tampilannya tidak pernah tenang.
+    harness.run_steps(4);
+    harness.get_by_label("Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai.");
+    assert!(harness.query_by_label("Masuk dengan Google").is_none());
+
+    for (account, text) in [
+        (
+            AccountState::Expired,
+            "YouTube tidak mengenali sesi Google yang tersimpan lagi. Masuk lagi untuk membuka pustaka YouTube Music.",
+        ),
+        (
+            AccountState::Failed("WebView2 tidak bisa dibuka.".to_owned()),
+            "Masuk belum berhasil. WebView2 tidak bisa dibuka.",
+        ),
+    ] {
+        let mut harness = harness_sized(Setup { route: Route::Settings, account, ..Setup::default() }, TALL);
+        harness.run();
+        harness.get_by_label(text);
+        press(&mut harness, "Masuk dengan Google");
+        assert_eq!(taken(&mut harness), [Action::SignIn]);
+    }
+}
+
+#[test]
+fn library_page_shows_the_youtube_music_library() {
+    let library = youtube_library();
+    let setup = Setup { route: Route::Library, account: signed_in(Load::Ready(library.clone())), ..Setup::default() };
+    // Cukup tinggi untuk tiga rak dan seluruh riwayat.
+    let mut harness = harness_sized(setup, vec2(1180.0, 2800.0));
+    harness.run();
+    for title in ["Playlist YouTube Music", "Album YouTube Music", "Penyanyi yang diikuti", "Riwayat YouTube Music"] {
+        harness.get_by_label(title);
+    }
+    assert!(harness.query_by_label("Masuk dengan Google").is_none(), "sudah masuk");
+
+    press(&mut harness, "Lagu yang disukai, Playlist otomatis");
+    press(&mut harness, "Jalan Pulang, Senja Kala");
+    press(&mut harness, "Tampilkan semua riwayat YouTube Music");
+    press(&mut harness, "Hari Ketujuh, Kebun Bunyi");
+    assert_eq!(
+        taken(&mut harness),
+        [open(&library.playlists[0]), play(&library.history, 1), play(&library.history, 10)]
+    );
+
+    // Dimuat, gagal, dan kosong.
+    let setup = Setup { route: Route::Library, account: signed_in(Load::Loading), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run_steps(4);
+    harness.get_by_label("Memuat pustaka YouTube Music");
+
+    let failed = Load::Failed { offline: false, detail: "server menjawab 500 untuk pustaka".to_owned() };
+    let setup = Setup { route: Route::Library, account: signed_in(failed), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    harness.get_by_label("Pustaka YouTube Music tidak bisa dimuat.");
+    press(&mut harness, "Muat ulang pustaka YouTube Music");
+    assert_eq!(taken(&mut harness), [Action::Retry]);
+
+    let empty = Load::Ready(AccountLibrary::default());
+    let setup = Setup { route: Route::Library, account: signed_in(empty), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    harness.get_by_label("Pustaka YouTube Music akun ini masih kosong.");
+
+    // Belum masuk, dengan koleksi di komputer ini: ajakan masuk di bawahnya.
+    let mut local = Library::default();
+    local.toggle_like(&songs()[0]);
+    let setup = Setup { route: Route::Library, library: local, ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    harness.get_by_label_contains("Masuk dengan akun Google untuk membawa playlist");
+    press(&mut harness, "Masuk dengan Google");
+    assert_eq!(taken(&mut harness), [Action::SignIn]);
 }
 
 /// Lirik karangan untuk uji, bukan lirik lagu sungguhan.
@@ -1507,6 +1631,18 @@ fn potret() {
         ),
         ("12-terkecil-sedang-diputar-antrean", SMALLEST, Setup { route: Route::Playing, player: playing(9), ..base() }),
         ("14-koleksi", WINDOW, Setup { route: Route::Library, library: library.clone(), player: playing(1), ..base() }),
+        (
+            "16-koleksi-youtube-music",
+            WINDOW,
+            Setup {
+                route: Route::Library,
+                library: library.clone(),
+                account: signed_in(Load::Ready(youtube_library())),
+                player: playing(1),
+                ..base()
+            },
+        ),
+        ("17-pengaturan-akun", WINDOW, Setup { route: Route::Settings, player: playing(1), ..base() }),
         (
             "15-pengaturan",
             WINDOW,

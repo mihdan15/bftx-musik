@@ -1,8 +1,8 @@
 # BFTX Musik
 
-Pemutar YouTube Music untuk desktop, ditulis dengan Rust. Tanpa akun dan tanpa login Google.
+Pemutar YouTube Music untuk desktop, ditulis dengan Rust. Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music sendiri.
 
-Status per 21 Desember 2026, versi 0.1.1: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Build dan lint tanpa peringatan, dan 156 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, dan HLS di sesi yang terpotong) juga lulus pada tanggal itu. Pemutar mini dan putar tanpa internet belum ada.
+Status per 21 Desember 2026, versi 0.1.1: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Sesudah versi 0.1.1, di cabang main, aplikasi juga bisa masuk dengan akun Google dengan cara yang sama seperti Aeri, lalu menampilkan pustaka YouTube Music akun itu di Koleksi. Build dan lint tanpa peringatan, dan 171 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, HLS di sesi yang terpotong, dan jendela masuk Google sampai kolom email) juga lulus pada tanggal itu. Masuk sampai selesai dengan akun sungguhan belum diuji. Pemutar mini dan putar tanpa internet belum ada.
 
 ## Unduh
 
@@ -31,7 +31,8 @@ Modul di `crates/core/src`:
 
 | Modul | Tugas |
 | --- | --- |
-| `innertube` | Bicara dengan YouTube: beranda, pencarian, halaman album, playlist, dan penyanyi, lagu serupa, dan alamat audio. |
+| `innertube` | Bicara dengan YouTube: beranda, pencarian, halaman album, playlist, dan penyanyi, lagu serupa, alamat audio, dan pustaka akun. |
+| `account` | Sesi akun Google: kuki untuk youtube.com dan tanda tangan SAPISIDHASH untuk permintaan atas nama akun. |
 | `images` | Mengunduh sampul dan foto dari server gambar YouTube, dan meminta ukuran yang pas. |
 | `ytdlp` | Jalur cadangan untuk alamat audio lewat program yt-dlp. |
 | `stream` | Mengunduh audio per potongan sambil lagu diputar. |
@@ -48,7 +49,9 @@ Modul di `crates/app/src`:
 | Modul | Tugas |
 | --- | --- |
 | `lib` | `App` menyambungkan tampilan ke mesin dan ke jendela. Beranda, pencarian, halaman, dan lirik diambil di utas sendiri, 24 halaman terakhir yang dibuka diingat, dan riwayat kembali dan maju dicatat. |
-| `store` | Pengaturan dan koleksi di folder data: lagu disukai, halaman tersimpan, riwayat putar, dan halaman yang baru dibuka. |
+| `store` | Pengaturan dan koleksi di folder data: lagu disukai, halaman tersimpan, riwayat putar, dan halaman yang baru dibuka. Juga sesi akun Google, terenkripsi. |
+| `login` | Jendela masuk Google di proses anak: halaman masuk Google di WebView2, lalu kuki sesi youtube.com diambil dan dikirim ke aplikasi lewat pipa. |
+| `vault` | Enkripsi sesi akun dengan DPAPI Windows, jadi hanya terbuka di akun Windows dan komputer yang sama. |
 | `media` | Kontrol media Windows: tombol media di papan ketik dan menu suara Windows. |
 | `tray` | Ikon di baki sistem Windows dengan menunya. |
 | `identity` | Pengenal aplikasi `BFTX.Musik` dan pintasan menu Start, supaya Windows mengenali nama BFTX Musik. |
@@ -114,7 +117,9 @@ Tombol tutup menyembunyikan jendela ke baki sistem di dekat jam, dan musiknya te
 
 Halaman Pengaturan, dari sisi kiri, berisi empat sakelar: putar lagu serupa setelah antrean habis, samakan kekerasan suara, tutup ke baki sistem, dan pintasan di menu Start. Tiga yang pertama menyala sejak awal. Kalau tutup ke baki dimatikan, ikon baki hilang dan tombol tutup menutup aplikasi. Pintasan di menu Start menyala sejak awal kecuali dalam mode portabel. Dari pintasan itulah Windows mengenali nama BFTX Musik, jadi kontrol media menulis "BFTX Musik", bukan "Unknown app". Perubahannya berlaku setelah aplikasi dibuka lagi. Di bawahnya ada letak folder data dengan tombol untuk membukanya di Explorer, versi aplikasi, dan tombol ke halaman GitHub ini.
 
-Pengaturan dan koleksi disimpan dalam dua berkas JSON. `pengaturan.json` berisi volume, ukuran jendela, apakah jendela sedang dibesarkan, acak dan ulang, dan ketiga sakelar di halaman Pengaturan. `koleksi.json` berisi lagu disukai, halaman tersimpan, riwayat putar, dan daftar Baru dibuka. Foldernya `%APPDATA%\BFTX Musik`. Kalau di sebelah `bftx-musik.exe` ada berkas `portabel.txt`, yang dipakai folder `data` di sebelah exe itu, jadi aplikasinya bisa dibawa di flashdisk bersama koleksinya. Variabel lingkungan `BFTX_MUSIK_DATA` mengganti keduanya. Berkas ditulis ke berkas sementara lalu diganti namanya, jadi berkas lama tidak rusak kalau penulisan terputus. Berkas yang tidak terbaca diberi akhiran `.rusak`, lalu aplikasi mulai dari kosong.
+Bagian pertama halaman Pengaturan adalah Akun Google. Tombol Masuk dengan Google membuka jendela kecil berisi halaman masuk Google sendiri, lewat WebView2, mesin Edge yang sudah ada di Windows. Masuk di sana seperti di peramban: email, kata sandi, dan verifikasi dua langkah ditangani Google, dan BFTX Musik tidak melihatnya. Begitu alurnya sampai di music.youtube.com, jendela itu tertutup sendiri. Sesudahnya halaman Koleksi menampilkan playlist YouTube Music akun itu (termasuk Lagu yang disukai), album yang disimpan, penyanyi yang diikuti, dan riwayat putar YouTube Music, dan beranda berisi rak untuk akun itu. Playlist pribadi bisa dibuka dan diputar seperti playlist lain. Pengaturan menampilkan nama dan foto akunnya, dengan tombol Keluar yang menghapus sesinya dari komputer ini. Pustaka akun hanya dibaca: menyukai lagu atau menyimpan halaman di BFTX Musik tetap tercatat di koleksi komputer ini, tidak di akun.
+
+Pengaturan dan koleksi disimpan dalam dua berkas JSON. `pengaturan.json` berisi volume, ukuran jendela, apakah jendela sedang dibesarkan, acak dan ulang, dan ketiga sakelar di halaman Pengaturan. `koleksi.json` berisi lagu disukai, halaman tersimpan, riwayat putar, dan daftar Baru dibuka. Foldernya `%APPDATA%\BFTX Musik`. Kalau di sebelah `bftx-musik.exe` ada berkas `portabel.txt`, yang dipakai folder `data` di sebelah exe itu, jadi aplikasinya bisa dibawa di flashdisk bersama koleksinya. Variabel lingkungan `BFTX_MUSIK_DATA` mengganti keduanya. Berkas ditulis ke berkas sementara lalu diganti namanya, jadi berkas lama tidak rusak kalau penulisan terputus. Berkas yang tidak terbaca diberi akhiran `.rusak`, lalu aplikasi mulai dari kosong. Sesi akun Google disimpan di `akun.bin` di folder yang sama, dienkripsi dengan DPAPI Windows. Berkas itu hanya terbuka di akun Windows dan komputer yang membuatnya, dan dihapus saat Keluar.
 
 Pintasan papan ketik dan tetikus:
 
@@ -139,7 +144,7 @@ cargo build
 cargo test
 ```
 
-`cargo test` menjalankan 156 uji. Tidak ada yang memakai jaringan, mengeluarkan suara, atau menyentuh pengaturan dan koleksi pengguna. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela. Lirik di uji itu buatan sendiri, bukan lirik lagu sungguhan.
+`cargo test` menjalankan 171 uji. Tidak ada yang memakai jaringan, mengeluarkan suara, atau menyentuh pengaturan, koleksi, dan sesi akun pengguna. Uji akun memakai kuki dan nama karangan, dan tanda tangan SAPISIDHASH dibandingkan dengan angka yang dihitung terpisah dengan Node.js. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela. Lirik di uji itu buatan sendiri, bukan lirik lagu sungguhan.
 
 Format dan lint, keduanya harus bersih sebelum commit:
 
@@ -151,7 +156,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 ```
 
-Tujuh pemeriksaan lain hanya jalan kalau diminta. Semuanya senyap: volume dinolkan sebelum lagu pertama. Yang membuka aplikasi memakai folder data sementara atau tidak menyimpan apa pun, jadi koleksi pengguna tidak tersentuh.
+Delapan pemeriksaan lain hanya jalan kalau diminta. Semuanya senyap: volume dinolkan sebelum lagu pertama. Yang membuka aplikasi memakai folder data sementara atau tidak menyimpan apa pun, jadi koleksi pengguna tidak tersentuh.
 
 Pengendali pemutar dengan perangkat suara yang sebenarnya. Butuh berkas M4A yang lebih panjang dari dua menit:
 
@@ -195,6 +200,12 @@ Nama aplikasi di kontrol media Windows. Program ini memakai pengenal uji `BFTX.M
 
 ```powershell
 cargo run -p bftx-musik-app --example nama
+```
+
+Jendela masuk Google, tanpa akun. Program ini membuka jendela masuk di luar layar, tanpa tombol di bilah tugas dan tanpa mengambil fokus, menunggu halaman masuk Google termuat dan kolom emailnya tampil, mencetak satu baris hasil, lalu tertutup. Tidak ada yang disimpan. Folder yang diberikan menjadi folder profil WebView2 dan boleh dihapus setelahnya. Butuh internet:
+
+```powershell
+cargo build -p bftx-musik-app; .\target\debug\bftx-musik.exe --masuk-google D:\letak\profil-uji --uji
 ```
 
 Ikon exe di `crates/app/assets/bftx-musik.ico` dibuat dari gambar ikon di `theme`. Kalau gambar ikonnya berubah, buat ulang berkas itu:
@@ -287,6 +298,7 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 20. HLS untuk sesi yang terpotong. Jawaban `player` klien visionOS membawa `hlsManifestUrl` selain alamat berkas utuh. Pada lagu pertama sebuah sesi, mesin meminta satu byte berkas utuh di posisi 1.200.000. Kalau ditolak dengan 403, sesi itu terpotong, dan semua lagunya dibuka lewat HLS. Daftar utama HLS memuat beberapa daftar audio, dan yang dipakai itag 234, AAC-LC kembaran itag 140. Itag 233 (HE-AAC) tidak bisa didekode symphonia. Tiap segmen berbentuk "packed audio" Apple: tanda ID3 berisi waktu, lalu bingkai AAC berformat ADTS. Segmen diunduh berurutan, tanda ID3-nya dibuang, dan sisanya disambung menjadi satu aliran ADTS di memori, lalu dibaca pembaca ADTS symphonia. Lompat maju menunggu segmen sampai posisi tujuan terunduh, dan lompat mundur membaca ulang dari awal aliran. Kalau berkas utuh baru ditolak di tengah lagu, pemutar memuat ulang lagu itu sekali lewat HLS dan melanjutkannya dari posisi terakhir. Diukur 21 Desember 2026 di sesi yang terpotong: lagu 3:17 (28 segmen) dan 4:02 (35 segmen) terdekode penuh dalam kurang dari 1 detik, segmen pertama siap dalam 0,44 sampai 0,51 detik, lompat maju ke tengah lagu 0,58 detik, dan lompat mundur 4 milidetik.
 21. Nama di Windows. Sebelum jendela dibuat, proses ini memakai pengenal aplikasi `BFTX.Musik` lewat `SetCurrentProcessExplicitAppUserModelID`, dan di utas lain memastikan pintasan `BFTX Musik.lnk` di folder Programs menu Start menunjuk exe yang sedang berjalan dan membawa pengenal yang sama (sifat `System.AppUserModel.ID`). Windows mencocokkan sesi kontrol media dengan pintasan itu untuk nama dan ikonnya. Tanpa pintasan, pengenal itu tidak dipasang, karena jendela yang disematkan ke bilah tugas butuh pintasan untuk dibuka lagi.
 22. Ikon dan keterangan exe. `crates/app/build.rs` menulis berkas `.rc` berisi ikon dan keterangan versi, mengubahnya dengan `rc.exe` dari Windows SDK, lalu menautkan hasilnya hanya ke `bftx-musik.exe`.
+23. Akun Google. Jendela masuk berjalan di proses anak, `bftx-musik.exe --masuk-google <folder>`, karena satu proses tidak bisa menjalankan dua putaran jendela winit. Jendelanya jendela winit dengan WebView2 lewat pustaka wry, dan folder profilnya folder sementara yang dihapus setelah jendela tertutup. Halaman yang dibuka sama dengan tombol Masuk di music.youtube.com. Begitu sebuah halaman music.youtube.com selesai dimuat dan kuki `SAPISID` ada, kuki yang berlaku untuk `https://music.youtube.com` dibaca lewat pengelola kuki WebView2, termasuk yang HttpOnly, lalu dikirim ke proses induk sebagai satu baris lewat pipa. Kuki google.com tidak diambil. Proses induk memeriksa sesi itu dengan `account/account_menu`, yang sekaligus memberi nama dan foto akun, lalu menyimpannya. Permintaan ke `music.youtube.com/youtubei/v1` sebagai klien web sesudahnya membawa header `Cookie` dan `Authorization: SAPISIDHASH <waktu>_<SHA-1 dari waktu, SAPISID, dan https://music.youtube.com>`, seperti situs YouTube Music, ditambah SAPISID1PHASH dan SAPISID3PHASH kalau kukinya ada. Pustaka dibaca dari empat halaman `browse` yang diminta bersamaan: `FEmusic_liked_playlists`, `FEmusic_liked_albums`, `FEmusic_library_corpus_artists`, dan `FEmusic_history`. Tiga yang pertama diikuti lanjutannya sampai 8 halaman. Isinya dicari di seluruh jawaban, karena bentuk halaman pustaka sering berganti. Permintaan alamat audio (klien visionOS), gambar, dan LRCLIB tidak pernah membawa kuki. Kalau YouTube menjawab 401, sesinya dilepas, permintaan itu diulang tanpa akun, sesi yang tersimpan dihapus, dan aplikasi meminta pengguna masuk lagi. Diperiksa 21 Desember 2026 dengan jendela di luar layar: halaman masuk Google termuat dan kolom emailnya tampil dalam 2 sampai 4 detik.
 
 ## Batasan yang sudah diketahui
 
@@ -324,7 +336,15 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 - Lirik YouTube Music tidak punya waktu. Lirik bertimer YouTube Music hanya diberikan ke aplikasi ponselnya, jadi tidak dipakai.
 - Dalam mode portabel pintasan menu Start tidak dibuat, kecuali dinyalakan di Pengaturan, jadi kontrol media Windows menulis "Unknown app".
 - Lirik yang gagal dimuat tidak dicoba lagi sendiri. Tombol Coba lagi di halamannya memintanya ulang.
-- Koleksi tidak tersambung ke akun YouTube Music. Memindahkannya ke komputer lain baru bisa dengan menyalin `koleksi.json`.
+- Koleksi di komputer ini (lagu disukai, halaman tersimpan, riwayat) terpisah dari pustaka YouTube Music akun. Pustaka akun hanya dibaca. Memindahkan koleksi komputer ini ke komputer lain baru bisa dengan menyalin `koleksi.json`.
+- Masuk dengan akun Google memakai cara tidak resmi yang sama dengan Aeri. YouTube tidak mengizinkan aplikasi pihak ketiga memakai sesi akun, jadi akun yang dipakai bisa saja dibatasi Google. Masuk sampai selesai dengan akun sungguhan belum diuji. Yang sudah diuji: halaman masuk Google termuat di jendela itu dan kolom emailnya tampil, pembaca jawaban pustaka dengan contoh buatan, dan penyimpanan terenkripsi.
+- Google bisa sewaktu-waktu menolak jendela masuk tertanam seperti ini, dengan pesan bahwa browser atau aplikasi ini mungkin tidak aman. Repo ini tidak mengakali pemeriksaan itu.
+- Keluar hanya menghapus sesi dari komputer ini. Sesinya di Google tetap berlaku sampai berakhir sendiri atau dihapus dari halaman Keamanan akun Google, di bagian perangkat.
+- Akun merek (brand account) dan akun selain akun pertama di sesi itu belum didukung: permintaan selalu memakai `X-Goog-AuthUser: 0` tanpa `X-Goog-PageId`.
+- Kuki sesi tidak diperbarui seperti di peramban. Kalau Google tidak lagi menerimanya, aplikasi meminta masuk lagi.
+- Dalam mode portabel, folder data yang dibawa ke komputer atau akun Windows lain membuat aplikasi meminta masuk lagi, karena `akun.bin` hanya terbuka di tempat ia dibuat.
+- Jendela masuk butuh WebView2 Runtime. Windows 11 sudah membawanya, Windows 10 lama mungkin belum.
+- Riwayat YouTube Music dibaca halaman pertamanya saja, paling banyak 200 lagu. Playlist dan penyanyi dibaca sampai 8 halaman, sekitar 200 butir.
 - Kontrol media dan ikon baki hanya ada di Windows. Tombol media di papan ketik, kontrol di layar kunci, dan klik pada ikon baki belum dicoba dengan tangan. Yang sudah diuji adalah tombol yang dikirim lewat Windows dan pesan ke jendela ikon baki oleh pemeriksa `kontrol`. Bagaimana nama aplikasi tampil di menu suara Windows belum dilihat langsung.
 - Belum ada penyimpanan lagu untuk didengar tanpa internet dan pemutar mini.
 

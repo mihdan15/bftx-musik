@@ -6,24 +6,32 @@
 //! audio memakai klien visionOS karena jawabannya memuat alamat yang langsung
 //! bisa diambil, tanpa tanda tangan yang harus dipecahkan dengan menjalankan
 //! JavaScript pemutar YouTube.
+//!
+//! Setelah pengguna masuk dengan akun Google, permintaan klien web membawa
+//! sesi akun itu, jadi beranda dan halaman playlist pribadi ikut terbaca.
+//! Permintaan alamat audio tetap tanpa akun.
 
 mod browse;
+mod library;
 mod next;
 mod player;
 mod search;
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use ureq::Agent;
 
+use crate::account::{ORIGIN, Session};
 use crate::error::{Error, Result};
 use crate::http::UA_WEB;
-use crate::model::{Link, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
+use crate::model::{Account, AccountLibrary, Link, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 
 pub use browse::{parse_feed, parse_page};
+pub use library::{library_continuation, parse_account, parse_library_links, parse_library_songs};
 pub use next::{parse_lyrics_id, parse_lyrics_page, parse_radio};
 pub use player::{parse_formats, parse_player};
 pub use search::{parse_search_links, parse_search_songs};
@@ -47,6 +55,16 @@ const BROWSE_HOME: &str = "FEmusic_home";
 const BROWSE_EXPLORE: &str = "FEmusic_explore";
 const BROWSE_CHARTS: &str = "FEmusic_charts";
 
+/// Halaman pustaka akun: playlist, album yang disimpan, penyanyi yang
+/// diikuti, dan riwayat putar.
+const BROWSE_LIBRARY_PLAYLISTS: &str = "FEmusic_liked_playlists";
+const BROWSE_LIBRARY_ALBUMS: &str = "FEmusic_liked_albums";
+const BROWSE_LIBRARY_ARTISTS: &str = "FEmusic_library_corpus_artists";
+const BROWSE_HISTORY: &str = "FEmusic_history";
+/// Paling banyak halaman yang diminta untuk satu daftar pustaka. Tiap
+/// halaman berisi sekitar 25 butir.
+const MAX_LIBRARY_PAGES: usize = 8;
+
 /// Paling banyak rak di beranda.
 const MAX_HOME_SHELVES: usize = 10;
 /// Umpan beranda tidak dilanjutkan lagi kalau raknya sudah sebanyak ini.
@@ -62,7 +80,8 @@ const VISIONOS_VERSION: &str = "1.02";
 /// User-Agent yang sama.
 pub const UA_VISIONOS: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
-/// Klien InnerTube tanpa login.
+/// Klien InnerTube. Tanpa akun sampai diberi sesi lewat
+/// [`Client::set_session`].
 pub struct Client {
     agent: Agent,
     hl: String,
@@ -70,11 +89,100 @@ pub struct Client {
     /// Pengenal pengunjung anonim dari YouTube. Diisi oleh jawaban pertama
     /// `player` dan dipakai ulang selama aplikasi berjalan.
     visitor: Mutex<Option<String>>,
+    /// Sesi akun Google, kalau pengguna sudah masuk.
+    session: RwLock<Option<Arc<Session>>>,
+    /// YouTube menolak sesi akun sejak terakhir ditanya lewat
+    /// [`Client::take_rejected`].
+    rejected: AtomicBool,
 }
 
 impl Client {
     pub fn new(agent: Agent) -> Client {
-        Client { agent, hl: "id".to_owned(), gl: "ID".to_owned(), visitor: Mutex::new(None) }
+        Client {
+            agent,
+            hl: "id".to_owned(),
+            gl: "ID".to_owned(),
+            visitor: Mutex::new(None),
+            session: RwLock::new(None),
+            rejected: AtomicBool::new(false),
+        }
+    }
+
+    /// Memakai sesi akun Google untuk permintaan berikutnya, atau kembali
+    /// tanpa akun.
+    pub fn set_session(&self, session: Option<Session>) {
+        *self.session.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = session.map(Arc::new);
+        self.rejected.store(false, Ordering::Relaxed);
+    }
+
+    /// Ada sesi akun yang dipakai.
+    pub fn signed_in(&self) -> bool {
+        self.session().is_some()
+    }
+
+    /// Benar sekali setelah YouTube menolak sesi akun. Sesinya sudah
+    /// dilepas saat itu, dan permintaannya diulang tanpa akun.
+    pub fn take_rejected(&self) -> bool {
+        self.rejected.swap(false, Ordering::Relaxed)
+    }
+
+    /// Nama dan foto akun yang sedang dipakai. Sekaligus memastikan YouTube
+    /// masih mengenali sesinya.
+    pub fn account(&self) -> Result<Account> {
+        if !self.signed_in() {
+            return Err(Error::SignedOut);
+        }
+        let answer = self.music("account/account_menu", None, json!({}), "akun")?;
+        if !self.signed_in() {
+            return Err(Error::SignedOut);
+        }
+        parse_account(&answer).ok_or(Error::SignedOut)
+    }
+
+    /// Isi pustaka akun: playlist, album, penyanyi yang diikuti, dan riwayat
+    /// putar. Keempatnya diminta bersamaan. Bagian yang gagal dibiarkan
+    /// kosong; galat hanya dikembalikan kalau semuanya gagal.
+    pub fn library(&self) -> Result<AccountLibrary> {
+        if !self.signed_in() {
+            return Err(Error::SignedOut);
+        }
+        let ([playlists, albums, artists], history) = thread::scope(|scope| {
+            let links = |id: &'static str| scope.spawn(move || self.library_links(id));
+            let playlists = links(BROWSE_LIBRARY_PLAYLISTS);
+            let albums = links(BROWSE_LIBRARY_ALBUMS);
+            let artists = links(BROWSE_LIBRARY_ARTISTS);
+            let history = self.browse(BROWSE_HISTORY, "riwayat").map(|answer| parse_library_songs(&answer));
+            ([joined(playlists), joined(albums), joined(artists)], history)
+        });
+        if !self.signed_in() {
+            return Err(Error::SignedOut);
+        }
+
+        let mut failure = None;
+        let mut take = |found: Result<Vec<Link>>, keep: fn(&Target) -> bool| match found {
+            Ok(links) => links.into_iter().filter(|link| keep(&link.target)).collect(),
+            Err(err) => {
+                failure.get_or_insert(err);
+                Vec::new()
+            }
+        };
+        let library = AccountLibrary {
+            playlists: take(playlists, |target| matches!(target, Target::Playlist(_))),
+            albums: take(albums, |target| matches!(target, Target::Album(_))),
+            artists: take(artists, |target| matches!(target, Target::Artist(_))),
+            history: Vec::new(),
+        };
+        let library = match history {
+            Ok(history) => AccountLibrary { history, ..library },
+            Err(err) => {
+                failure.get_or_insert(err);
+                library
+            }
+        };
+        match failure {
+            Some(err) if library.is_empty() => Err(err),
+            _ => Ok(library),
+        }
     }
 
     /// Mengganti bahasa (`hl`) dan negara (`gl`) yang dikirim ke YouTube.
@@ -182,6 +290,28 @@ impl Client {
         Ok(parse_lyrics_page(&self.browse(&page, "lirik")?))
     }
 
+    /// Isi satu daftar pustaka, dengan halaman-halaman lanjutannya. Lanjutan
+    /// yang gagal tidak membatalkan yang sudah didapat.
+    fn library_links(&self, browse_id: &str) -> Result<Vec<Link>> {
+        let mut answer = self.browse(browse_id, "pustaka")?;
+        let mut links = parse_library_links(&answer);
+        for _ in 1..MAX_LIBRARY_PAGES {
+            let Some(token) = library_continuation(&answer) else { break };
+            let Ok(next) = self.music("browse", None, json!({ "continuation": token }), "pustaka") else { break };
+            let more = parse_library_links(&next);
+            if more.is_empty() {
+                break;
+            }
+            for link in more {
+                if !links.iter().any(|kept| kept.target == link.target) {
+                    links.push(link);
+                }
+            }
+            answer = next;
+        }
+        Ok(links)
+    }
+
     /// Umpan beranda, ditambah lanjutannya selama raknya masih sedikit.
     fn home_feed(&self) -> Result<Vec<Shelf>> {
         let mut answer = self.browse(BROWSE_HOME, "beranda")?;
@@ -220,8 +350,12 @@ impl Client {
         self.music("browse", None, json!({ "browseId": browse_id }), what)
     }
 
-    /// Mengirim permintaan sebagai klien web YouTube Music tanpa akun.
-    /// `fields` adalah isi permintaan selain keterangan klien.
+    /// Mengirim permintaan sebagai klien web YouTube Music, atas nama akun
+    /// kalau ada sesi. `fields` adalah isi permintaan selain keterangan
+    /// klien.
+    ///
+    /// Kalau YouTube menolak sesinya (401), sesi itu dilepas, ditandai
+    /// ditolak, dan permintaannya diulang tanpa akun.
     fn music(&self, endpoint: &str, visitor: Option<&str>, fields: Value, what: &'static str) -> Result<Value> {
         let mut client = json!({
             "clientName": "WEB_REMIX",
@@ -229,7 +363,7 @@ impl Client {
             "hl": self.hl,
             "gl": self.gl,
         });
-        let mut headers = vec![("User-Agent", UA_WEB), ("Origin", "https://music.youtube.com")];
+        let mut headers = vec![("User-Agent", UA_WEB), ("Origin", ORIGIN)];
         if let Some(visitor) = visitor {
             client["visitorData"] = Value::from(visitor);
             headers.push(("X-Goog-Visitor-Id", visitor));
@@ -237,7 +371,36 @@ impl Client {
         let mut body = fields;
         body["context"] = json!({ "client": client });
         let url = format!("{MUSIC_API}/{endpoint}?prettyPrint=false");
-        self.post(&url, &headers, &body, what)
+
+        let Some(session) = self.session() else { return self.post(&url, &headers, &body, what) };
+        let (cookie, authorization) = (session.cookie_header(), session.authorization());
+        let mut signed = headers.clone();
+        signed.extend([
+            ("Cookie", cookie.as_str()),
+            ("Authorization", authorization.as_str()),
+            ("X-Goog-AuthUser", "0"),
+            ("X-Origin", ORIGIN),
+        ]);
+        match self.post(&url, &signed, &body, what) {
+            Err(Error::Status { code: 401, .. }) => {
+                self.drop_session(&session);
+                self.post(&url, &headers, &body, what)
+            }
+            outcome => outcome,
+        }
+    }
+
+    fn session(&self) -> Option<Arc<Session>> {
+        self.session.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Melepas `session` yang ditolak YouTube, kalau belum diganti sesi lain.
+    fn drop_session(&self, session: &Arc<Session>) {
+        let mut current = self.session.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.as_ref().is_some_and(|current| Arc::ptr_eq(current, session)) {
+            *current = None;
+            self.rejected.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Meminta alamat audio sebuah lagu.

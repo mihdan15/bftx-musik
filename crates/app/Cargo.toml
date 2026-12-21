@@ -28,12 +28,18 @@ raw-window-handle = "0.6"
 # kunci) dan ikon di baki sistem. Pustaka ini sudah ikut lewat eframe, di sini
 # hanya bagiannya ditambah.
 [target.'cfg(windows)'.dependencies]
+# Jendela masuk Google: halaman masuk Google di WebView2, mesin Edge bawaan
+# Windows, di jendela winit sendiri. Dipakai di proses anak (lihat login.rs).
+# winit sudah ikut lewat eframe.
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 windows = { version = "0.62", features = [
     "Foundation",
     "Media",
     "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

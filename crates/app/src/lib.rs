@@ -11,6 +11,7 @@
 
 pub mod identity;
 pub mod images;
+pub mod login;
 pub mod media;
 mod pages;
 mod paint;
@@ -18,6 +19,7 @@ mod parts;
 pub mod store;
 pub mod theme;
 pub mod tray;
+pub mod vault;
 pub mod view;
 mod widgets;
 
@@ -27,8 +29,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bftx_musik_core::account::Session;
 use bftx_musik_core::lyrics::Found;
-use bftx_musik_core::model::{Link, Page, SearchKind, Shelf, Song, Target};
+use bftx_musik_core::model::{Account, AccountLibrary, Link, Page, SearchKind, Shelf, Song, Target};
 use bftx_musik_core::player::{Player, Snapshot, Status};
 use bftx_musik_core::{Engine, Error};
 use eframe::egui;
@@ -37,9 +40,9 @@ use eframe::wgpu;
 
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
-use crate::store::{Library, Settings, Store};
+use crate::store::{Library, SavedAccount, Settings, Store};
 use crate::tray::{Tray, TrayCommand};
-use crate::view::{Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
+use crate::view::{AccountState, Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
 
 /// Nama aplikasi, dipakai untuk judul jendela.
 pub const NAME: &str = "BFTX Musik";
@@ -105,6 +108,7 @@ fn graphics() -> WgpuSetup {
 /// memastikan pintasannya ada di menu Start, kalau pintasan itu dipakai. Dari
 /// situ Windows membaca namanya untuk kontrol media.
 pub fn run() -> eframe::Result {
+    login::clean_leftovers();
     let store = Store::locate();
     if store.wants_start_menu(&store.load_settings()) {
         identity::prepare();
@@ -130,10 +134,34 @@ const SETTINGS_SETTLE: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 enum Request {
     Home,
-    Songs { search: u64, query: String },
-    Links { search: u64, kind: SearchKind, query: String },
+    Songs {
+        search: u64,
+        query: String,
+    },
+    Links {
+        search: u64,
+        kind: SearchKind,
+        query: String,
+    },
     Page(Target),
-    Lyrics { song: Song, length: Option<Duration> },
+    Lyrics {
+        song: Song,
+        length: Option<Duration>,
+    },
+    /// Nama akun Google yang dipakai dan isi pustaka YouTube Music-nya.
+    /// `generation` membedakan jawaban untuk sesi yang sudah diganti.
+    Account {
+        generation: u64,
+    },
+    /// Buka jendela masuk Google dan tunggu sampai selesai.
+    SignIn,
+}
+
+/// Hasil jendela masuk Google, setelah sesinya diperiksa ke YouTube.
+enum SignedIn {
+    Done(Session, Account),
+    Cancelled,
+    Failed(String),
 }
 
 /// Jawaban sebuah [`Request`].
@@ -143,6 +171,8 @@ enum Arrival {
     Links { search: u64, kind: SearchKind, links: Load<Vec<Link>> },
     Page { target: Target, page: Load<Page> },
     Lyrics { video_id: String, lyrics: Load<Option<Found>> },
+    Account { generation: u64, outcome: Result<(Account, Load<AccountLibrary>), Error> },
+    SignIn(SignedIn),
 }
 
 impl Request {
@@ -162,6 +192,11 @@ impl Request {
                 let lyrics = loaded(engine.lyrics(&song, length));
                 Arrival::Lyrics { video_id: song.video_id, lyrics }
             }
+            Request::Account { generation } => {
+                let outcome = engine.account().map(|account| (account, loaded(engine.youtube_library())));
+                Arrival::Account { generation, outcome }
+            }
+            Request::SignIn => Arrival::SignIn(sign_in(engine)),
         }
     }
 
@@ -173,6 +208,28 @@ impl Request {
             Request::Links { search, kind, .. } => Arrival::Links { search, kind, links: failed(detail) },
             Request::Page(target) => Arrival::Page { target, page: failed(detail) },
             Request::Lyrics { song, .. } => Arrival::Lyrics { video_id: song.video_id, lyrics: failed(detail) },
+            Request::Account { generation } => {
+                Arrival::Account { generation, outcome: Err(Error::Network(detail.to_owned())) }
+            }
+            Request::SignIn => Arrival::SignIn(SignedIn::Failed(detail.to_owned())),
+        }
+    }
+}
+
+/// Membuka jendela masuk Google, lalu memastikan YouTube Music mengenali
+/// sesi yang didapat. Sesinya langsung dipakai mesin kalau dikenali.
+fn sign_in(engine: &Engine) -> SignedIn {
+    let session = match login::sign_in() {
+        login::SignIn::Signed(session) => session,
+        login::SignIn::Cancelled => return SignedIn::Cancelled,
+        login::SignIn::Failed(detail) => return SignedIn::Failed(detail),
+    };
+    engine.set_session(Some(session.clone()));
+    match engine.account() {
+        Ok(account) => SignedIn::Done(session, account),
+        Err(err) => {
+            engine.set_session(None);
+            SignedIn::Failed(format!("Google menerima masuknya, tetapi YouTube Music tidak mengenali sesinya ({err})."))
         }
     }
 }
@@ -233,6 +290,11 @@ pub struct App {
     last_played: Option<String>,
     /// Lirik per ID lagu.
     lyrics: HashMap<String, Load<Option<Found>>>,
+    /// Akun Google dan pustaka YouTube Music-nya.
+    account: AccountState,
+    /// Bertambah tiap kali sesi akun berganti, supaya jawaban untuk sesi
+    /// lama dilewati.
+    account_generation: u64,
     /// Kontrol media Windows. Kosong sebelum jendelanya ada, dan kalau
     /// Windows menolak.
     media: Option<MediaControls>,
@@ -283,6 +345,15 @@ impl App {
         player.set_repeat(settings.repeat);
         player.set_autoplay(settings.autoplay);
         player.set_normalize(settings.normalize);
+        // Sesi akun dipasang sebelum beranda diminta, supaya beranda yang
+        // dimuat adalah beranda akun itu.
+        let account = match store.load_account().and_then(|saved| Some((Session::new(saved.cookies)?, saved.account))) {
+            Some((session, account)) => {
+                engine.set_session(Some(session));
+                AccountState::SignedIn { account, library: Load::Loading }
+            }
+            None => AccountState::SignedOut,
+        };
         let mut app = App {
             engine,
             player,
@@ -297,6 +368,8 @@ impl App {
             library,
             last_played: None,
             lyrics: HashMap::new(),
+            account,
+            account_generation: 0,
             media: None,
             media_tried: false,
             tray: None,
@@ -314,6 +387,9 @@ impl App {
             ctx: ctx.clone(),
         };
         app.send(Request::Home);
+        if app.account.is_signed_in() {
+            app.send(Request::Account { generation: 0 });
+        }
         app
     }
 
@@ -374,6 +450,11 @@ impl App {
         &self.settings
     }
 
+    /// Akun Google dan pustaka YouTube Music-nya.
+    pub fn account(&self) -> &AccountState {
+        &self.account
+    }
+
     /// Lirik lagu `video_id`, kalau pernah diminta.
     pub fn lyrics(&self, video_id: &str) -> Option<&Load<Option<Found>>> {
         self.lyrics.get(video_id)
@@ -394,6 +475,9 @@ impl App {
     pub fn tick(&mut self, ctx: &egui::Context) {
         while let Ok(arrival) = self.arrivals.try_recv() {
             self.accept(arrival);
+        }
+        if self.engine.take_session_rejected() && self.account.is_signed_in() {
+            self.session_ended();
         }
 
         let snapshot = self.player.snapshot();
@@ -444,6 +528,7 @@ impl App {
             settings: &self.settings,
             start_menu: self.store.wants_start_menu(&self.settings),
             data_folder: self.store.folder(),
+            account: &self.account,
             library: &self.library,
             lyrics: snapshot.song.as_ref().and_then(|song| self.lyrics.get(&song.video_id)),
             player: &snapshot,
@@ -568,6 +653,18 @@ impl App {
                 self.library.clear_history();
                 self.save_library();
             }
+            Action::SignIn => {
+                if self.account != AccountState::SigningIn {
+                    self.account = AccountState::SigningIn;
+                    self.send(Request::SignIn);
+                }
+            }
+            Action::SignOut => {
+                self.engine.set_session(None);
+                self.store.clear_account();
+                self.account = AccountState::SignedOut;
+                self.account_changed();
+            }
             Action::NeedLyrics { song, length } => {
                 if !self.lyrics.contains_key(&song.video_id) {
                     if self.lyrics.len() >= LYRICS_KEPT {
@@ -594,7 +691,14 @@ impl App {
                         self.lyrics.remove(&song.video_id);
                     }
                 }
-                Route::Library | Route::Settings => {}
+                Route::Library => {
+                    if let AccountState::SignedIn { library, .. } = &mut self.account {
+                        *library = Load::Loading;
+                        let generation = self.account_generation;
+                        self.send(Request::Account { generation });
+                    }
+                }
+                Route::Settings => {}
             },
             Action::Window(action) => {
                 let command = match action {
@@ -609,6 +713,27 @@ impl App {
                 };
                 self.ctx.send_viewport_cmd(command);
             }
+        }
+    }
+
+    /// Sesi akun ditolak YouTube: sesinya dilepas dan dihapus dari
+    /// simpanan, dan pengguna diminta masuk lagi.
+    fn session_ended(&mut self) {
+        self.engine.set_session(None);
+        self.store.clear_account();
+        self.account = AccountState::Expired;
+        self.account_changed();
+    }
+
+    /// Sesi akun berganti: beranda dan halaman yang tersimpan dimuat ulang,
+    /// karena isinya bergantung pada akun. Jawaban untuk sesi lama dilewati.
+    fn account_changed(&mut self) {
+        self.account_generation += 1;
+        self.home = Load::Loading;
+        self.send(Request::Home);
+        self.pages.clear();
+        if let Route::Page(target) = self.route.clone() {
+            self.load_page(target);
         }
     }
 
@@ -838,6 +963,47 @@ impl App {
             Arrival::Lyrics { video_id, lyrics } => {
                 if let Some(slot) = self.lyrics.get_mut(&video_id) {
                     *slot = lyrics;
+                }
+            }
+            Arrival::SignIn(outcome) => match outcome {
+                SignedIn::Done(session, account) => {
+                    let saved = SavedAccount { cookies: session.cookies().to_vec(), account: account.clone() };
+                    // Kalau gagal disimpan, akunnya tetap dipakai sampai
+                    // aplikasi ditutup.
+                    let _ = self.store.save_account(&saved);
+                    self.account = AccountState::SignedIn { account, library: Load::Loading };
+                    self.account_changed();
+                    let generation = self.account_generation;
+                    self.send(Request::Account { generation });
+                }
+                SignedIn::Cancelled => {
+                    if self.account == AccountState::SigningIn {
+                        self.account = AccountState::SignedOut;
+                    }
+                }
+                SignedIn::Failed(detail) => self.account = AccountState::Failed(detail),
+            },
+            Arrival::Account { generation, outcome } => {
+                if generation != self.account_generation || !self.account.is_signed_in() {
+                    return;
+                }
+                match outcome {
+                    Ok((account, library)) => {
+                        // Nama atau foto yang berganti di YouTube ikut diingat.
+                        if let Some(mut saved) = self.store.load_account()
+                            && saved.account != account
+                        {
+                            saved.account = account.clone();
+                            let _ = self.store.save_account(&saved);
+                        }
+                        self.account = AccountState::SignedIn { account, library };
+                    }
+                    Err(Error::SignedOut) => self.session_ended(),
+                    Err(err) => {
+                        if let AccountState::SignedIn { library, .. } = &mut self.account {
+                            *library = loaded(Err(err));
+                        }
+                    }
                 }
             }
             Arrival::Page { target, page } => {

@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
-use bftx_musik_core::model::{Link, Page, Shelf, Song, Target};
+use bftx_musik_core::model::{AccountLibrary, Link, Page, Shelf, Song, Target};
 use bftx_musik_core::player::Status;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Rect, Response, RichText, Role,
@@ -15,13 +15,21 @@ use eframe::egui::{
 use crate::paint::{self, Side};
 use crate::parts::{self, CardRef, Cx, INSET, Lead, Look};
 use crate::theme;
-use crate::view::{Action, Content, Load, Route, SearchResults, ViewState};
+use crate::view::{AccountState, Action, Content, Load, Route, SearchResults, ViewState};
 use crate::widgets::{self, CoverShape, Icon, PillLook};
 
 const EMPTY_SEARCH: &str = "Ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter.";
 const NOTHING_PLAYING: &str = "Belum ada lagu yang diputar. Pilih lagu dari Beranda atau dari hasil pencarian.";
 const EMPTY_LIBRARY: &str =
     "Koleksi masih kosong. Tekan tanda hati di baris lagu, atau Simpan di halaman album, playlist, dan penyanyi.";
+const EMPTY_LIBRARY_ACCOUNT: &str =
+    "Playlist dan riwayat YouTube Music Anda bisa tampil di sini setelah masuk dengan akun Google di Pengaturan.";
+/// Penjelasan sebelum masuk dengan akun Google.
+const SIGN_IN_ABOUT: &str = "Masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music Anda di Koleksi. Halaman masuknya halaman Google sendiri di jendela terpisah, jadi BFTX Musik tidak melihat kata sandi Anda.";
+const SIGN_IN_RISK: &str = "Yang disimpan hanya kuki sesi untuk youtube.com, terenkripsi untuk akun Windows ini. YouTube tidak mengizinkan aplikasi tidak resmi memakai akun, jadi Google bisa saja membatasi akun yang dipakai di sini.";
+const SIGNING_IN: &str = "Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai.";
+const SESSION_EXPIRED: &str =
+    "YouTube tidak mengenali sesi Google yang tersimpan lagi. Masuk lagi untuk membuka pustaka YouTube Music.";
 /// Lagu disukai dan riwayat yang tampil sebelum diminta tampil semua.
 const LIBRARY_SONGS: usize = 8;
 
@@ -75,7 +83,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
     match content.route {
         Route::Home => home(ui, state, cx, content.home),
         Route::Search => search(ui, state, cx, content.search),
-        Route::Library => library(ui, state, cx),
+        Route::Library => library(ui, state, cx, content.account),
         Route::Playing => playing(ui, state, cx, content),
         Route::Settings => settings(ui, cx, content),
         Route::Page(target) => page(ui, cx, target, content.page),
@@ -664,12 +672,14 @@ fn backdrop(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, url: Option<&str>, radius:
     paint::fade(painter, rect, radius, theme::BG.gamma_multiply(0.35), Side::Left);
 }
 
-/// Koleksi: lagu yang disukai, album, playlist, dan penyanyi yang disimpan,
-/// dan lagu yang baru diputar. Semuanya tersimpan di komputer ini.
-fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>) {
+/// Koleksi: pustaka YouTube Music kalau sudah masuk dengan akun Google, lalu
+/// lagu yang disukai, album, playlist, dan penyanyi yang disimpan, dan lagu
+/// yang baru diputar. Bagian selain pustaka YouTube Music tersimpan di
+/// komputer ini.
+fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, account: &AccountState) {
     let library = cx.library;
-    if library.is_empty() {
-        return parts::notice(ui, EMPTY_LIBRARY, None, false);
+    if library.is_empty() && *account == AccountState::SignedOut {
+        return parts::notice(ui, EMPTY_LIBRARY, Some(EMPTY_LIBRARY_ACCOUNT), false);
     }
     scrolled(ui, ("koleksi", ""), |ui| {
         library_header(ui, cx);
@@ -677,6 +687,10 @@ fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>) {
         let gap = |ui: &mut Ui| {
             ui.add_space(if first.replace(false) { 22.0 } else { SHELF_GAP });
         };
+
+        if let AccountState::SignedIn { library: found, .. } = account {
+            youtube_library(ui, state, cx, found, &gap);
+        }
 
         if !library.liked.is_empty() {
             gap(ui);
@@ -726,6 +740,110 @@ fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>) {
                     cx.actions.push(Action::ClearHistory);
                 }
             });
+        }
+
+        if !account.is_signed_in() {
+            gap(ui);
+            parts::section_title(ui, "YouTube Music");
+            account_prompt(ui, cx, account);
+        }
+    });
+}
+
+/// Pustaka YouTube Music akun yang dipakai: playlist, album, penyanyi yang
+/// diikuti, dan riwayat putar.
+fn youtube_library(
+    ui: &mut Ui,
+    state: &mut ViewState,
+    cx: &mut Cx<'_>,
+    found: &Load<AccountLibrary>,
+    gap: &dyn Fn(&mut Ui),
+) {
+    let found = match found {
+        Load::Loading => {
+            gap(ui);
+            parts::section_title(ui, "YouTube Music");
+            return parts::section_note(ui, "Memuat pustaka YouTube Music", true);
+        }
+        Load::Failed { offline, .. } => {
+            gap(ui);
+            parts::section_title(ui, "YouTube Music");
+            let text = if *offline {
+                "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi."
+            } else {
+                "Pustaka YouTube Music tidak bisa dimuat."
+            };
+            parts::section_note(ui, text, false);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(INSET);
+                let label = "Coba lagi";
+                if widgets::pill_button(ui, None, label, "Muat ulang pustaka YouTube Music", PillLook::Quiet).clicked()
+                {
+                    cx.actions.push(Action::Retry);
+                }
+            });
+            return;
+        }
+        Load::Ready(found) if found.is_empty() => {
+            gap(ui);
+            parts::section_title(ui, "YouTube Music");
+            return parts::section_note(ui, "Pustaka YouTube Music akun ini masih kosong.", false);
+        }
+        Load::Ready(found) => found,
+    };
+
+    let shelves = [
+        (0, "Playlist YouTube Music", &found.playlists),
+        (1, "Album YouTube Music", &found.albums),
+        (2, "Penyanyi yang diikuti", &found.artists),
+    ];
+    for (index, title, links) in shelves {
+        if !links.is_empty() {
+            gap(ui);
+            parts::shelf(ui, cx, ("koleksi-youtube", index), title, links.iter().map(CardRef::Link));
+        }
+    }
+    if !found.history.is_empty() {
+        gap(ui);
+        parts::section_title(ui, "Riwayat YouTube Music");
+        let shown = if state.all_youtube_history { found.history.len() } else { LIBRARY_SONGS };
+        parts::song_list(ui, cx, &found.history, shown, Lead::Cover, None);
+        if found.history.len() > LIBRARY_SONGS && !state.all_youtube_history {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(INSET);
+                let label = "Tampilkan semua riwayat YouTube Music";
+                if widgets::pill_button(ui, None, label, label, PillLook::Quiet).clicked() {
+                    state.all_youtube_history = true;
+                }
+            });
+        }
+    }
+}
+
+/// Ajakan masuk dengan akun Google di halaman Koleksi, menurut keadaan
+/// akunnya.
+fn account_prompt(ui: &mut Ui, cx: &mut Cx<'_>, account: &AccountState) {
+    let (text, button) = match account {
+        AccountState::SigningIn => return parts::section_note(ui, SIGNING_IN, true),
+        AccountState::Expired => (SESSION_EXPIRED.to_owned(), "Masuk lagi"),
+        AccountState::Failed(detail) => (format!("Masuk belum berhasil. {detail}"), "Coba masuk lagi"),
+        _ => (
+            "Masuk dengan akun Google untuk membawa playlist, album, dan riwayat YouTube Music Anda ke sini."
+                .to_owned(),
+            "Masuk dengan Google",
+        ),
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(INSET);
+        ui.add(Label::new(RichText::new(text).font(theme::regular(13.5)).color(theme::MUTED)).wrap());
+    });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.add_space(INSET);
+        if widgets::pill_button(ui, None, button, button, PillLook::Primary).clicked() {
+            cx.actions.push(Action::SignIn);
         }
     });
 }
@@ -868,6 +986,11 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
         ui.add(parts::plain_label(RichText::new("Pengaturan").font(theme::bold(34.0)).color(theme::WHITE)));
         ui.add_space(14.0);
 
+        parts::section_title(ui, "Akun Google");
+        ui.add_space(4.0);
+        account_settings(ui, cx, content.account);
+        ui.add_space(26.0);
+
         parts::section_title(ui, "Pemutaran");
         ui.add_space(4.0);
         let autoplay = widgets::switch_row(
@@ -933,7 +1056,7 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
         parts::section_title(ui, "Tentang");
         ui.add_space(4.0);
         let about = format!(
-            "BFTX Musik {}. Pemutar YouTube Music untuk desktop, tanpa akun. Lirik dari LRCLIB dan YouTube Music. Kode sumbernya terbuka dengan lisensi GNU GPL versi 3 atau yang lebih baru.",
+            "BFTX Musik {}. Pemutar YouTube Music untuk desktop, bisa dipakai dengan atau tanpa akun Google. Lirik dari LRCLIB dan YouTube Music. Kode sumbernya terbuka dengan lisensi GNU GPL versi 3 atau yang lebih baru.",
             env!("CARGO_PKG_VERSION")
         );
         ui.add(Label::new(RichText::new(about).font(theme::regular(14.0)).color(theme::MUTED)).wrap());
@@ -944,6 +1067,69 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
             ui.ctx().open_url(egui::OpenUrl::new_tab(REPOSITORY));
         }
     });
+}
+
+/// Bagian akun Google di Pengaturan: siapa yang sedang masuk dan tombol
+/// Keluar, atau penjelasan dan tombol masuk.
+fn account_settings(ui: &mut Ui, cx: &mut Cx<'_>, account: &AccountState) {
+    let note = |ui: &mut Ui, text: &str| {
+        ui.add(Label::new(RichText::new(text).font(theme::regular(14.0)).color(theme::MUTED)).wrap());
+    };
+    match account {
+        AccountState::SignedIn { account, .. } => {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                let (photo, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
+                widgets::cover(ui, cx.images, photo, account.photo.as_deref(), CoverShape::Round);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    let name = format!("Masuk sebagai {}", account.name);
+                    ui.add(parts::plain_label(RichText::new(name).font(theme::semibold(16.0)).color(theme::TEXT)));
+                    if let Some(handle) = &account.handle {
+                        ui.add(parts::plain_label(
+                            RichText::new(handle).font(theme::regular(13.5)).color(theme::MUTED),
+                        ));
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            note(
+                ui,
+                "Playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music akun ini tampil di Koleksi. Keluar menghapus sesinya dari komputer ini.",
+            );
+            ui.add_space(10.0);
+            if widgets::pill_button(ui, None, "Keluar", "Keluar dari akun Google", PillLook::Outline).clicked() {
+                cx.actions.push(Action::SignOut);
+            }
+        }
+        AccountState::SigningIn => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0).color(theme::ACCENT));
+                note(ui, SIGNING_IN);
+            });
+        }
+        other => {
+            match other {
+                AccountState::Expired => {
+                    note(ui, SESSION_EXPIRED);
+                    ui.add_space(8.0);
+                }
+                AccountState::Failed(detail) => {
+                    note(ui, &format!("Masuk belum berhasil. {detail}"));
+                    ui.add_space(8.0);
+                }
+                _ => {}
+            }
+            note(ui, SIGN_IN_ABOUT);
+            ui.add_space(6.0);
+            note(ui, SIGN_IN_RISK);
+            ui.add_space(10.0);
+            let label = "Masuk dengan Google";
+            if widgets::pill_button(ui, None, label, label, PillLook::Primary).clicked() {
+                cx.actions.push(Action::SignIn);
+            }
+        }
+    }
 }
 
 /// Satu pilihan di atas panel samping halaman Sedang diputar.

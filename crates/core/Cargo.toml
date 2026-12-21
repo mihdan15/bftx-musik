@@ -14,3 +14,6 @@ ureq.workspace = true
 rustls.workspace = true
 symphonia.workspace = true
 rodio.workspace = true
+# SHA-1 untuk tanda tangan SAPISIDHASH permintaan atas nama akun. Sudah ikut
+# lewat rustls.
+ring = "0.17"

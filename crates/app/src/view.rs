@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bftx_musik_core::lyrics::Found;
-use bftx_musik_core::model::{Link, Page, Shelf, Song, Target};
+use bftx_musik_core::model::{Account, AccountLibrary, Link, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, TroubleKind};
 use bftx_musik_core::queue::Repeat;
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -76,6 +76,27 @@ impl<T> Load<T> {
     }
 }
 
+/// Keadaan akun Google di aplikasi.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum AccountState {
+    #[default]
+    SignedOut,
+    /// Jendela masuk Google sedang terbuka.
+    SigningIn,
+    /// Sudah masuk. `library` isi pustaka YouTube Music akun itu.
+    SignedIn { account: Account, library: Load<AccountLibrary> },
+    /// YouTube tidak mengenali sesi yang tersimpan lagi.
+    Expired,
+    /// Masuk gagal. Isinya keterangan untuk pengguna.
+    Failed(String),
+}
+
+impl AccountState {
+    pub fn is_signed_in(&self) -> bool {
+        matches!(self, AccountState::SignedIn { .. })
+    }
+}
+
 /// Hasil satu pencarian. Keempat bagiannya dimuat sendiri-sendiri.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchResults {
@@ -126,6 +147,8 @@ pub struct Content<'a> {
     pub start_menu: bool,
     /// Folder tempat pengaturan dan koleksi disimpan, kalau ada.
     pub data_folder: Option<&'a Path>,
+    /// Akun Google dan pustaka YouTube Music-nya.
+    pub account: &'a AccountState,
     pub player: &'a Snapshot,
 }
 
@@ -168,6 +191,10 @@ pub enum Action {
     ToggleSave(Link),
     /// Kosongkan riwayat putar.
     ClearHistory,
+    /// Buka jendela masuk Google.
+    SignIn,
+    /// Keluar dari akun Google: sesinya dihapus dari komputer ini.
+    SignOut,
     /// Minta lirik lagu yang sedang diputar. `length` panjang lagu dari
     /// pemutar, kalau sudah diketahui.
     NeedLyrics {
@@ -213,6 +240,8 @@ pub struct ViewState {
     /// Lagu disukai dan riwayat putar di halaman Koleksi tampil seluruhnya.
     pub(crate) all_liked: bool,
     pub(crate) all_history: bool,
+    /// Riwayat YouTube Music di halaman Koleksi tampil seluruhnya.
+    pub(crate) all_youtube_history: bool,
     /// Baris lirik yang terakhir digulung ke tengah: ID lagu dan urutannya.
     pub(crate) lyrics_line: Option<(String, usize)>,
     /// Geseran lirik bertimer untuk satu lagu, dalam sepersepuluh detik:
@@ -232,6 +261,7 @@ impl Default for ViewState {
             beside: pages::Beside::default(),
             all_liked: false,
             all_history: false,
+            all_youtube_history: false,
             lyrics_line: None,
             lyrics_shift: None,
         }

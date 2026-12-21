@@ -1,7 +1,9 @@
-//! Simpanan di komputer pengguna: pengaturan dan koleksi.
+//! Simpanan di komputer pengguna: pengaturan, koleksi, dan sesi akun Google.
 //!
-//! Keduanya berkas JSON di folder data, ditulis lewat berkas sementara lalu
-//! diganti namanya, supaya berkas lama tidak rusak kalau penulisan terputus.
+//! Pengaturan dan koleksi berkas JSON di folder data. Sesi akun disimpan
+//! terenkripsi dengan DPAPI Windows (lihat [`crate::vault`]). Semuanya ditulis
+//! lewat berkas sementara lalu diganti namanya, supaya berkas lama tidak rusak
+//! kalau penulisan terputus.
 //! Folder datanya:
 //!
 //! - isi variabel lingkungan `BFTX_MUSIK_DATA`, kalau diisi;
@@ -14,7 +16,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use bftx_musik_core::model::{Link, Song, Target};
+use bftx_musik_core::model::{Account, Link, Song, Target};
 use bftx_musik_core::queue::Repeat;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,8 @@ use serde::{Deserialize, Serialize};
 const FOLDER: &str = "BFTX Musik";
 const SETTINGS: &str = "pengaturan.json";
 const LIBRARY: &str = "koleksi.json";
+/// Sesi akun Google, terenkripsi.
+const ACCOUNT: &str = "akun.bin";
 /// Penanda mode portabel di sebelah program.
 const PORTABLE_MARK: &str = "portabel.txt";
 /// Lagu yang diingat di riwayat putar.
@@ -145,6 +149,22 @@ impl Library {
     }
 }
 
+/// Sesi akun Google yang diingat antar sesi aplikasi.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedAccount {
+    /// Kuki sesi untuk music.youtube.com.
+    pub cookies: Vec<(String, String)>,
+    /// Nama dan foto akun saat terakhir diperiksa, untuk ditampilkan sebelum
+    /// YouTube sempat ditanya lagi.
+    pub account: Account,
+}
+
+impl std::fmt::Debug for SavedAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SavedAccount({} kuki, {:?})", self.cookies.len(), self.account.name)
+    }
+}
+
 /// Tempat pengaturan dan koleksi disimpan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Store {
@@ -211,6 +231,32 @@ impl Store {
         self.save(LIBRARY, library)
     }
 
+    /// Sesi akun Google yang tersimpan. Kosong kalau belum pernah masuk,
+    /// sudah keluar, atau berkasnya tidak bisa dibuka, misalnya karena
+    /// folder datanya dibawa ke komputer atau akun Windows lain.
+    pub fn load_account(&self) -> Option<SavedAccount> {
+        let folder = self.folder.as_ref()?;
+        let sealed = fs::read(folder.join(ACCOUNT)).ok()?;
+        let plain = crate::vault::unprotect(&sealed).ok()?;
+        serde_json::from_slice(&plain).ok()
+    }
+
+    /// Menyimpan sesi akun Google, terenkripsi.
+    pub fn save_account(&self, saved: &SavedAccount) -> Result<(), String> {
+        let Some(folder) = &self.folder else { return Ok(()) };
+        let plain = serde_json::to_vec(saved).map_err(|err| err.to_string())?;
+        let sealed = crate::vault::protect(&plain)?;
+        self.write(folder, ACCOUNT, &sealed)
+    }
+
+    /// Menghapus sesi akun Google yang tersimpan.
+    pub fn clear_account(&self) {
+        if let Some(folder) = &self.folder {
+            let _ = fs::remove_file(folder.join(ACCOUNT));
+            let _ = fs::remove_file(folder.join(format!("{ACCOUNT}.tmp")));
+        }
+    }
+
     fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
         let Some(folder) = &self.folder else { return T::default() };
         let path = folder.join(name);
@@ -227,8 +273,13 @@ impl Store {
 
     fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
         let Some(folder) = &self.folder else { return Ok(()) };
-        fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
         let bytes = serde_json::to_vec_pretty(value).map_err(|err| err.to_string())?;
+        self.write(folder, name, &bytes)
+    }
+
+    /// Menulis berkas `name` lewat berkas sementara.
+    fn write(&self, folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+        fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
         let path = folder.join(name);
         let temporary = folder.join(format!("{name}.tmp"));
         fs::write(&temporary, bytes).map_err(|err| format!("{}: {err}", temporary.display()))?;
@@ -366,5 +417,36 @@ mod tests {
         store.save_settings(&Settings { volume: 0.1, ..Settings::default() }).unwrap();
         assert_eq!(store.load_settings(), Settings::default());
         assert_eq!(store.folder(), None);
+        assert_eq!(store.load_account(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn account_is_saved_encrypted_and_cleared() {
+        let folder = scratch("akun");
+        let store = Store::at(folder.clone());
+        assert_eq!(store.load_account(), None, "belum pernah masuk");
+
+        let saved = SavedAccount {
+            cookies: vec![("SAPISID".to_owned(), "nilai-rekaan-rahasia".to_owned())],
+            account: Account { name: "Nama Rekaan".to_owned(), handle: None, photo: None },
+        };
+        store.save_account(&saved).unwrap();
+        let on_disk = fs::read(folder.join(ACCOUNT)).unwrap();
+        let secret = b"nilai-rekaan-rahasia";
+        assert!(!on_disk.windows(secret.len()).any(|window| window == secret), "kuki tidak tersimpan apa adanya");
+        assert_eq!(store.load_account(), Some(saved.clone()));
+        assert!(!format!("{saved:?}").contains("nilai-rekaan"), "isi kuki tidak ikut tertulis di log");
+
+        // Berkas yang tidak bisa dibuka dianggap belum masuk.
+        fs::write(folder.join(ACCOUNT), b"bukan data DPAPI").unwrap();
+        assert_eq!(store.load_account(), None);
+
+        store.save_account(&saved).unwrap();
+        store.clear_account();
+        assert!(!folder.join(ACCOUNT).exists());
+        assert_eq!(store.load_account(), None);
+
+        let _ = fs::remove_dir_all(&folder);
     }
 }

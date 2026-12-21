@@ -104,9 +104,15 @@ fn parse_listing(answer: &Value, target: &Target) -> Result<Page> {
         Error::Parse(format!("bentuk halaman {what} tidak dikenal"))
     };
 
+    // Playlist milik akun yang dipakai bisa disunting, dan kepala halamannya
+    // dibungkus kepala penyunting.
     let header = array_at(answer, TWO_COLUMN_MAIN)
         .iter()
-        .find_map(|section| section.get("musicResponsiveHeaderRenderer"))
+        .find_map(|section| {
+            section.get("musicResponsiveHeaderRenderer").or_else(|| {
+                section.pointer("/musicEditablePlaylistDetailHeaderRenderer/header/musicResponsiveHeaderRenderer")
+            })
+        })
         .ok_or_else(unknown)?;
     let title = text_at(header, "/title/runs");
     if title.is_empty() {
@@ -289,7 +295,7 @@ fn tile_song(tile: &Value) -> Option<Song> {
 }
 
 /// Kartu dua baris yang membuka halaman album, playlist, atau penyanyi.
-fn tile_link(tile: &Value) -> Option<Link> {
+pub(super) fn tile_link(tile: &Value) -> Option<Link> {
     let target = link_target(tile)?;
     let title = text_at(tile, "/title/runs");
     if title.is_empty() {
@@ -536,6 +542,25 @@ mod tests {
         assert_eq!(page.songs[1].artist_line(), "Hindia, Natasha Udu, Kamga");
         assert_eq!(page.songs[2].title, "Janji Palsu");
         assert!(page.songs[2].explicit);
+    }
+
+    #[test]
+    fn reads_an_editable_playlist_page() {
+        // Playlist milik akun sendiri: kepala halaman yang sama, dibungkus
+        // kepala penyunting.
+        let mut answer = real(include_str!("../../tests/data/playlist.json"));
+        let sections = answer.pointer_mut(TWO_COLUMN_MAIN).and_then(Value::as_array_mut).unwrap();
+        let header =
+            sections.iter_mut().find(|section| section.get("musicResponsiveHeaderRenderer").is_some()).unwrap();
+        let inner = header["musicResponsiveHeaderRenderer"].take();
+        *header = json!({ "musicEditablePlaylistDetailHeaderRenderer": {
+            "header": { "musicResponsiveHeaderRenderer": inner },
+            "editHeader": { "musicPlaylistEditHeaderRenderer": {} }
+        } });
+        let target = Target::Playlist("VLPLjAJbu6nTfeK_-QV-aSKmF0pCiUDAKavq".to_owned());
+        let page = parse_page(&answer, &target).unwrap();
+        assert_eq!(page.title, "hindia full album");
+        assert_eq!(page.songs.len(), 3);
     }
 
     #[test]

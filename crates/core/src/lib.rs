@@ -2,6 +2,7 @@
 //! dan pengendali pemutar. Antarmuka apa pun (baris perintah, jendela) hanya
 //! memanggil apa yang ada di sini.
 
+pub mod account;
 pub mod decode;
 pub mod error;
 pub mod hls;
@@ -25,8 +26,9 @@ use ureq::Agent;
 
 pub use crate::error::{Error, Result};
 
+use crate::account::Session;
 use crate::decode::AudioSource;
-use crate::model::{Link, Page, Resolved, SearchKind, Shelf, Song, Target};
+use crate::model::{Account, AccountLibrary, Link, Page, Resolved, SearchKind, Shelf, Song, Target};
 use crate::stream::{Progress, RangeReader};
 
 /// Posisi byte yang diminta untuk memeriksa potongan berkas utuh: di luar
@@ -75,7 +77,35 @@ impl Engine {
         self.innertube.search_links(query, kind)
     }
 
-    /// Rak-rak beranda YouTube Music untuk pengunjung tanpa akun.
+    /// Memakai sesi akun Google untuk permintaan berikutnya, atau kembali
+    /// tanpa akun. Alamat audio selalu diminta tanpa akun.
+    pub fn set_session(&self, session: Option<Session>) {
+        self.innertube.set_session(session);
+    }
+
+    /// Ada sesi akun Google yang dipakai.
+    pub fn signed_in(&self) -> bool {
+        self.innertube.signed_in()
+    }
+
+    /// Benar sekali setelah YouTube menolak sesi akun. Sesinya sudah dilepas.
+    pub fn take_session_rejected(&self) -> bool {
+        self.innertube.take_rejected()
+    }
+
+    /// Nama dan foto akun Google yang sedang dipakai.
+    pub fn account(&self) -> Result<Account> {
+        self.innertube.account()
+    }
+
+    /// Playlist, album, penyanyi yang diikuti, dan riwayat putar akun di
+    /// YouTube Music.
+    pub fn youtube_library(&self) -> Result<AccountLibrary> {
+        self.innertube.library()
+    }
+
+    /// Rak-rak beranda YouTube Music, untuk akun yang dipakai atau untuk
+    /// pengunjung tanpa akun.
     pub fn home(&self) -> Result<Vec<Shelf>> {
         self.innertube.home()
     }
