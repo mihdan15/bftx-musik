@@ -7,6 +7,7 @@
 
 pub mod images;
 mod pages;
+mod paint;
 mod parts;
 pub mod theme;
 pub mod view;
@@ -25,7 +26,7 @@ use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
 
 use crate::images::{Fetcher, Images};
-use crate::view::{Action, Content, Load, Route, SearchResults, ViewState};
+use crate::view::{Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
 
 /// Nama aplikasi, dipakai untuk judul jendela.
 pub const NAME: &str = "BFTX Musik";
@@ -37,6 +38,8 @@ pub fn options() -> eframe::NativeOptions {
             .with_title(NAME)
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([900.0, 600.0])
+            // Bilah judul Windows diganti bilah atas aplikasi sendiri.
+            .with_decorations(false)
             .with_icon(Arc::new(theme::icon())),
         ..Default::default()
     };
@@ -80,6 +83,8 @@ pub fn run() -> eframe::Result {
 const PAGES_KEPT: usize = 24;
 /// Panjang riwayat untuk tombol kembali.
 const HISTORY_KEPT: usize = 60;
+/// Halaman yang baru dibuka yang diingat untuk sisi kiri.
+const RECENT_KEPT: usize = 12;
 
 /// Yang diminta ke mesin. Dijalankan di utas tersendiri.
 #[derive(Clone)]
@@ -136,6 +141,16 @@ fn failed<T>(detail: &str) -> Load<T> {
     Load::Failed { offline: false, detail: detail.to_owned() }
 }
 
+/// Kartu kecil untuk sebuah halaman yang sudah dimuat.
+fn link_to(page: &Page) -> Link {
+    Link {
+        target: page.target.clone(),
+        title: page.title.clone(),
+        subtitle: page.subtitle.clone(),
+        thumbnail: page.thumbnail.clone(),
+    }
+}
+
 /// Judul jendela: lagu yang sedang dimuat atau diputar, supaya terbaca dari
 /// bilah tugas. Tanpa lagu, nama aplikasi.
 fn window_title(player: &Snapshot) -> String {
@@ -157,6 +172,13 @@ pub struct App {
     route: Route,
     /// Halaman-halaman sebelumnya, untuk tombol kembali.
     history: Vec<Route>,
+    /// Halaman yang ditinggalkan dengan tombol kembali, untuk tombol maju.
+    forward: Vec<Route>,
+    /// Halaman album, playlist, dan penyanyi yang baru dibuka, yang terbaru
+    /// lebih dulu.
+    recent: Vec<Link>,
+    /// Halaman yang lagunya diputar begitu halamannya selesai dimuat.
+    play_when_loaded: Option<Target>,
     home: Load<Vec<Shelf>>,
     search: Option<SearchResults>,
     /// Nomor urut pencarian terakhir.
@@ -187,6 +209,9 @@ impl App {
             view: ViewState::default(),
             route: Route::Home,
             history: Vec::new(),
+            forward: Vec::new(),
+            recent: Vec::new(),
+            play_when_loaded: None,
             home: Load::Loading,
             search: None,
             search_id: 0,
@@ -228,6 +253,11 @@ impl App {
         &self.queue
     }
 
+    /// Halaman yang baru dibuka, yang terbaru lebih dulu.
+    pub fn recent(&self) -> &[Link] {
+        &self.recent
+    }
+
     pub fn images(&self) -> &Images {
         &self.images
     }
@@ -248,6 +278,7 @@ impl App {
         let content = Content {
             route: &self.route,
             can_go_back: !self.history.is_empty(),
+            can_go_forward: !self.forward.is_empty(),
             home: &self.home,
             search: self.search.as_ref(),
             page: match &self.route {
@@ -255,6 +286,7 @@ impl App {
                 _ => None,
             },
             queue: &self.queue,
+            recent: &self.recent,
             player: &snapshot,
         };
         for action in view::draw(ui, &mut self.view, &mut self.images, &content) {
@@ -267,7 +299,15 @@ impl App {
             Action::Go(route) => self.go(route),
             Action::Back => {
                 if let Some(route) = self.history.pop() {
-                    self.route = route;
+                    let left = std::mem::replace(&mut self.route, route);
+                    self.forward.push(left);
+                    self.entered();
+                }
+            }
+            Action::Forward => {
+                if let Some(route) = self.forward.pop() {
+                    let left = std::mem::replace(&mut self.route, route);
+                    self.history.push(left);
                     self.entered();
                 }
             }
@@ -276,9 +316,25 @@ impl App {
                 self.go(Route::Search);
             }
             Action::Play { songs, index } => {
+                self.play_when_loaded = None;
                 self.queue.clone_from(&songs);
                 self.player.play(songs, index);
             }
+            Action::PlayTarget(target) => match self.pages.get(&target) {
+                Some(Load::Ready(page)) => {
+                    let songs = page.songs.clone();
+                    self.play_when_loaded = None;
+                    if !songs.is_empty() {
+                        self.queue.clone_from(&songs);
+                        self.player.play(songs, 0);
+                    }
+                }
+                Some(Load::Loading) => self.play_when_loaded = Some(target),
+                _ => {
+                    self.play_when_loaded = Some(target.clone());
+                    self.load_page(target);
+                }
+            },
             Action::TogglePause => self.player.toggle_pause(),
             Action::Next => self.player.next(),
             Action::Previous => self.player.previous(),
@@ -295,8 +351,21 @@ impl App {
                     }
                 }
                 Route::Page(target) => self.load_page(target),
-                Route::Queue => {}
+                Route::Playing => {}
             },
+            Action::Window(action) => {
+                let command = match action {
+                    WindowAction::Minimize => egui::ViewportCommand::Minimized(true),
+                    WindowAction::ToggleMaximize => {
+                        let maximized = self.ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+                        egui::ViewportCommand::Maximized(!maximized)
+                    }
+                    WindowAction::Close => egui::ViewportCommand::Close,
+                    WindowAction::Drag => egui::ViewportCommand::StartDrag,
+                    WindowAction::Resize(direction) => egui::ViewportCommand::BeginResize(direction),
+                };
+                self.ctx.send_viewport_cmd(command);
+            }
         }
     }
 
@@ -309,26 +378,45 @@ impl App {
         if self.history.len() > HISTORY_KEPT {
             self.history.remove(0);
         }
+        self.forward.clear();
         self.entered();
     }
 
     /// Dipanggil tiap halaman yang dibuka berganti: memuat isinya kalau belum
     /// ada, atau kalau tadi gagal.
     fn entered(&mut self) {
-        if let Route::Page(target) = &self.route
-            && !matches!(self.pages.get(target), Some(Load::Ready(_) | Load::Loading))
-        {
-            self.load_page(target.clone());
+        let Route::Page(target) = &self.route else { return };
+        let target = target.clone();
+        match self.pages.get(&target) {
+            Some(Load::Ready(page)) => {
+                let link = link_to(page);
+                self.remember(link);
+            }
+            Some(Load::Loading) => {}
+            _ => self.load_page(target),
         }
+    }
+
+    /// Mencatat halaman yang dibuka untuk daftar Baru dibuka.
+    fn remember(&mut self, link: Link) {
+        self.recent.retain(|kept| kept.target != link.target);
+        self.recent.insert(0, link);
+        self.recent.truncate(RECENT_KEPT);
     }
 
     fn load_page(&mut self, target: Target) {
         if self.pages.len() >= PAGES_KEPT {
             // Yang dibuang hanya halaman yang sudah tidak bisa dicapai dengan
             // tombol kembali.
-            let (history, route) = (&self.history, &self.route);
+            let (history, forward, route) = (&self.history, &self.forward, &self.route);
+            let waiting = self.play_when_loaded.as_ref();
             let reachable = |kept: &Target| {
-                history.iter().chain([route]).any(|route| matches!(route, Route::Page(target) if target == kept))
+                waiting == Some(kept)
+                    || history
+                        .iter()
+                        .chain(forward)
+                        .chain([route])
+                        .any(|route| matches!(route, Route::Page(target) if target == kept))
             };
             self.pages.retain(|kept, _| reachable(kept));
         }
@@ -383,8 +471,24 @@ impl App {
                 }
             }
             Arrival::Page { target, page } => {
-                if let Some(slot) = self.pages.get_mut(&target) {
-                    *slot = page;
+                let Some(slot) = self.pages.get_mut(&target) else { return };
+                *slot = page;
+                let Load::Ready(page) = &*slot else {
+                    if self.play_when_loaded.as_ref() == Some(&target) {
+                        self.play_when_loaded = None;
+                    }
+                    return;
+                };
+                let (link, songs) = (link_to(page), page.songs.clone());
+                if self.play_when_loaded.as_ref() == Some(&target) {
+                    self.play_when_loaded = None;
+                    if !songs.is_empty() {
+                        self.queue.clone_from(&songs);
+                        self.player.play(songs, 0);
+                    }
+                }
+                if self.route == Route::Page(target) {
+                    self.remember(link);
                 }
             }
         }

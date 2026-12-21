@@ -1,9 +1,10 @@
 //! Isi jendela. Menggambar dari keadaan yang diberikan dan mengembalikan apa
-//! yang diminta pengguna. Tidak menyentuh jaringan atau perangkat suara, jadi
-//! bisa digambar dan diuji tanpa keduanya.
+//! yang diminta pengguna. Tidak menyentuh jaringan, perangkat suara, atau
+//! jendela, jadi bisa digambar dan diuji tanpa ketiganya.
 //!
-//! Susunannya: sisi kiri untuk berpindah halaman, bilah atas untuk kembali dan
-//! mencari, isi halaman di tengah, dan panel pemutar di bawah.
+//! Jendelanya tanpa bilah judul Windows. Susunannya: bilah atas dengan nama
+//! aplikasi, tombol kembali dan maju, kolom cari, dan tombol jendela; sisi kiri
+//! untuk berpindah halaman; lembar isi di tengah; dan bilah pemutar di bawah.
 
 use std::time::Duration;
 
@@ -11,11 +12,13 @@ use bftx_musik_core::model::{Link, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, TroubleKind};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Margin, Modifiers, PointerButton, Rect, RichText, Role,
-    Sense, Stroke, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, PointerButton,
+    Rect, ResizeDirection, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 
 use crate::images::Images;
+use crate::paint::{self, Side};
 use crate::parts::{self, Cx};
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
 use crate::{pages, theme};
@@ -25,7 +28,8 @@ use crate::{pages, theme};
 pub enum Route {
     Home,
     Search,
-    Queue,
+    /// Lagu yang sedang diputar dan antreannya.
+    Playing,
     /// Halaman album, playlist, atau penyanyi.
     Page(Target),
 }
@@ -94,6 +98,7 @@ impl SearchResults {
 pub struct Content<'a> {
     pub route: &'a Route,
     pub can_go_back: bool,
+    pub can_go_forward: bool,
     pub home: &'a Load<Vec<Shelf>>,
     /// Pencarian terakhir. Kosong sebelum ada pencarian.
     pub search: Option<&'a SearchResults>,
@@ -101,6 +106,9 @@ pub struct Content<'a> {
     pub page: Option<&'a Load<Page>>,
     /// Antrean yang terakhir dikirim ke pemutar.
     pub queue: &'a [Song],
+    /// Halaman album, playlist, dan penyanyi yang baru dibuka, yang terbaru
+    /// lebih dulu.
+    pub recent: &'a [Link],
     pub player: &'a Snapshot,
 }
 
@@ -109,12 +117,16 @@ pub struct Content<'a> {
 pub enum Action {
     Go(Route),
     Back,
+    Forward,
     Search(String),
     /// Ganti antrean dengan `songs` dan putar lagu ke-`index`, dihitung dari 0.
     Play {
         songs: Vec<Song>,
         index: usize,
     },
+    /// Putar lagu-lagu halaman album, playlist, atau penyanyi dari lagu
+    /// pertamanya. Halamannya dimuat dulu kalau belum ada.
+    PlayTarget(Target),
     TogglePause,
     Next,
     Previous,
@@ -122,6 +134,20 @@ pub enum Action {
     SetVolume(f32),
     /// Muat ulang isi halaman yang sedang dibuka.
     Retry,
+    Window(WindowAction),
+}
+
+/// Yang diminta dari jendela. Bilah judul Windows tidak dipakai, jadi
+/// tombol, geser, dan ubah ukuran jendela dikerjakan aplikasi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+    /// Mulai menggeser jendela dengan tetikus.
+    Drag,
+    /// Mulai mengubah ukuran jendela dari tepi atau sudutnya.
+    Resize(ResizeDirection),
 }
 
 /// Keadaan tampilan yang bertahan antar bingkai.
@@ -138,11 +164,20 @@ pub struct ViewState {
     volume_sent: Option<f32>,
     /// Pencarian yang daftar lagunya sudah diminta tampil seluruhnya.
     pub(crate) all_songs_for: Option<u64>,
+    /// Kartu yang sedang tampil di spanduk beranda.
+    pub(crate) banner: pages::Banner,
 }
 
 impl Default for ViewState {
     fn default() -> ViewState {
-        ViewState { query: String::new(), focus_search: true, seek_sent: None, volume_sent: None, all_songs_for: None }
+        ViewState {
+            query: String::new(),
+            focus_search: true,
+            seek_sent: None,
+            volume_sent: None,
+            all_songs_for: None,
+            banner: pages::Banner::default(),
+        }
     }
 }
 
@@ -153,53 +188,84 @@ const SEEK_STEP: Duration = Duration::from_secs(5);
 
 const SEARCH_HINT: &str = "Cari lagu, album, atau penyanyi";
 
-const SIDE_WIDTH: f32 = 208.0;
-const BAR_HEIGHT: f32 = 76.0;
+const TOP_HEIGHT: f32 = 56.0;
+const SIDE_WIDTH: f32 = 232.0;
+const BAR_HEIGHT: f32 = 88.0;
+/// Jarak lembar isi dari tepi kanan jendela dan dari bilah pemutar.
+const SHEET_MARGIN: i8 = 8;
+const SHEET_RADIUS: u8 = 18;
+/// Tebal tepi jendela yang bisa ditarik untuk mengubah ukuran.
+const EDGE: f32 = 5.0;
+/// Ukuran tiap tombol jendela di pojok kanan atas.
+const WINDOW_BUTTON: Vec2 = vec2(46.0, 40.0);
 
 /// Menggambar seluruh jendela.
 pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Content<'_>) -> Vec<Action> {
     let mut actions = Vec::new();
+    let window = ui.max_rect();
+    let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
     shortcuts(ui, state, content, &mut actions);
 
-    // Panel pemutar dipasang lebih dulu supaya membentang selebar jendela.
+    // Bilah pemutar dipasang lebih dulu supaya membentang selebar jendela.
     if content.player.song.is_some() {
         egui::Panel::bottom("pemutar")
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(theme::BAR))
-            .show(ui, |ui| player_bar(ui, state, images, content.player, &mut actions));
+            .exact_size(BAR_HEIGHT)
+            .frame(Frame::new().fill(theme::BG))
+            .show(ui, |ui| player_bar(ui, state, images, content, &mut actions));
     }
+
+    egui::Panel::top("atas")
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_size(TOP_HEIGHT)
+        .frame(Frame::new().fill(theme::BG))
+        .show(ui, |ui| top_bar(ui, state, content, maximized, &mut actions));
 
     egui::Panel::left("sisi")
         .resizable(false)
         .show_separator_line(false)
         .exact_size(SIDE_WIDTH)
-        .frame(Frame::new().fill(theme::SIDE).inner_margin(Margin { left: 12, right: 12, top: 20, bottom: 12 }))
-        .show(ui, |ui| sidebar(ui, state, content, &mut actions));
+        .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 12, right: 14, top: 4, bottom: 12 }))
+        .show(ui, |ui| sidebar(ui, state, images, content, &mut actions));
 
-    egui::Panel::top("atas")
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 28, right: 28, top: 14, bottom: 10 }))
-        .show(ui, |ui| top_bar(ui, state, content, &mut actions));
+    let margin = Margin { left: 0, right: SHEET_MARGIN, top: 0, bottom: SHEET_MARGIN };
+    egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(margin)).show(ui, |ui| {
+        let sheet = ui.max_rect();
+        let painter = ui.painter();
+        painter.rect_filled(sheet, SHEET_RADIUS, theme::PANEL);
+        // Cahaya ungu samar di bagian atas lembar.
+        let top = Rect::from_min_max(sheet.min, pos2(sheet.right(), sheet.top() + 320.0));
+        let corners = CornerRadius { nw: SHEET_RADIUS, ne: SHEET_RADIUS, sw: 0, se: 0 };
+        paint::fade(painter, top, corners, theme::VIOLET.gamma_multiply(0.09), Side::Top);
 
-    egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
+        let mut page = ui.new_child(UiBuilder::new().max_rect(sheet).layout(Layout::top_down(Align::Min)));
+        page.set_clip_rect(sheet);
         let mut cx = Cx { images, player: content.player, actions: &mut actions };
-        pages::show(ui, state, &mut cx, content);
+        pages::show(&mut page, state, &mut cx, content);
     });
 
+    if !maximized {
+        resize_edges(ui, window, &mut actions);
+    }
     actions
 }
 
 /// Tombol papan ketik dan tetikus yang berlaku di seluruh jendela.
 fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mut Vec<Action>) {
-    let (back, find) = ui.input_mut(|input| {
+    let (back, forward, find) = ui.input_mut(|input| {
         let back =
             input.pointer.button_pressed(PointerButton::Extra1) | input.consume_key(Modifiers::ALT, Key::ArrowLeft);
-        (back, input.consume_key(Modifiers::COMMAND, Key::F))
+        let forward =
+            input.pointer.button_pressed(PointerButton::Extra2) | input.consume_key(Modifiers::ALT, Key::ArrowRight);
+        (back, forward, input.consume_key(Modifiers::COMMAND, Key::F))
     });
     if back && content.can_go_back {
         actions.push(Action::Back);
+    }
+    if forward && content.can_go_forward {
+        actions.push(Action::Forward);
     }
     if find {
         state.focus_search = true;
@@ -218,21 +284,120 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
     }
 }
 
-fn sidebar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, actions: &mut Vec<Action>) {
-    let mut name = LayoutJob::default();
-    name.append("BFTX", 0.0, TextFormat::simple(theme::bold(20.0), theme::TEXT));
-    name.append(" Musik", 0.0, TextFormat::simple(theme::bold(20.0), theme::BLUE_LIGHT));
-    ui.horizontal(|ui| {
-        ui.add_space(14.0);
-        ui.add(Label::new(name).selectable(false));
-    });
-    ui.add_space(20.0);
+/// Bilah atas: nama aplikasi, kembali dan maju, kolom cari, dan tombol
+/// jendela. Bidang kosongnya menggeser jendela, dan klik dua kali padanya
+/// membesarkan atau memulihkan jendela.
+fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized: bool, actions: &mut Vec<Action>) {
+    let rect = ui.max_rect();
+    let grip = ui.interact(rect, Id::unique("pegangan-jendela"), Sense::click_and_drag());
+    if grip.double_clicked() {
+        actions.push(Action::Window(WindowAction::ToggleMaximize));
+    } else if grip.drag_started_by(PointerButton::Primary) {
+        actions.push(Action::Window(WindowAction::Drag));
+    }
 
+    // Nama aplikasi, di atas sisi kiri.
+    let logo = Rect::from_min_size(pos2(rect.left() + 22.0, rect.center().y - 15.0), Vec2::splat(30.0));
+    paint::glow(ui.painter(), logo, 8, theme::VIOLET.gamma_multiply(0.45), 18);
+    paint::logo(ui.painter(), logo);
+    let mut name = LayoutJob::default();
+    name.append("BFTX", 0.0, TextFormat::simple(theme::bold(19.0), theme::TEXT));
+    name.append(" Musik", 0.0, TextFormat::simple(theme::bold(19.0), theme::ACCENT));
+    let name_area =
+        Rect::from_min_max(pos2(logo.right() + 11.0, rect.top()), pos2(rect.left() + SIDE_WIDTH, rect.bottom()));
+    ui.new_child(UiBuilder::new().max_rect(name_area).layout(Layout::left_to_right(Align::Center)))
+        .add(Label::new(name).selectable(false));
+
+    // Kembali dan maju, sejajar dengan tepi kiri lembar isi.
+    let button = |left: f32| Rect::from_min_size(pos2(left, rect.center().y - 18.0), Vec2::splat(36.0));
+    let mut left = rect.left() + SIDE_WIDTH + 6.0;
+    let id = |salt: &str| Id::unique(("bilah-atas", salt));
+    if widgets::icon_button(
+        ui,
+        button(left),
+        id("kembali"),
+        Icon::Left,
+        "Kembali",
+        ButtonLook::Soft,
+        content.can_go_back,
+    )
+    .clicked()
+    {
+        actions.push(Action::Back);
+    }
+    left += 44.0;
+    if widgets::icon_button(ui, button(left), id("maju"), Icon::Right, "Maju", ButtonLook::Soft, content.can_go_forward)
+        .clicked()
+    {
+        actions.push(Action::Forward);
+    }
+    left += 36.0 + 16.0;
+
+    // Tombol jendela di pojok kanan atas.
+    let (resize_icon, resize_label) =
+        if maximized { (Icon::Restore, "Pulihkan") } else { (Icon::Maximize, "Besarkan") };
+    let controls = [
+        (Icon::Close, "Tutup", "tutup", WindowAction::Close, ButtonLook::Close),
+        (resize_icon, resize_label, "besarkan", WindowAction::ToggleMaximize, ButtonLook::Window),
+        (Icon::Minimize, "Kecilkan", "kecilkan", WindowAction::Minimize, ButtonLook::Window),
+    ];
+    let mut right = rect.right();
+    for (icon, label, salt, action, look) in controls {
+        let area =
+            Rect::from_min_max(pos2(right - WINDOW_BUTTON.x, rect.top()), pos2(right, rect.top() + WINDOW_BUTTON.y));
+        right -= WINDOW_BUTTON.x;
+        if widgets::icon_button(ui, area, id(salt), icon, label, look, true).clicked() {
+            actions.push(Action::Window(action));
+        }
+    }
+
+    let width = (right - 24.0 - left).clamp(160.0, 480.0);
+    let field = Rect::from_min_size(pos2(left, rect.center().y - 20.0), vec2(width, 40.0));
+    search_field(ui, field, state, actions);
+}
+
+/// Kolom cari: lonjong, dengan ikon kaca pembesar di kirinya.
+fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, actions: &mut Vec<Action>) {
+    let id = Id::unique("kolom-cari");
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let mut area = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+    let fill = if focused { theme::SURFACE_HIGH } else { theme::SURFACE };
+    let frame =
+        Frame::new().fill(fill).corner_radius(20).inner_margin(Margin { left: 44, right: 16, top: 10, bottom: 10 });
+    let field = area.add(
+        TextEdit::singleline(&mut state.query)
+            .id(id)
+            .hint_text(RichText::new(SEARCH_HINT).color(theme::FAINT))
+            .desired_width(rect.width() - 60.0)
+            .frame(frame),
+    );
+    let painter = ui.painter();
+    if focused {
+        paint::glow(painter, field.rect, 20, theme::VIOLET.gamma_multiply(0.35), 16);
+        painter.rect_stroke(field.rect, 20, Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.8)), StrokeKind::Inside);
+    }
+    let glass = Rect::from_center_size(pos2(field.rect.left() + 24.0, field.rect.center().y), Vec2::splat(16.0));
+    widgets::paint_icon(painter, glass, Icon::Search, if focused { theme::TEXT } else { theme::MUTED });
+
+    if state.focus_search {
+        field.request_focus();
+        state.focus_search = false;
+    }
+    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+    let query = state.query.trim();
+    if entered && !query.is_empty() {
+        actions.push(Action::Search(query.to_owned()));
+    }
+}
+
+/// Sisi kiri: tempat tujuan, halaman yang baru dibuka, dan sampul lagu yang
+/// sedang diputar.
+fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Content<'_>, actions: &mut Vec<Action>) {
     ui.spacing_mut().item_spacing.y = 4.0;
     let places = [
         (Icon::Home, "Beranda", Route::Home),
         (Icon::Search, "Cari", Route::Search),
-        (Icon::Queue, "Antrean", Route::Queue),
+        (Icon::Disc, "Sedang diputar", Route::Playing),
     ];
     for (icon, label, route) in places {
         if widgets::nav_item(ui, icon, label, *content.route == route).clicked() {
@@ -241,104 +406,145 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, actions: &
             actions.push(Action::Go(route));
         }
     }
-}
 
-fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
+    // Sampul lagu yang sedang diputar menempati dasar sisi kiri, kalau masih
+    // ada tempat. Di halaman Sedang diputar sampulnya sudah besar.
+    let free = ui.available_rect_before_wrap();
+    let side = free.width();
+    let song = content.player.song.as_ref().filter(|_| *content.route != Route::Playing);
+    let cover = song.filter(|_| free.height() >= side + 120.0);
+    let cover_room = if cover.is_some() { side + 18.0 } else { 0.0 };
 
-        let (_, rect) = ui.allocate_space(Vec2::splat(36.0));
-        let id = ui.make_persistent_id("kembali");
-        if widgets::icon_button(ui, rect, id, Icon::Back, "Kembali", ButtonLook::Raised, content.can_go_back).clicked()
-        {
-            actions.push(Action::Back);
+    if !content.recent.is_empty() {
+        ui.add_space(22.0);
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.add(parts::plain_label(RichText::new("Baru dibuka").font(theme::semibold(12.5)).color(theme::FAINT)));
+        });
+        ui.add_space(4.0);
+        let room = ui.available_height() - cover_room;
+        let rows = ((room / (RECENT_ROW + 4.0)).floor().max(0.0) as usize).min(6);
+        for link in content.recent.iter().take(rows) {
+            let target = Route::Page(link.target.clone());
+            if recent_row(ui, images, link, *content.route == target).clicked() {
+                actions.push(Action::Go(target));
+            }
         }
-
-        // Kolom cari: lonjong, dengan ikon kaca pembesar di kirinya.
-        let id = Id::unique("kolom-cari");
-        let focused = ui.memory(|memory| memory.has_focus(id));
-        let edge = if focused { theme::BLUE_LIGHT } else { Color32::TRANSPARENT };
-        let frame = Frame::new()
-            .fill(theme::RAISED)
-            .corner_radius(20)
-            .stroke(Stroke::new(1.5, edge))
-            .inner_margin(Margin { left: 42, right: 16, top: 9, bottom: 9 });
-        let field = ui.add(
-            TextEdit::singleline(&mut state.query)
-                .id(id)
-                .hint_text(RichText::new(SEARCH_HINT).color(theme::FAINT))
-                .desired_width(ui.available_width().min(460.0))
-                .frame(frame),
-        );
-        let glass = Rect::from_center_size(pos2(field.rect.left() + 23.0, field.rect.center().y), Vec2::splat(16.0));
-        widgets::paint_icon(ui.painter(), glass, Icon::Search, theme::MUTED);
-
-        if state.focus_search {
-            field.request_focus();
-            state.focus_search = false;
-        }
-        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-        let query = state.query.trim();
-        if entered && !query.is_empty() {
-            actions.push(Action::Search(query.to_owned()));
-        }
-    });
-}
-
-/// Panel pemutar di bawah jendela.
-fn player_bar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, player: &Snapshot, actions: &mut Vec<Action>) {
-    let Some(song) = &player.song else { return };
-    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR_HEIGHT), Sense::hover());
-    ui.painter().hline(outer.x_range(), outer.top() + 0.5, Stroke::new(1.0, theme::LINE));
-
-    // Dari kiri: sampul, keterangan lagu, tiga tombol, waktu, batang posisi,
-    // panjang lagu, volume. Keterangan lagu dan batang posisi berbagi sisa
-    // lebar.
-    const GAP: f32 = 16.0;
-    const COVER: f32 = 52.0;
-    const COVER_GAP: f32 = 12.0;
-    const SIDE: f32 = 36.0;
-    const MAIN: f32 = 44.0;
-    const SPEAKER: f32 = 22.0;
-    const VOLUME: f32 = 90.0;
-    let length = player.duration.filter(|length| !length.is_zero());
-    // Lagu sejam atau lebih butuh tempat untuk angka jamnya.
-    let hours = length.is_some_and(|length| length.as_secs() >= 3600) || player.position.as_secs() >= 3600;
-    let time_width = if hours { 62.0 } else { 44.0 };
-    let inner = outer.shrink2(vec2(20.0, 0.0));
-    let buttons = 2.0 * SIDE + MAIN + 2.0 * 6.0;
-    let fixed = COVER + COVER_GAP + buttons + 2.0 * time_width + SPEAKER + 4.0 + VOLUME + 5.0 * GAP;
-    let shared = (inner.width() - fixed).max(0.0);
-    // Kalimat galat harus terbaca utuh, jadi ia didahulukan dari batang posisi.
-    let info_wanted = if player.trouble.is_some() { 236.0 } else { (shared * 0.34).clamp(120.0, 300.0) };
-    let info_width = info_wanted.min(shared);
-    let bar_width = shared - info_width;
-
-    let mut left = inner.left();
-    let mut take = |width: f32, gap: f32| {
-        let rect = Rect::from_min_max(pos2(left, inner.top()), pos2(left + width, inner.bottom()));
-        left += width + gap;
-        rect
-    };
-    let cover = take(COVER, COVER_GAP);
-    let info = take(info_width, GAP);
-    let previous = take(SIDE, 6.0);
-    let main = take(MAIN, 6.0);
-    let next = take(SIDE, GAP);
-    let elapsed = take(time_width, GAP);
-    let seek = take(bar_width, GAP);
-    let total = take(time_width, GAP);
-    let speaker = take(SPEAKER, 4.0);
-    let volume = take(VOLUME, 0.0);
-    let square = |rect: Rect, size: f32| Rect::from_center_size(rect.center(), vec2(size, size));
-
-    // Sampul dan keterangan lagu. Mengekliknya membuka antrean.
-    let open = ui.interact(cover.union(info), ui.make_persistent_id("buka-antrean"), Sense::click());
-    open.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Buka antrean"));
-    if open.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-        actions.push(Action::Go(Route::Queue));
     }
-    widgets::cover(ui, images, square(cover, COVER), song.thumbnail.as_deref(), CoverShape::Square);
+
+    if let Some(song) = cover {
+        let rect = Rect::from_min_size(pos2(free.left(), free.bottom() - side), Vec2::splat(side));
+        let response = ui.interact(rect, Id::unique("sampul-sisi"), Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Sampul lagu yang sedang diputar"));
+        let url = song.thumbnail.as_deref();
+        let color = url.and_then(|url| images.color(url)).unwrap_or(theme::VIOLET);
+        let radius = widgets::radius_of(rect, CoverShape::Square);
+        paint::glow(ui.painter(), rect, radius, color.gamma_multiply(0.5), 40);
+        widgets::cover(ui, images, rect, url, CoverShape::Square);
+        if response.hovered() {
+            ui.painter().rect_filled(rect, radius, Color32::from_white_alpha(14));
+        }
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            actions.push(Action::Go(Route::Playing));
+        }
+    }
+}
+
+const RECENT_ROW: f32 = 50.0;
+
+/// Satu halaman yang baru dibuka di sisi kiri: gambar kecil, judul, dan
+/// jenisnya.
+fn recent_row(ui: &mut Ui, images: &mut Images, link: &Link, active: bool) -> Response {
+    const PICTURE: f32 = 38.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), RECENT_ROW), Sense::click());
+    let (kind, shape) = match link.target {
+        Target::Album(_) => ("Album", CoverShape::Square),
+        Target::Playlist(_) => ("Playlist", CoverShape::Square),
+        Target::Artist(_) => ("Penyanyi", CoverShape::Round),
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}, {kind}", link.title)));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let lit = response.hovered() || response.has_focus();
+    if active || lit {
+        ui.painter().rect_filled(rect, 12, Color32::from_white_alpha(if active { 18 } else { 12 }));
+    }
+    let picture = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - PICTURE / 2.0), Vec2::splat(PICTURE));
+    widgets::cover(ui, images, picture, link.thumbnail.as_deref(), shape);
+    let texts = Rect::from_min_max(pos2(picture.right() + 12.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom()));
+    let mut lines = parts::column(ui, Rect::from_center_size(texts.center(), vec2(texts.width(), 36.0)), Align::Min);
+    lines.spacing_mut().item_spacing.y = 1.0;
+    let color = if active { theme::WHITE } else { theme::TEXT };
+    lines.add(parts::plain_label(RichText::new(&link.title).font(theme::semibold(13.5)).color(color)));
+    lines.add(parts::plain_label(RichText::new(kind).font(theme::regular(12.0)).color(theme::MUTED)));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Tepi dan sudut jendela yang bisa ditarik untuk mengubah ukurannya.
+fn resize_edges(ui: &mut Ui, window: Rect, actions: &mut Vec<Action>) {
+    use ResizeDirection::{East, North, NorthEast, NorthWest, South, SouthEast, SouthWest, West};
+    let (left, right, top, bottom) = (window.left(), window.right(), window.top(), window.bottom());
+    let corner = EDGE * 2.0;
+    let zone = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+    let zones = [
+        (NorthWest, zone(left, top, left + corner, top + corner), CursorIcon::ResizeNwSe),
+        (NorthEast, zone(right - corner, top, right, top + corner), CursorIcon::ResizeNeSw),
+        (SouthWest, zone(left, bottom - corner, left + corner, bottom), CursorIcon::ResizeNeSw),
+        (SouthEast, zone(right - corner, bottom - corner, right, bottom), CursorIcon::ResizeNwSe),
+        (North, zone(left + corner, top, right - corner, top + EDGE - 1.0), CursorIcon::ResizeVertical),
+        (South, zone(left + corner, bottom - EDGE, right - corner, bottom), CursorIcon::ResizeVertical),
+        (West, zone(left, top + corner, left + EDGE, bottom - corner), CursorIcon::ResizeHorizontal),
+        (East, zone(right - EDGE, top + corner, right, bottom - corner), CursorIcon::ResizeHorizontal),
+    ];
+    let pressed = ui.input(|input| input.pointer.primary_pressed());
+    for (number, (direction, rect, cursor)) in zones.into_iter().enumerate() {
+        let response = ui.interact(rect, Id::unique(("tepi-jendela", number)), Sense::drag());
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        if pressed && response.is_pointer_button_down_on() {
+            actions.push(Action::Window(WindowAction::Resize(direction)));
+        }
+    }
+}
+
+/// Bilah pemutar di bawah jendela: lagu di kiri, tombol dan posisi lagu di
+/// tengah, volume di kanan.
+fn player_bar(
+    ui: &mut Ui,
+    state: &mut ViewState,
+    images: &mut Images,
+    content: &Content<'_>,
+    actions: &mut Vec<Action>,
+) {
+    let player = content.player;
+    let Some(song) = &player.song else { return };
+    let outer = ui.max_rect();
+    let url = song.thumbnail.as_deref();
+    let color = url.and_then(|url| images.color(url)).unwrap_or(theme::VIOLET);
+    // Warna sampul memancar samar dari kiri.
+    let wash = Rect::from_min_max(outer.min, pos2(outer.left() + outer.width() * 0.5, outer.bottom()));
+    paint::fade(ui.painter(), wash, 0, color.gamma_multiply(0.16), Side::Left);
+
+    let inner = outer.shrink2(vec2(20.0, 0.0));
+    let left_width = (inner.width() * 0.3).clamp(220.0, 360.0);
+    let right_width = (inner.width() * 0.24).clamp(160.0, 280.0);
+    let left = Rect::from_min_max(inner.min, pos2(inner.left() + left_width, inner.bottom()));
+    let right = Rect::from_min_max(pos2(inner.right() - right_width, inner.top()), inner.max);
+    let middle = Rect::from_min_max(pos2(left.right() + 20.0, inner.top()), pos2(right.left() - 20.0, inner.bottom()));
+
+    // Kiri: sampul dan keterangan lagu. Mengekliknya membuka Sedang diputar.
+    const COVER: f32 = 58.0;
+    let cover = Rect::from_min_size(pos2(left.left(), left.center().y - COVER / 2.0), Vec2::splat(COVER));
+    let open = ui.interact(left, Id::unique("buka-sedang-diputar"), Sense::click());
+    open.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Buka Sedang diputar"));
+    if open.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        actions.push(Action::Go(Route::Playing));
+    }
+    let radius = widgets::radius_of(cover, CoverShape::Square);
+    paint::glow(ui.painter(), cover, radius, color.gamma_multiply(0.5), 22);
+    widgets::cover(ui, images, cover, url, CoverShape::Square);
 
     // Baris kedua berisi penyanyi, atau keadaan pemutar kalau ada yang perlu
     // diketahui pengguna.
@@ -354,24 +560,31 @@ fn player_bar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, player: &
         (None, Status::Loading) => ("Memuat lagu".to_owned(), theme::MUTED, None),
         (None, _) => (song.artist_line(), theme::MUTED, None),
     };
-    let mut lines = parts::column(ui, Rect::from_center_size(info.center(), vec2(info.width(), 40.0)), Align::Min);
-    lines.spacing_mut().item_spacing.y = 1.0;
-    lines.add(parts::plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(theme::WHITE)));
-    let second = lines.add(parts::plain_label(RichText::new(second).font(theme::regular(13.0)).color(second_color)));
+    let texts = Rect::from_min_max(pos2(cover.right() + 14.0, left.top()), left.max);
+    let mut lines = parts::column(ui, Rect::from_center_size(texts.center(), vec2(texts.width(), 46.0)), Align::Min);
+    lines.spacing_mut().item_spacing.y = 2.0;
+    lines.add(parts::plain_label(RichText::new(&song.title).font(theme::semibold(15.0)).color(theme::WHITE)));
+    // Kalimat galat harus terbaca utuh, jadi boleh turun ke baris kedua.
+    let rows = if detail.is_some() { 2 } else { 1 };
+    let second = lines.add(parts::clamped_label(&second, theme::regular(13.0), second_color, rows));
     if let Some(detail) = detail {
         second.on_hover_text(detail);
     }
 
-    // Tombol.
+    // Tengah: tiga tombol di atas, posisi lagu di bawahnya.
+    const SIDE: f32 = 36.0;
+    const MAIN: f32 = 46.0;
+    let buttons_y = middle.top() + 30.0;
+    let centered = |x: f32, size: f32| Rect::from_center_size(pos2(x, buttons_y), Vec2::splat(size));
+    let mid = middle.center().x;
     let active = matches!(player.status, Status::Playing | Status::Paused);
     let can_go_back = player.has_previous() || active;
-    let id = |salt: &str| ui.make_persistent_id(salt);
-    let (previous_id, main_id, next_id) = (id("sebelumnya"), id("putar"), id("berikutnya"));
-    let (seek_id, volume_id) = (id("posisi"), id("volume"));
+    let id = |salt: &str| Id::unique(("pemutar", salt));
+    let previous = centered(mid - MAIN / 2.0 - 16.0 - SIDE / 2.0, SIDE);
     if widgets::icon_button(
         ui,
-        square(previous, SIDE),
-        previous_id,
+        previous,
+        id("sebelumnya"),
         Icon::Previous,
         "Lagu sebelumnya",
         ButtonLook::Ghost,
@@ -386,13 +599,14 @@ fn player_bar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, player: &
         Status::Playing => (Icon::Pause, "Jeda", true),
         Status::Paused | Status::Idle => (Icon::Play, "Putar", true),
     };
-    if widgets::icon_button(ui, square(main, MAIN), main_id, icon, label, ButtonLook::Primary, enabled).clicked() {
+    if widgets::icon_button(ui, centered(mid, MAIN), id("putar"), icon, label, ButtonLook::Primary, enabled).clicked() {
         actions.push(Action::TogglePause);
     }
+    let next = centered(mid + MAIN / 2.0 + 16.0 + SIDE / 2.0, SIDE);
     if widgets::icon_button(
         ui,
-        square(next, SIDE),
-        next_id,
+        next,
+        id("berikutnya"),
         Icon::Next,
         "Lagu berikutnya",
         ButtonLook::Ghost,
@@ -404,6 +618,16 @@ fn player_bar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, player: &
     }
 
     // Posisi lagu.
+    let length = player.duration.filter(|length| !length.is_zero());
+    // Lagu sejam atau lebih butuh tempat untuk angka jamnya.
+    let hours = length.is_some_and(|length| length.as_secs() >= 3600) || player.position.as_secs() >= 3600;
+    let time_width = if hours { 60.0 } else { 42.0 };
+    let row_width = middle.width().min(620.0);
+    let row = Rect::from_center_size(pos2(mid, middle.bottom() - 24.0), vec2(row_width, 24.0));
+    let elapsed = Rect::from_min_size(row.min, vec2(time_width, row.height()));
+    let total = Rect::from_min_max(pos2(row.right() - time_width, row.top()), row.max);
+    let seek = Rect::from_min_max(pos2(elapsed.right() + 10.0, row.top()), pos2(total.left() - 10.0, row.bottom()));
+
     let now = ui.input(|input| input.time);
     let reported = match length {
         Some(length) => (player.position.as_secs_f32() / length.as_secs_f32()).clamp(0.0, 1.0),
@@ -414,14 +638,14 @@ fn player_bar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, player: &
     state.seek_sent = pending;
     let step = length.map_or(0.0, |length| SEEK_STEP.as_secs_f32() / length.as_secs_f32());
     let bar = Bar {
-        id: seek_id,
+        id: id("posisi"),
         label: "Posisi lagu",
         value: pending.map_or(reported, |(value, _)| value),
         buffered: Some(player.downloaded),
         step,
         enabled: active && length.is_some(),
     }
-    .show(ui, Rect::from_center_size(seek.center(), vec2(seek.width(), 28.0)));
+    .show(ui, seek);
     if let (Some(value), Some(length)) = (bar.chosen, length) {
         state.seek_sent = Some((value, now));
         actions.push(Action::Seek(length.mul_f32(value)));
@@ -432,16 +656,24 @@ fn player_bar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, player: &
         (Some(value), Some(length)) => length.mul_f32(value),
         _ => player.position,
     };
-    let time = |text: String| RichText::new(text).font(theme::mono(12.5)).color(theme::MUTED);
+    let time = |text: String| RichText::new(text).font(theme::mono(12.0)).color(theme::MUTED);
     parts::text_in(ui, elapsed, Align::Max, time(clock(position.as_secs())));
     if let Some(length) = length {
         parts::text_in(ui, total, Align::Min, time(clock(length.as_secs_f64().round() as u64)));
     }
 
-    // Volume. Berubah selagi digeser, bukan hanya saat dilepas.
-    widgets::paint_speaker(ui.painter(), square(speaker, SPEAKER), player.volume, theme::MUTED);
-    let bar = Bar { id: volume_id, label: "Volume", value: player.volume, buffered: None, step: 0.05, enabled: true }
-        .show(ui, Rect::from_center_size(volume.center(), vec2(volume.width(), 28.0)));
+    // Kanan: volume. Berubah selagi digeser, bukan hanya saat dilepas.
+    const VOLUME: f32 = 110.0;
+    let volume_width = VOLUME.min(right.width() - 34.0);
+    let volume = Rect::from_min_max(
+        pos2(right.right() - volume_width, right.center().y - 14.0),
+        pos2(right.right(), right.center().y + 14.0),
+    );
+    let speaker = Rect::from_center_size(pos2(volume.left() - 16.0, right.center().y), Vec2::splat(22.0));
+    widgets::paint_speaker(ui.painter(), speaker, player.volume, theme::MUTED);
+    let bar =
+        Bar { id: id("volume"), label: "Volume", value: player.volume, buffered: None, step: 0.05, enabled: true }
+            .show(ui, volume);
     match bar.chosen.or(bar.held) {
         Some(value) => {
             if state.volume_sent.is_none_or(|sent| (sent - value).abs() > 0.004) {

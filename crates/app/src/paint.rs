@@ -1,0 +1,167 @@
+//! Cat yang tidak ada di egui: gradasi aksen, warna yang memudar, cahaya
+//! berwarna di bawah sampul, gambar yang mengisi bidang tanpa gepeng, dan
+//! batang yang naik turun untuk lagu yang sedang diputar.
+//!
+//! Gradasi dan pudar digambar dengan tekstur kecil yang direntangkan, jadi
+//! murah: satu bidang per gradasi, berapa pun besarnya.
+
+use eframe::egui::epaint::{RectShape, Shadow};
+use eframe::egui::{
+    Color32, ColorImage, Context, CornerRadius, Id, Painter, Rect, TextureHandle, TextureId, TextureOptions, Vec2, pos2,
+};
+
+use crate::theme;
+
+/// Seluruh tekstur, dari sudut kiri atas sampai sudut kanan bawah.
+pub const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+/// Tekstur yang dipakai berulang. Dibuat sekali per jendela.
+#[derive(Clone)]
+struct Paints {
+    /// Gradasi aksen dari kiri ke kanan.
+    accent: TextureHandle,
+    /// Putih yang pekat di kiri dan bening di kanan.
+    across: TextureHandle,
+    /// Putih yang pekat di atas dan bening di bawah.
+    down: TextureHandle,
+    /// Ikon aplikasi.
+    logo: TextureHandle,
+}
+
+impl Paints {
+    fn new(ctx: &Context) -> Paints {
+        const STEPS: usize = 256;
+        let ramp = |resolution: [usize; 2], color: &dyn Fn(f32) -> Color32| {
+            let pixels = (0..STEPS).map(|step| color(step as f32 / (STEPS - 1) as f32)).collect();
+            ColorImage::new(resolution, pixels)
+        };
+        // Landai di kedua ujung, supaya batas pudarnya tidak terlihat.
+        let fading = |t: f32| {
+            let remaining = 1.0 - t * t * (3.0 - 2.0 * t);
+            Color32::from_white_alpha((remaining * 255.0).round() as u8)
+        };
+        let load = |name: &str, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
+        let icon = theme::icon_sized(64);
+        let logo = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+        Paints {
+            accent: load("bftx-aksen", ramp([STEPS, 1], &theme::accent_at)),
+            across: load("bftx-pudar-mendatar", ramp([STEPS, 1], &fading)),
+            down: load("bftx-pudar-menurun", ramp([1, STEPS], &fading)),
+            logo: load("bftx-logo", logo),
+        }
+    }
+}
+
+fn paints(ctx: &Context) -> Paints {
+    let id = Id::unique("bftx-musik-cat");
+    if let Some(paints) = ctx.data(|data| data.get_temp::<Paints>(id)) {
+        return paints;
+    }
+    let paints = Paints::new(ctx);
+    ctx.data_mut(|data| data.insert_temp(id, paints.clone()));
+    paints
+}
+
+/// Bidang bertekstur bersudut bulat. `uv` bagian tekstur yang direntangkan ke
+/// `rect`, dan `tint` dikalikan ke warnanya.
+pub fn texture(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, id: TextureId, uv: Rect, tint: Color32) {
+    painter.add(RectShape::filled(rect, radius, tint).with_texture(id, uv));
+}
+
+/// Bidang bergradasi aksen: biru di kiri, ungu di tengah, coral di kanan.
+pub fn accent(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, opacity: f32) {
+    let id = paints(painter.ctx()).accent.id();
+    texture(painter, rect, radius, id, WHOLE, Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
+}
+
+/// Sisi bidang tempat warna pudar paling pekat.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Left,
+    Top,
+    Bottom,
+}
+
+/// Warna `color` yang pekat di sisi `side` dan memudar sampai bening di sisi
+/// seberangnya.
+pub fn fade(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, color: Color32, side: Side) {
+    let paints = paints(painter.ctx());
+    let flipped_y = Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0));
+    let (id, uv) = match side {
+        Side::Left => (paints.across.id(), WHOLE),
+        Side::Top => (paints.down.id(), WHOLE),
+        Side::Bottom => (paints.down.id(), flipped_y),
+    };
+    texture(painter, rect, radius, id, uv, color);
+}
+
+/// Cahaya berwarna di bawah `rect`, seperti sampul yang memancarkan warnanya.
+/// `blur` dalam titik.
+pub fn glow(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, color: Color32, blur: u8) {
+    let shadow = Shadow { offset: [0, (blur / 4) as i8], blur, spread: 0, color };
+    painter.add(shadow.as_shape(rect, radius));
+}
+
+/// Ikon aplikasi di `rect`.
+pub fn logo(painter: &Painter, rect: Rect) {
+    let id = paints(painter.ctx()).logo.id();
+    painter.image(id, rect, WHOLE, Color32::WHITE);
+}
+
+/// Bagian gambar berukuran `size` yang mengisi bidang berukuran `target` tanpa
+/// gepeng. Kelebihannya dipotong sama banyak di kedua sisi.
+pub fn covering_uv(size: Vec2, target: Vec2) -> Rect {
+    if size.x <= 0.0 || size.y <= 0.0 || target.x <= 0.0 || target.y <= 0.0 {
+        return WHOLE;
+    }
+    let (source, wanted) = (size.x / size.y, target.x / target.y);
+    if source > wanted {
+        let kept = wanted / source;
+        Rect::from_min_max(pos2((1.0 - kept) / 2.0, 0.0), pos2((1.0 + kept) / 2.0, 1.0))
+    } else {
+        let kept = source / wanted;
+        Rect::from_min_max(pos2(0.0, (1.0 - kept) / 2.0), pos2(1.0, (1.0 + kept) / 2.0))
+    }
+}
+
+/// Empat batang di `rect` yang naik turun selama lagu diputar, dan diam saat
+/// lagu dijeda. `time` waktu egui dalam detik.
+pub fn equalizer(painter: &Painter, rect: Rect, color: Color32, time: f64, moving: bool) {
+    const BARS: usize = 4;
+    const RESTING: [f32; BARS] = [0.45, 0.8, 0.6, 0.35];
+    const SPEEDS: [(f64, f64); BARS] = [(7.3, 3.1), (5.9, 8.3), (8.7, 4.4), (6.1, 9.7)];
+    let width = rect.width() / (BARS as f32 * 2.0 - 1.0);
+    for bar in 0..BARS {
+        let height = if moving {
+            let (fast, slow) = SPEEDS[bar];
+            let phase = bar as f64 * 1.9;
+            let wave = 0.5 + 0.3 * (time * fast + phase).sin() + 0.2 * (time * slow + phase * 0.7).sin();
+            0.2 + 0.8 * wave.clamp(0.0, 1.0) as f32
+        } else {
+            RESTING[bar]
+        };
+        let left = rect.left() + bar as f32 * 2.0 * width;
+        let top = rect.bottom() - height * rect.height();
+        painter.rect_filled(Rect::from_min_max(pos2(left, top), pos2(left + width, rect.bottom())), width / 2.0, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::vec2;
+
+    use super::*;
+
+    #[test]
+    fn covering_crops_the_long_side_evenly() {
+        // Gambar persegi di bidang melebar: atas dan bawahnya dipotong.
+        let uv = covering_uv(vec2(100.0, 100.0), vec2(200.0, 100.0));
+        assert_eq!(uv, Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
+        // Gambar melebar di bidang persegi: kiri dan kanannya dipotong.
+        let uv = covering_uv(vec2(160.0, 90.0), vec2(90.0, 90.0));
+        assert!((uv.width() - 90.0 / 160.0).abs() < 1e-6);
+        assert!((uv.center().x - 0.5).abs() < 1e-6 && uv.height() == 1.0);
+        // Ukuran yang tidak masuk akal tidak memotong apa-apa.
+        assert_eq!(covering_uv(vec2(0.0, 10.0), vec2(10.0, 10.0)), WHOLE);
+    }
+}

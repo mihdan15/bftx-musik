@@ -1,15 +1,20 @@
-//! Potongan tampilan yang dipakai lebih dari satu halaman: baris lagu, kartu
-//! bersampul, deretan kartu, dan keterangan di tengah halaman.
+//! Potongan tampilan yang dipakai lebih dari satu halaman: baris lagu, kartu,
+//! rak, dan keterangan di tengah halaman.
+//!
+//! Rak digambar menurut isinya: lagu bersampul persegi menjadi kolom baris
+//! lagu, video menjadi kartu lebar, sedikit playlist menjadi ubin lebar, dan
+//! sisanya kartu bersampul.
 
 use bftx_musik_core::model::{Card, Link, Song, Target};
-use bftx_musik_core::player::Snapshot;
+use bftx_musik_core::player::{Snapshot, Status};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align, Color32, CursorIcon, FontId, Label, Layout, Rect, Response, RichText, Role, ScrollArea, Sense, Spinner, Ui,
-    UiBuilder, Vec2, WidgetInfo, pos2, scroll_area::ScrollBarVisibility, vec2,
+    Align, Color32, CursorIcon, FontId, Id, Label, Layout, Rect, Response, RichText, Role, ScrollArea, Sense, Spinner,
+    Ui, UiBuilder, Vec2, WidgetInfo, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
 
 use crate::images::Images;
+use crate::paint::{self, Side};
 use crate::theme;
 use crate::view::{Action, Route, clock};
 use crate::widgets::{self, ButtonLook, CoverShape, Icon, PillLook};
@@ -21,8 +26,15 @@ pub struct Cx<'a> {
     pub actions: &'a mut Vec<Action>,
 }
 
-/// Jarak dari tepi latar baris atau kartu ke isinya. Judul bagian dan kepala
-/// halaman dimasukkan sejauh ini juga, supaya sejajar dengan sampul.
+impl Cx<'_> {
+    /// Lagu yang sedang dimuat atau diputar.
+    pub fn playing(&self) -> Option<&Song> {
+        self.player.song.as_ref()
+    }
+}
+
+/// Jarak dari tepi latar baris atau kartu ke isinya. Judul bagian dimasukkan
+/// sejauh ini juga, supaya sejajar dengan sampul.
 pub const INSET: f32 = 10.0;
 
 const OFFLINE: &str = "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.";
@@ -58,10 +70,10 @@ pub fn notice(ui: &mut Ui, text: &str, detail: Option<&str>, busy: bool) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.34).max(24.0));
         if busy {
-            ui.add(Spinner::new().size(22.0).color(theme::BLUE_LIGHT));
-            ui.add_space(6.0);
+            ui.add(Spinner::new().size(24.0).color(theme::ACCENT));
+            ui.add_space(8.0);
         }
-        ui.label(RichText::new(text).color(theme::MUTED));
+        ui.label(RichText::new(text).font(theme::regular(15.0)).color(theme::MUTED));
         if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
             ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::FAINT));
         }
@@ -73,11 +85,11 @@ pub fn notice(ui: &mut Ui, text: &str, detail: Option<&str>, busy: bool) {
 pub fn failure(ui: &mut Ui, cx: &mut Cx<'_>, text: &str, offline: bool, detail: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.30).max(24.0));
-        ui.label(RichText::new(if offline { OFFLINE } else { text }).color(theme::MUTED));
+        ui.label(RichText::new(if offline { OFFLINE } else { text }).font(theme::regular(15.0)).color(theme::MUTED));
         if !detail.is_empty() {
             ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::FAINT));
         }
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if widgets::pill_button(ui, None, "Coba lagi", "Coba lagi", PillLook::Quiet).clicked() {
             cx.actions.push(Action::Retry);
         }
@@ -88,9 +100,9 @@ pub fn failure(ui: &mut Ui, cx: &mut Cx<'_>, text: &str, offline: bool, detail: 
 pub fn section_title(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(INSET);
-        ui.add(plain_label(RichText::new(text).font(theme::bold(19.0)).color(theme::TEXT)));
+        ui.add(plain_label(RichText::new(text).font(theme::bold(22.0)).color(theme::TEXT)));
     });
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 }
 
 /// Satu baris keterangan di bawah judul bagian: sedang dimuat, atau gagal.
@@ -98,10 +110,16 @@ pub fn section_note(ui: &mut Ui, text: &str, busy: bool) {
     ui.horizontal(|ui| {
         ui.add_space(INSET);
         if busy {
-            ui.add(Spinner::new().size(16.0).color(theme::BLUE_LIGHT));
+            ui.add(Spinner::new().size(16.0).color(theme::ACCENT));
         }
         ui.label(RichText::new(text).font(theme::regular(13.5)).color(theme::MUTED));
     });
+}
+
+/// Meminta bingkai berikutnya sebentar lagi, untuk batang yang naik turun.
+/// Cukup sekitar 15 kali sedetik supaya tetap ringan.
+pub fn keep_moving(ui: &Ui) {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
 }
 
 /// Apa yang tampil di depan judul pada baris lagu.
@@ -113,7 +131,7 @@ pub enum Lead {
     Cover,
 }
 
-const ROW_HEIGHT: f32 = 56.0;
+const ROW_HEIGHT: f32 = 60.0;
 const ROW_COVER: f32 = 44.0;
 
 /// Daftar lagu. `shown` lagu pertama digambar. Mengeklik sebuah baris memutar
@@ -122,22 +140,24 @@ const ROW_COVER: f32 = 44.0;
 /// `current` menunjuk baris lagu yang sedang diputar. Kalau kosong, baris
 /// yang lagunya sama dengan lagu di pemutar yang ditandai.
 pub fn song_list(ui: &mut Ui, cx: &mut Cx<'_>, songs: &[Song], shown: usize, lead: Lead, current: Option<usize>) {
-    let playing = cx.player.song.as_ref().map(|song| song.video_id.as_str());
-    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
     for (index, song) in songs.iter().enumerate().take(shown) {
         let is_current = match current {
             Some(current) => current == index,
-            None => playing == Some(song.video_id.as_str()),
+            None => cx.playing().is_some_and(|playing| playing.video_id == song.video_id),
         };
-        if song_row(ui, cx.images, index, song, lead, is_current).clicked() {
+        if song_row(ui, cx, index, song, lead, is_current).clicked() {
             cx.actions.push(Action::Play { songs: songs.to_vec(), index });
         }
     }
     ui.spacing_mut().item_spacing.y = spacing;
 }
 
-/// Satu baris lagu. Seluruh barisnya bisa diklik.
-fn song_row(ui: &mut Ui, images: &mut Images, index: usize, song: &Song, lead: Lead, current: bool) -> Response {
+/// Satu baris lagu selebar ruang yang tersisa. Seluruh barisnya bisa diklik.
+///
+/// Baris lagu yang sedang diputar diberi latar gradasi aksen dan batang yang
+/// naik turun.
+pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, index: usize, song: &Song, lead: Lead, current: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let artists = song.artist_line();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}, {artists}", song.title)));
@@ -146,29 +166,38 @@ fn song_row(ui: &mut Ui, images: &mut Images, index: usize, song: &Song, lead: L
     }
 
     let lit = response.hovered() || response.has_focus();
-    if lit {
-        ui.painter().rect_filled(rect, 10, theme::RAISED);
+    let painter = ui.painter();
+    if current {
+        paint::glow(painter, rect, 14, theme::VIOLET.gamma_multiply(0.35), 22);
+        paint::accent(painter, rect, 14, 0.92);
+    } else if lit {
+        painter.rect_filled(rect, 14, Color32::from_white_alpha(14));
     }
 
-    let inner = rect.shrink2(vec2(INSET, 0.0));
-    let lead_width = if lead == Lead::Number { 34.0 } else { ROW_COVER + 14.0 };
+    let inner = rect.shrink2(vec2(INSET + 4.0, 0.0));
+    let lead_width = if lead == Lead::Number { 36.0 } else { ROW_COVER + 16.0 };
     let (lead_rect, rest) = inner.split_left_right_at_x(inner.left() + lead_width);
     let (rest, length) = rest.split_left_right_at_x(rest.right() - 58.0);
     // Di halaman album semua lagunya dari album itu, jadi namanya tidak
     // diulang di tiap baris.
     let named = song.album.as_ref().filter(|_| lead == Lead::Cover);
-    // Di jendela yang lebar, nama album mendapat kolom sendiri.
+    // Di ruang yang lebar, nama album mendapat kolom sendiri.
     let album = named.filter(|_| rest.width() >= 470.0);
     let (texts, album_rect) = match album {
         Some(_) => rest.split_left_right_at_x(rest.left() + rest.width() * 0.56),
         None => (rest, Rect::NOTHING),
     };
 
-    let mark = if current { theme::BLUE_LIGHT } else { theme::WHITE };
+    let moving = current && cx.player.status == Status::Playing;
+    let time = ui.input(|input| input.time);
     match lead {
-        Lead::Number if current || lit => {
+        Lead::Number if current => {
+            let bars = Rect::from_center_size(pos2(lead_rect.left() + 9.0, lead_rect.center().y), vec2(16.0, 15.0));
+            paint::equalizer(ui.painter(), bars, theme::WHITE, time, moving);
+        }
+        Lead::Number if lit => {
             let area = Rect::from_center_size(pos2(lead_rect.left() + 9.0, lead_rect.center().y), Vec2::splat(18.0));
-            widgets::paint_icon(ui.painter(), area, Icon::Play, mark);
+            widgets::paint_icon(ui.painter(), area, Icon::Play, theme::WHITE);
         }
         Lead::Number => {
             let text = RichText::new((index + 1).to_string()).font(theme::mono(13.0)).color(theme::FAINT);
@@ -177,19 +206,22 @@ fn song_row(ui: &mut Ui, images: &mut Images, index: usize, song: &Song, lead: L
         Lead::Cover => {
             let area =
                 Rect::from_min_size(pos2(lead_rect.left(), rect.center().y - ROW_COVER / 2.0), Vec2::splat(ROW_COVER));
-            widgets::cover(ui, images, area, song.thumbnail.as_deref(), CoverShape::Square);
+            widgets::cover(ui, cx.images, area, song.thumbnail.as_deref(), CoverShape::Square);
             if current || lit {
-                // Sampul diredupkan dan diberi tanda putar.
                 let painter = ui.painter();
-                painter.rect_filled(area, widgets::cover_radius(ROW_COVER), Color32::from_black_alpha(140));
-                widgets::paint_icon(
-                    painter,
-                    Rect::from_center_size(area.center(), Vec2::splat(20.0)),
-                    Icon::Play,
-                    mark,
-                );
+                painter.rect_filled(area, widgets::cover_radius(ROW_COVER), Color32::from_black_alpha(130));
+                if current {
+                    let bars = Rect::from_center_size(area.center(), vec2(18.0, 16.0));
+                    paint::equalizer(painter, bars, theme::WHITE, time, moving);
+                } else {
+                    let icon = Rect::from_center_size(area.center(), Vec2::splat(20.0));
+                    widgets::paint_icon(painter, icon, Icon::Play, theme::WHITE);
+                }
             }
         }
+    }
+    if moving {
+        keep_moving(ui);
     }
 
     let details = match (named, album) {
@@ -197,18 +229,19 @@ fn song_row(ui: &mut Ui, images: &mut Images, index: usize, song: &Song, lead: L
         (Some(named), None) => named.name.clone(),
         _ => artists,
     };
-    let title_color = if current { theme::BLUE_LIGHT } else { theme::TEXT };
+    let (title_color, quiet) =
+        if current { (theme::WHITE, theme::WHITE.gamma_multiply(0.82)) } else { (theme::TEXT, theme::MUTED) };
     let mut lines = column(ui, Rect::from_center_size(texts.center(), vec2(texts.width() - 12.0, 40.0)), Align::Min);
     lines.spacing_mut().item_spacing.y = 1.0;
     lines.add(plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(title_color)));
-    lines.add(plain_label(RichText::new(details).font(theme::regular(13.0)).color(theme::MUTED)));
+    lines.add(plain_label(RichText::new(details).font(theme::regular(13.0)).color(quiet)));
 
     if let Some(album) = album {
-        let text = RichText::new(&album.name).font(theme::regular(13.0)).color(theme::MUTED);
+        let text = RichText::new(&album.name).font(theme::regular(13.0)).color(quiet);
         text_in(ui, album_rect.shrink2(vec2(8.0, 0.0)), Align::Min, text);
     }
     if let Some(seconds) = song.duration_secs {
-        let text = RichText::new(clock(u64::from(seconds))).font(theme::mono(12.5)).color(theme::MUTED);
+        let text = RichText::new(clock(u64::from(seconds))).font(theme::mono(12.5)).color(quiet);
         text_in(ui, length, Align::Max, text);
     }
 
@@ -231,60 +264,292 @@ impl<'a> From<&'a Card> for CardRef<'a> {
     }
 }
 
-const CARD_SIDE: f32 = 160.0;
-const CARD_WIDTH: f32 = CARD_SIDE + 2.0 * INSET;
-const CARD_HEIGHT: f32 = INSET + CARD_SIDE + 10.0 + 19.0 + 2.0 + 17.0 + INSET;
-const CARD_GAP: f32 = 4.0;
-
-/// Satu kartu: sampul persegi atau foto bundar, judul, dan keterangan.
-fn card(ui: &mut Ui, images: &mut Images, card: CardRef<'_>) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, CARD_HEIGHT), Sense::click());
-    let (title, subtitle, thumbnail, shape) = match card {
-        CardRef::Song(song) => (song.title.as_str(), song.artist_line(), song.thumbnail.as_deref(), CoverShape::Square),
-        CardRef::Link(link) => {
-            let shape = if matches!(link.target, Target::Artist(_)) { CoverShape::Round } else { CoverShape::Square };
-            (link.title.as_str(), link.subtitle.clone(), link.thumbnail.as_deref(), shape)
+impl<'a> CardRef<'a> {
+    pub fn title(self) -> &'a str {
+        match self {
+            CardRef::Song(song) => &song.title,
+            CardRef::Link(link) => &link.title,
         }
-    };
-    response.widget_info(|| {
-        let name = if subtitle.is_empty() { title.to_owned() } else { format!("{title}, {subtitle}") };
-        WidgetInfo::labeled(Role::Button, true, name)
-    });
+    }
+
+    /// Penyanyi untuk lagu, keterangan dari YouTube untuk yang lain.
+    pub fn subtitle(self) -> String {
+        match self {
+            CardRef::Song(song) => song.artist_line(),
+            CardRef::Link(link) => link.subtitle.clone(),
+        }
+    }
+
+    pub fn thumbnail(self) -> Option<&'a str> {
+        match self {
+            CardRef::Song(song) => song.thumbnail.as_deref(),
+            CardRef::Link(link) => link.thumbnail.as_deref(),
+        }
+    }
+
+    pub fn shape(self) -> CoverShape {
+        match self {
+            CardRef::Link(link) if matches!(link.target, Target::Artist(_)) => CoverShape::Round,
+            _ => CoverShape::Square,
+        }
+    }
+
+    /// Nama yang dibacakan pembaca layar: judul dan keterangannya.
+    pub fn name(self) -> String {
+        let subtitle = self.subtitle();
+        if subtitle.is_empty() { self.title().to_owned() } else { format!("{}, {subtitle}", self.title()) }
+    }
+}
+
+/// Gambar video dari YouTube: melebar, bukan sampul persegi.
+pub fn is_video_picture(url: &str) -> bool {
+    url.starts_with("https://i.ytimg.com/")
+}
+
+/// Cara menggambar sebuah rak.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// Kartu bersampul persegi atau foto bundar, digeser ke samping.
+    Cards,
+    /// Lagu bersampul persegi: kolom berisi empat baris lagu.
+    Rows,
+    /// Video: kartu lebar 16:9.
+    Videos,
+    /// Sedikit playlist: ubin lebar yang memenuhi baris.
+    Tiles,
+}
+
+/// Cara menggambar rak berisi `cards`.
+pub fn look_of<'a>(cards: impl Iterator<Item = CardRef<'a>> + Clone) -> Look {
+    let total = cards.clone().count();
+    let songs = cards.clone().filter(|card| matches!(card, CardRef::Song(_))).count();
+    let videos = cards.clone().filter(|card| card.thumbnail().is_some_and(is_video_picture)).count();
+    let playlists =
+        cards.clone().filter(|card| matches!(card, CardRef::Link(link) if matches!(link.target, Target::Playlist(_))));
+    if total > 0 && songs == total {
+        if videos * 2 > total { Look::Videos } else { Look::Rows }
+    } else if (2..=4).contains(&total) && playlists.count() == total {
+        Look::Tiles
+    } else {
+        Look::Cards
+    }
+}
+
+/// Lebar tiap kartu supaya `fits` kartu tepat memenuhi `width`, dengan kartu
+/// paling sempit `smallest`.
+fn spread(width: f32, smallest: f32, gap: f32) -> (usize, f32) {
+    let fits = ((width + gap) / (smallest + gap)).floor().max(1.0);
+    (fits as usize, (width - (fits - 1.0) * gap) / fits)
+}
+
+const CARD_GAP: f32 = 4.0;
+const CARD_SMALLEST: f32 = 176.0;
+const ROWS_PER_COLUMN: usize = 4;
+const COLUMN_GAP: f32 = 12.0;
+const COLUMN_SMALLEST: f32 = 320.0;
+const VIDEO_GAP: f32 = 4.0;
+const VIDEO_SMALLEST: f32 = 264.0;
+const TILE_GAP: f32 = 16.0;
+
+/// Tombol putar bulat di pojok kanan bawah `cover`, yang muncul saat kartunya
+/// ditunjuk. `shown` 0 sampai 1 mengikuti munculnya. Mengembalikan benar kalau
+/// diklik.
+fn play_badge(ui: &mut Ui, cover: Rect, id: Id, shown: f32, label: &str) -> bool {
+    const SIZE: f32 = 44.0;
+    if shown <= 0.01 {
+        return false;
+    }
+    let lift = (1.0 - shown) * 10.0;
+    let center = cover.right_bottom() - vec2(SIZE / 2.0 + 10.0, SIZE / 2.0 + 10.0 - lift);
+    let rect = Rect::from_center_size(center, Vec2::splat(SIZE));
+    let mut clicked = false;
+    let mut hovered = false;
+    if shown > 0.5 {
+        let response = ui.interact(rect, id, Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        hovered = response.hovered();
+        clicked = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
+    }
+    let painter = ui.painter();
+    let size = if hovered { SIZE / 2.0 + 1.5 } else { SIZE / 2.0 };
+    let circle = Rect::from_center_size(center, Vec2::splat(2.0 * size));
+    paint::glow(painter, circle, size, Color32::from_black_alpha(160).gamma_multiply(shown), 16);
+    paint::accent(painter, circle, size, shown);
+    let icon = Rect::from_center_size(center + vec2(1.0, 0.0), Vec2::splat(SIZE * 0.42));
+    widgets::paint_icon(painter, icon, Icon::Play, theme::WHITE.gamma_multiply(shown));
+    clicked
+}
+
+/// Yang diminta dari sebuah kartu.
+enum Picked {
+    Nothing,
+    /// Kartunya diklik: lagu diputar, yang lain dibuka halamannya.
+    Card,
+    /// Tombol putarnya diklik.
+    Play,
+}
+
+/// Latar kartu yang ditunjuk dan cahaya warna sampulnya. `lit` 0 sampai 1.
+fn card_backdrop(ui: &Ui, cx: &Cx<'_>, rect: Rect, cover: Rect, shape: CoverShape, url: Option<&str>, lit: f32) {
+    if lit <= 0.01 {
+        return;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, 16, Color32::from_white_alpha((18.0 * lit) as u8));
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    paint::glow(painter, cover, widgets::radius_of(cover, shape), color.gamma_multiply(0.45 * lit), 30);
+}
+
+/// Satu kartu bersampul selebar `width`: sampul persegi atau foto bundar,
+/// judul, dan keterangan.
+fn card(ui: &mut Ui, cx: &mut Cx<'_>, card: CardRef<'_>, width: f32) -> Picked {
+    let side = width - 2.0 * INSET;
+    let height = INSET + side + 12.0 + 20.0 + 3.0 + 18.0 + INSET;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, card.name()));
     if !ui.is_rect_visible(rect) {
-        return response;
+        return Picked::Nothing;
     }
 
-    let lit = response.hovered() || response.has_focus();
-    if lit {
-        ui.painter().rect_filled(rect, 14, theme::RAISED);
+    let shape = card.shape();
+    let cover = Rect::from_min_size(rect.min + Vec2::splat(INSET), Vec2::splat(side));
+    let hovered = response.contains_pointer() || response.has_focus();
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15);
+    card_backdrop(ui, cx, rect, cover, shape, card.thumbnail(), lit);
+    widgets::cover(ui, cx.images, cover, card.thumbnail(), shape);
+    let playing = matches!(card, CardRef::Song(song) if cx.playing().is_some_and(|now| now.video_id == song.video_id));
+    if playing {
+        playing_mark(ui, cx, cover, shape);
     }
-    let cover = Rect::from_min_size(rect.min + Vec2::splat(INSET), Vec2::splat(CARD_SIDE));
-    widgets::cover(ui, images, cover, thumbnail, shape);
-    if lit && matches!(card, CardRef::Song(_)) {
-        // Kartu lagu langsung memutar, jadi tanda putarnya ditampilkan.
-        let center = cover.right_bottom() - Vec2::splat(28.0);
-        let painter = ui.painter();
-        painter.circle_filled(center, 19.0, theme::CORAL);
-        widgets::paint_icon(painter, Rect::from_center_size(center, Vec2::splat(20.0)), Icon::Play, theme::WHITE);
-    }
+    let badge = !playing && play_badge(ui, cover, response.id.with("putar"), lit, &format!("Putar {}", card.title()));
 
-    let texts = Rect::from_min_max(pos2(cover.left(), cover.bottom() + 10.0), pos2(cover.right(), rect.bottom()));
+    let texts = Rect::from_min_max(pos2(cover.left(), cover.bottom() + 12.0), pos2(cover.right(), rect.bottom()));
     let align = if shape == CoverShape::Round { Align::Center } else { Align::Min };
     let mut lines = column(ui, texts, align);
-    lines.spacing_mut().item_spacing.y = 2.0;
-    lines.add(plain_label(RichText::new(title).font(theme::semibold(14.0)).color(theme::TEXT)));
+    lines.spacing_mut().item_spacing.y = 3.0;
+    let title_color = if playing { theme::ACCENT } else { theme::TEXT };
+    lines.add(plain_label(RichText::new(card.title()).font(theme::semibold(14.5)).color(title_color)));
+    let subtitle = card.subtitle();
     if !subtitle.is_empty() {
         lines.add(plain_label(RichText::new(subtitle).font(theme::regular(12.5)).color(theme::MUTED)));
     }
 
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if badge {
+        Picked::Play
+    } else if response.clicked() {
+        Picked::Card
+    } else {
+        Picked::Nothing
+    }
 }
 
-/// Satu rak: judul, lalu deretan kartu yang bisa digeser ke samping. Tombol
-/// gesernya muncul kalau kartunya tidak muat.
+/// Tanda di atas sampul lagu yang sedang diputar: sampul diredupkan dan diberi
+/// batang yang naik turun.
+fn playing_mark(ui: &Ui, cx: &Cx<'_>, cover: Rect, shape: CoverShape) {
+    let painter = ui.painter();
+    painter.rect_filled(cover, widgets::radius_of(cover, shape), Color32::from_black_alpha(120));
+    let size = (cover.width() * 0.22).clamp(18.0, 40.0);
+    let bars = Rect::from_center_size(cover.center(), vec2(size, size * 0.9));
+    let moving = cx.player.status == Status::Playing;
+    paint::equalizer(painter, bars, theme::WHITE, ui.input(|input| input.time), moving);
+    if moving {
+        keep_moving(ui);
+    }
+}
+
+/// Kartu video selebar `width`: gambar 16:9, judul, dan penyanyi.
+fn video_card(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, width: f32) -> Picked {
+    let picture_width = width - 2.0 * INSET;
+    let picture_height = picture_width * 9.0 / 16.0;
+    let height = INSET + picture_height + 12.0 + 20.0 + 3.0 + 18.0 + INSET;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let card = CardRef::Song(song);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, card.name()));
+    if !ui.is_rect_visible(rect) {
+        return Picked::Nothing;
+    }
+
+    let picture = Rect::from_min_size(rect.min + Vec2::splat(INSET), vec2(picture_width, picture_height));
+    let hovered = response.contains_pointer() || response.has_focus();
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15);
+    card_backdrop(ui, cx, rect, picture, CoverShape::Square, song.thumbnail.as_deref(), lit);
+    widgets::wide_cover(ui, cx.images, picture, song.thumbnail.as_deref(), 12.0);
+    let playing = cx.playing().is_some_and(|now| now.video_id == song.video_id);
+    if playing {
+        playing_mark(ui, cx, picture, CoverShape::Square);
+    } else if let Some(seconds) = song.duration_secs {
+        // Panjang video di pojok kanan bawah gambar.
+        let text = clock(u64::from(seconds));
+        let galley = ui.painter().layout_no_wrap(text, theme::mono(11.5), theme::WHITE);
+        let size = galley.size() + vec2(12.0, 6.0);
+        let chip = Rect::from_min_size(picture.right_bottom() - size - vec2(8.0, 8.0), size);
+        ui.painter().rect_filled(chip, 6, Color32::from_black_alpha(190));
+        ui.painter().galley(chip.min + vec2(6.0, 3.0), galley, theme::WHITE);
+    }
+    let badge = !playing && play_badge(ui, picture, response.id.with("putar"), lit, &format!("Putar {}", song.title));
+
+    let texts = Rect::from_min_max(pos2(picture.left(), picture.bottom() + 12.0), pos2(picture.right(), rect.bottom()));
+    let mut lines = column(ui, texts, Align::Min);
+    lines.spacing_mut().item_spacing.y = 3.0;
+    let title_color = if playing { theme::ACCENT } else { theme::TEXT };
+    lines.add(plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(title_color)));
+    lines.add(plain_label(RichText::new(song.artist_line()).font(theme::regular(12.5)).color(theme::MUTED)));
+
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if badge || response.clicked() { Picked::Card } else { Picked::Nothing }
+}
+
+/// Ubin lebar untuk playlist: gambarnya memenuhi ubin, dengan judul di atasnya.
+fn tile(ui: &mut Ui, cx: &mut Cx<'_>, link: &Link, size: Vec2) -> Picked {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let card = CardRef::Link(link);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, card.name()));
+    if !ui.is_rect_visible(rect) {
+        return Picked::Nothing;
+    }
+
+    let hovered = response.contains_pointer() || response.has_focus();
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15);
+    let color = link.thumbnail.as_deref().and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    paint::glow(ui.painter(), rect, 18, color.gamma_multiply(0.18 + 0.32 * lit), 28);
+    widgets::cover(ui, cx.images, rect, link.thumbnail.as_deref(), CoverShape::Square);
+    let painter = ui.painter();
+    // Bawah ubin digelapkan supaya judulnya terbaca di atas gambar apa pun.
+    let lower = Rect::from_min_max(pos2(rect.left(), rect.top() + rect.height() * 0.3), rect.max);
+    let corners = eframe::egui::CornerRadius { nw: 0, ne: 0, sw: 18, se: 18 };
+    paint::fade(painter, lower, corners, Color32::from_black_alpha(215), Side::Bottom);
+    if lit > 0.0 {
+        painter.rect_filled(rect, 18, Color32::from_white_alpha((14.0 * lit) as u8));
+    }
+
+    let texts = Rect::from_min_max(pos2(rect.left() + 18.0, rect.bottom() - 62.0), rect.max - vec2(18.0, 14.0));
+    let mut lines = ui.new_child(UiBuilder::new().max_rect(texts).layout(Layout::bottom_up(Align::Min)));
+    lines.spacing_mut().item_spacing.y = 2.0;
+    if !link.subtitle.is_empty() {
+        lines.add(plain_label(
+            RichText::new(&link.subtitle).font(theme::regular(12.5)).color(theme::WHITE.gamma_multiply(0.78)),
+        ));
+    }
+    lines.add(plain_label(RichText::new(&link.title).font(theme::bold(18.0)).color(theme::WHITE)));
+
+    let top_right = Rect::from_min_size(pos2(rect.right() - 64.0, rect.top()), Vec2::splat(64.0));
+    let badge = play_badge(ui, top_right, response.id.with("putar"), lit, &format!("Putar {}", link.title));
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if badge {
+        Picked::Play
+    } else if response.clicked() {
+        Picked::Card
+    } else {
+        Picked::Nothing
+    }
+}
+
+/// Satu rak: judul, lalu isinya menurut [`look_of`]. Tombol geser muncul
+/// kalau isinya tidak muat.
 ///
-/// Kartu lagu memutar lagunya, dengan semua lagu di rak itu sebagai antrean.
-/// Kartu lain membuka halamannya.
+/// Lagu memutar lagunya, dengan semua lagu di rak itu sebagai antrean. Kartu
+/// lain membuka halamannya, dan tombol putarnya memutar halaman itu.
 pub fn shelf<'a>(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
@@ -292,66 +557,203 @@ pub fn shelf<'a>(
     title: &str,
     cards: impl Iterator<Item = CardRef<'a>> + Clone,
 ) {
-    // Posisi geser dan batasnya dari bingkai lalu, untuk tombol geser.
-    let metrics = ui.make_persistent_id(("rak", salt));
-    let [offset, max]: [f32; 2] = ui.data(|data| data.get_temp(metrics)).unwrap_or([0.0, 0.0]);
+    let look = look_of(cards.clone());
+    let songs: Vec<&Song> = cards
+        .clone()
+        .filter_map(|card| match card {
+            CardRef::Song(song) => Some(song),
+            CardRef::Link(_) => None,
+        })
+        .collect();
+    let mut picked: Option<(CardRef<'a>, Picked)> = None;
 
-    const HEADER: f32 = 34.0;
-    const ARROW: f32 = 30.0;
-    let (_, header) = ui.allocate_space(vec2(ui.available_width(), HEADER));
+    if look == Look::Tiles {
+        header(ui, title, None);
+        let count = cards.clone().count();
+        let width = ui.available_width();
+        let tile_width = (width - (count as f32 - 1.0) * TILE_GAP) / count as f32;
+        let size = vec2(tile_width, (tile_width * 0.56).clamp(130.0, 180.0));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = TILE_GAP;
+            for shown in cards.clone() {
+                if let CardRef::Link(link) = shown {
+                    let what = tile(ui, cx, link, size);
+                    if !matches!(what, Picked::Nothing) {
+                        picked = Some((shown, what));
+                    }
+                }
+            }
+        });
+    } else {
+        // Posisi geser dan batasnya dari bingkai lalu, untuk tombol geser.
+        let metrics = ui.make_persistent_id(("rak", salt));
+        let [offset, max]: [f32; 2] = ui.data(|data| data.get_temp(metrics)).unwrap_or([0.0, 0.0]);
+        let turn = header(ui, title, Some((metrics, offset, max)));
+
+        let width = ui.available_width();
+        let (stride, unit_gap) = match look {
+            Look::Rows => {
+                let (_, column) = spread(width, COLUMN_SMALLEST, COLUMN_GAP);
+                (column + COLUMN_GAP, COLUMN_GAP)
+            }
+            Look::Videos => {
+                let (_, card) = spread(width, VIDEO_SMALLEST, VIDEO_GAP);
+                (card + VIDEO_GAP, VIDEO_GAP)
+            }
+            Look::Cards | Look::Tiles => {
+                let (_, card) = spread(width, CARD_SMALLEST, CARD_GAP);
+                (card + CARD_GAP, CARD_GAP)
+            }
+        };
+        let output = ScrollArea::horizontal()
+            .id_salt(("rak-geser", salt))
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = unit_gap;
+                    if turn != 0.0 {
+                        // Geser sejauh isi yang muat, dibulatkan ke kartu utuh.
+                        let fits = ((ui.clip_rect().width() + unit_gap) / stride).floor().max(1.0);
+                        ui.scroll_with_delta(vec2(-turn * fits * stride, 0.0));
+                    }
+                    match look {
+                        Look::Rows => {
+                            for (number, column) in songs.chunks(ROWS_PER_COLUMN).enumerate() {
+                                let first = number * ROWS_PER_COLUMN;
+                                ui.allocate_ui_with_layout(
+                                    vec2(stride - unit_gap, ROWS_PER_COLUMN as f32 * (ROW_HEIGHT + 2.0)),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(stride - unit_gap);
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        for (row, song) in column.iter().enumerate() {
+                                            let current = cx.playing().is_some_and(|now| now.video_id == song.video_id);
+                                            if song_row(ui, cx, first + row, song, Lead::Cover, current).clicked() {
+                                                picked = Some((CardRef::Song(song), Picked::Card));
+                                            }
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                        Look::Videos => {
+                            for song in &songs {
+                                if !matches!(video_card(ui, cx, song, stride - unit_gap), Picked::Nothing) {
+                                    picked = Some((CardRef::Song(song), Picked::Card));
+                                }
+                            }
+                        }
+                        Look::Cards | Look::Tiles => {
+                            for shown in cards.clone() {
+                                let what = card(ui, cx, shown, stride - unit_gap);
+                                if !matches!(what, Picked::Nothing) {
+                                    picked = Some((shown, what));
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        let max = (output.content_size.x - output.inner_rect.width()).max(0.0);
+        ui.data_mut(|data| data.insert_temp(metrics, [output.state.clamped_offset().x, max]));
+    }
+
+    match picked {
+        Some((CardRef::Link(link), Picked::Card)) => cx.actions.push(Action::Go(Route::Page(link.target.clone()))),
+        Some((CardRef::Link(link), Picked::Play)) => cx.actions.push(Action::PlayTarget(link.target.clone())),
+        Some((CardRef::Song(song), Picked::Card | Picked::Play)) => {
+            let index = songs.iter().position(|shelf_song| std::ptr::eq(*shelf_song, song)).unwrap_or(0);
+            cx.actions.push(Action::Play { songs: songs.iter().map(|&song| song.clone()).collect(), index });
+        }
+        Some((_, Picked::Nothing)) | None => {}
+    }
+}
+
+/// Judul rak. Kalau `scroll` diberikan (ID, posisi geser, batas geser) dan
+/// isinya tidak muat, tombol geser ikut digambar. Mengembalikan arah geser
+/// yang diminta: -1, 0, atau 1.
+fn header(ui: &mut Ui, title: &str, scroll: Option<(Id, f32, f32)>) -> f32 {
+    const HEIGHT: f32 = 40.0;
+    const ARROW: f32 = 32.0;
+    let (_, header) = ui.allocate_space(vec2(ui.available_width(), HEIGHT));
     let mut title_rect = header.shrink2(vec2(INSET, 0.0));
     let mut turn = 0.0;
-    if max > 0.5 {
+    if let Some((metrics, offset, max)) = scroll.filter(|(_, _, max)| *max > 0.5) {
         let right =
             Rect::from_center_size(pos2(header.right() - INSET - ARROW / 2.0, header.center().y), Vec2::splat(ARROW));
         let left = right.translate(vec2(-(ARROW + 8.0), 0.0));
         title_rect.max.x = left.left() - 12.0;
         let (left_id, right_id) = (metrics.with("kiri"), metrics.with("kanan"));
         let label = format!("Geser {title} ke kiri");
-        if widgets::icon_button(ui, left, left_id, Icon::Left, &label, ButtonLook::Raised, offset > 0.5).clicked() {
+        if widgets::icon_button(ui, left, left_id, Icon::Left, &label, ButtonLook::Soft, offset > 0.5).clicked() {
             turn = -1.0;
         }
         let label = format!("Geser {title} ke kanan");
-        if widgets::icon_button(ui, right, right_id, Icon::Right, &label, ButtonLook::Raised, offset < max - 0.5)
+        if widgets::icon_button(ui, right, right_id, Icon::Right, &label, ButtonLook::Soft, offset < max - 0.5)
             .clicked()
         {
             turn = 1.0;
         }
     }
-    text_in(ui, title_rect, Align::Min, RichText::new(title).font(theme::bold(19.0)).color(theme::TEXT));
+    text_in(ui, title_rect, Align::Min, RichText::new(title).font(theme::bold(22.0)).color(theme::TEXT));
+    turn
+}
 
-    let output = ScrollArea::horizontal()
-        .id_salt(("rak-geser", salt))
-        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = CARD_GAP;
-                if turn != 0.0 {
-                    // Geser sejauh kartu yang muat, dibulatkan ke kartu utuh.
-                    let stride = CARD_WIDTH + CARD_GAP;
-                    let fits = (ui.clip_rect().width() / stride).floor().max(1.0);
-                    ui.scroll_with_delta(vec2(-turn * fits * stride, 0.0));
-                }
-                for (index, shown) in cards.clone().enumerate() {
-                    if !card(ui, cx.images, shown).clicked() {
-                        continue;
-                    }
-                    match shown {
-                        CardRef::Link(link) => cx.actions.push(Action::Go(Route::Page(link.target.clone()))),
-                        CardRef::Song(_) => {
-                            let song_of = |card: CardRef<'a>| match card {
-                                CardRef::Song(song) => Some(song),
-                                CardRef::Link(_) => None,
-                            };
-                            let before = cards.clone().take(index).filter_map(song_of).count();
-                            let songs = cards.clone().filter_map(song_of).cloned().collect();
-                            cx.actions.push(Action::Play { songs, index: before });
-                        }
-                    }
-                }
-            });
-        });
-    let max = (output.content_size.x - output.inner_rect.width()).max(0.0);
-    ui.data_mut(|data| data.insert_temp(metrics, [output.state.clamped_offset().x, max]));
+#[cfg(test)]
+mod tests {
+    use bftx_musik_core::model::Named;
+
+    use super::*;
+
+    fn song(id: &str, thumbnail: Option<&str>) -> Card {
+        Card::Song(Song {
+            video_id: id.to_owned(),
+            title: id.to_owned(),
+            artists: vec![Named { name: "Penyanyi".to_owned(), browse_id: None }],
+            album: None,
+            duration_secs: None,
+            thumbnail: thumbnail.map(str::to_owned),
+            explicit: false,
+        })
+    }
+
+    fn link(target: Target) -> Card {
+        Card::Link(Link { target, title: "Judul".to_owned(), subtitle: String::new(), thumbnail: None })
+    }
+
+    fn look(cards: &[Card]) -> Look {
+        look_of(cards.iter().map(CardRef::from))
+    }
+
+    #[test]
+    fn shelves_are_drawn_by_what_they_hold() {
+        let square = Some("https://lh3.googleusercontent.com/sampul=w120-h120-l90-rj");
+        let video = Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg");
+        assert_eq!(look(&[song("a", square), song("b", None)]), Look::Rows);
+        assert_eq!(look(&[song("a", video), song("b", video), song("c", square)]), Look::Videos);
+        let playlist = |id: &str| link(Target::Playlist(id.to_owned()));
+        assert_eq!(look(&[playlist("VL1"), playlist("VL2"), playlist("VL3")]), Look::Tiles);
+        // Satu playlist saja, atau terlalu banyak untuk satu baris: kartu biasa.
+        assert_eq!(look(&[playlist("VL1")]), Look::Cards);
+        let many: Vec<Card> = (0..6).map(|number| playlist(&format!("VL{number}"))).collect();
+        assert_eq!(look(&many), Look::Cards);
+        // Campuran, album, dan penyanyi: kartu biasa.
+        assert_eq!(look(&[song("a", square), playlist("VL1")]), Look::Cards);
+        assert_eq!(
+            look(&[link(Target::Album("MPREb_a".to_owned())), link(Target::Album("MPREb_b".to_owned()))]),
+            Look::Cards
+        );
+        assert_eq!(look(&[]), Look::Cards);
+    }
+
+    #[test]
+    fn cards_fill_the_row_exactly() {
+        let (fits, width) = spread(892.0, 176.0, 4.0);
+        assert_eq!(fits, 4);
+        assert!((fits as f32 * width + (fits as f32 - 1.0) * 4.0 - 892.0).abs() < 0.01);
+        assert!(width >= 176.0);
+        // Ruang yang terlalu sempit tetap memuat satu kartu.
+        assert_eq!(spread(100.0, 176.0, 4.0), (1, 100.0));
+    }
 }

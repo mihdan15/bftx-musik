@@ -1,5 +1,6 @@
 //! Uji alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda,
-//! lompat, lagu berikutnya, lalu halaman album, halaman penyanyi, dan antrean.
+//! lompat, lagu berikutnya, lalu halaman album, halaman penyanyi, dan halaman
+//! Sedang diputar.
 //! Semuanya memakai YouTube Music yang sebenarnya.
 //!
 //! Butuh internet dan perangkat suara, jadi tidak ikut `cargo test` biasa:
@@ -117,11 +118,12 @@ fn press(harness: &mut Harness<'_, App>, button: &str) {
 }
 
 /// Mengeklik kendali pertama yang bernama `label` di isi halaman. Kendalinya
-/// harus terlihat: di dalam jendela dan tidak tertutup panel pemutar.
+/// harus terlihat: di dalam jendela dan tidak tertutup bilah pemutar.
 fn click(harness: &mut Harness<'_, App>, label: &str) {
-    // Batang posisi tingginya 28 titik, di tengah panel pemutar setinggi 76.
-    let floor =
-        harness.query_by_role_and_label(Role::Slider, "Posisi lagu").map_or(TALL.y, |bar| bar.rect().top() - 24.0);
+    // Bidang kiri bilah pemutar setinggi bilahnya.
+    let floor = harness
+        .query_by_role_and_label(Role::Button, "Buka Sedang diputar")
+        .map_or(TALL.y, |bar| bar.rect().top() - 8.0);
     let node = harness.query_all_by_label(label).next().unwrap_or_else(|| panic!("tidak ada kendali bernama {label}"));
     let center = node.rect().center();
     assert!(center.x < TALL.x && center.y < floor, "{label} tidak terlihat: tengahnya di {center:?}");
@@ -369,15 +371,20 @@ fn browse_search_play_and_open_pages() {
     portrait(&mut harness, folder, "alur-4-penyanyi", WINDOW);
     portrait(&mut harness, folder, "alur-4-penyanyi-seluruhnya", WHOLE_PAGE);
 
-    // Antrean dibuka dari panel pemutar dan berisi lagu-lagu album tadi.
-    press(&mut harness, "Buka antrean");
+    // Halaman Sedang diputar dibuka dari bilah pemutar, dan antreannya berisi
+    // lagu-lagu album tadi.
+    press(&mut harness, "Buka Sedang diputar");
     harness.step();
     harness.step();
-    assert_eq!(harness.state().route(), &Route::Queue);
-    // Sekali di sisi kiri, sekali sebagai judul daftarnya.
-    assert_eq!(harness.query_all_by_label("Antrean").count(), 2, "daftar antrean tidak tampil");
+    assert_eq!(harness.state().route(), &Route::Playing);
+    assert_eq!(harness.query_all_by_label("Antrean").count(), 1, "daftar antrean tidak tampil");
     harness.get_all_by_label(&row_label(&album_opener)).next().expect("lagu pertama album ada di antrean");
-    portrait(&mut harness, folder, "alur-5-antrean", WINDOW);
+    portrait(&mut harness, folder, "alur-5-sedang-diputar", WINDOW);
+
+    // Halaman yang tadi dibuka tercatat di sisi kiri, yang terbaru dulu.
+    let recent: Vec<String> = harness.state().recent().iter().map(|link| link.title.clone()).collect();
+    println!("Baru dibuka : {}", recent.join(", "));
+    assert_eq!(recent.len(), 2, "album dan penyanyi tercatat");
 
     let (covers, bytes) = harness.state().images().usage();
     println!("Gambar      : {covers} tersimpan di akhir uji, {:.1} MB di memori", megabytes(bytes));

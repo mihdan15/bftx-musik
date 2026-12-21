@@ -4,6 +4,9 @@
 //! menunggu jaringan. Hanya gambar yang benar-benar digambar yang diminta,
 //! pada ukuran tampilnya, dan gambar yang lama tidak dipakai dibuang supaya
 //! memori tetap kecil.
+//!
+//! Tiap gambar yang dibuka juga dicatat warna utamanya, untuk cahaya dan latar
+//! berwarna di sekitar sampul.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -14,7 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_core::images::covering;
-use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
+use image::RgbaImage;
 use image::imageops::{self, FilterType};
 
 /// Mengambil isi berkas gambar dari alamatnya.
@@ -36,10 +40,40 @@ const MAX_SIDE: u32 = 608;
 const MAX_SOURCE_SIDE: u32 = 4096;
 /// Lama gambar yang baru selesai dimuat memudar masuk, dalam detik.
 const FADE_IN: f64 = 0.16;
+/// Gambar kabur dibuat dari gambar sekecil ini, lalu direntangkan saat
+/// digambar. Hasilnya tetap halus karena isinya sudah kabur.
+const BLURRED_SOURCE: u32 = 96;
+const BLURRED_SIDE: u32 = 48;
+/// Warna utama yang dicatat paling banyak sebanyak ini, lalu catatannya
+/// dikosongkan.
+const COLORS_KEPT: usize = 4000;
+
+/// Bentuk gambar yang disimpan.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Crop {
+    /// Bagian tengahnya dipotong persegi.
+    Square,
+    /// Utuh, dengan perbandingan sisi aslinya.
+    Whole,
+    /// Persegi kecil yang dikaburkan, untuk latar berwarna.
+    Blurred,
+}
+
+impl Crop {
+    fn prefix(self) -> &'static str {
+        match self {
+            Crop::Square => "",
+            Crop::Whole => "utuh:",
+            Crop::Blurred => "kabur:",
+        }
+    }
+}
 
 pub struct Images {
     ctx: egui::Context,
     slots: HashMap<String, Slot>,
+    /// Warna utama tiap gambar, menurut alamat yang diberikan pemanggil.
+    colors: HashMap<String, Color32>,
     shared: Arc<Shared>,
     finished: Receiver<Finished>,
     frame: u64,
@@ -55,6 +89,9 @@ pub struct Shown {
     /// 0 saat gambar baru selesai dimuat, naik ke 1 dalam sekejap, supaya
     /// gambar tidak muncul mendadak.
     pub opacity: f32,
+    /// Ukuran teksturnya dalam piksel, untuk menghitung bagian yang mengisi
+    /// sebuah bidang.
+    pub size: Vec2,
 }
 
 enum Slot {
@@ -65,6 +102,11 @@ enum Slot {
 
 struct Job {
     key: String,
+    /// Alamat yang diunduh: alamat pemanggil dengan ukuran yang diminta.
+    address: String,
+    /// Alamat dari pemanggil, untuk mencatat warna utamanya.
+    source: String,
+    crop: Crop,
     side: u32,
     /// Bingkai terakhir yang meminta gambar ini.
     wanted: Arc<AtomicU64>,
@@ -72,11 +114,15 @@ struct Job {
 
 struct Finished {
     key: String,
+    source: String,
     outcome: Outcome,
 }
 
 enum Outcome {
-    Image(ColorImage),
+    Image {
+        image: ColorImage,
+        color: Color32,
+    },
     Failed,
     /// Tidak jadi diunduh karena sudah tidak diminta.
     Skipped,
@@ -115,7 +161,16 @@ impl Images {
                 .name(format!("bftx-musik-gambar-{number}"))
                 .spawn(move || work(&shared, &fetch, &for_finished, &ctx));
         }
-        Images { ctx: ctx.clone(), slots: HashMap::new(), shared, finished, frame: 0, now: 0.0, budget }
+        Images {
+            ctx: ctx.clone(),
+            slots: HashMap::new(),
+            colors: HashMap::new(),
+            shared,
+            finished,
+            frame: 0,
+            now: 0.0,
+            budget,
+        }
     }
 
     /// Dipanggil sekali di awal tiap bingkai: menerima gambar yang sudah
@@ -125,11 +180,15 @@ impl Images {
         self.now = self.ctx.input(|input| input.time);
         self.shared.frame.store(self.frame, Ordering::Relaxed);
 
-        for Finished { key, outcome } in self.finished.try_iter() {
+        for Finished { key, source, outcome } in self.finished.try_iter() {
             match outcome {
-                Outcome::Image(image) => {
+                Outcome::Image { image, color } => {
                     let texture = self.ctx.load_texture(key.clone(), image, TextureOptions::LINEAR);
                     self.slots.insert(key, Slot::Ready { texture, used: self.frame, since: self.now });
+                    if self.colors.len() >= COLORS_KEPT {
+                        self.colors.clear();
+                    }
+                    self.colors.insert(source, color);
                 }
                 Outcome::Failed => {
                     self.slots.insert(key, Slot::Failed { at: Instant::now() });
@@ -153,7 +212,30 @@ impl Images {
     /// gambar masih memudar, bingkai berikutnya diminta.
     pub fn shown(&mut self, url: &str, points: f32) -> Option<Shown> {
         let side = side_for(points * self.ctx.pixels_per_point());
-        let key = covering(url, side);
+        self.request(url, Crop::Square, side)
+    }
+
+    /// Gambar di `url` utuh, dengan perbandingan sisi aslinya. Sisi
+    /// terpendeknya cukup untuk digambar setinggi atau selebar `points`.
+    pub fn whole(&mut self, url: &str, points: f32) -> Option<Shown> {
+        let side = side_for(points * self.ctx.pixels_per_point());
+        self.request(url, Crop::Whole, side)
+    }
+
+    /// Gambar di `url` yang dikecilkan dan dikaburkan, untuk latar berwarna.
+    pub fn blurred(&mut self, url: &str) -> Option<Shown> {
+        self.request(url, Crop::Blurred, BLURRED_SOURCE)
+    }
+
+    /// Warna utama gambar di `url`, kalau gambar itu pernah selesai dimuat
+    /// dalam bentuk apa pun.
+    pub fn color(&self, url: &str) -> Option<Color32> {
+        self.colors.get(url).copied()
+    }
+
+    fn request(&mut self, url: &str, crop: Crop, side: u32) -> Option<Shown> {
+        let address = covering(url, side);
+        let key = format!("{}{address}", crop.prefix());
         match self.slots.get_mut(&key) {
             Some(Slot::Ready { texture, used, since }) => {
                 *used = self.frame;
@@ -161,7 +243,7 @@ impl Images {
                 if opacity < 1.0 {
                     self.ctx.request_repaint();
                 }
-                return Some(Shown { id: texture.id(), opacity });
+                return Some(Shown { id: texture.id(), opacity, size: texture.resolution_vec2() });
             }
             Some(Slot::Waiting { wanted }) => {
                 wanted.store(self.frame, Ordering::Relaxed);
@@ -173,7 +255,7 @@ impl Images {
 
         let wanted = Arc::new(AtomicU64::new(self.frame));
         self.slots.insert(key.clone(), Slot::Waiting { wanted: Arc::clone(&wanted) });
-        lock(&self.shared.jobs).push(Job { key, side, wanted });
+        lock(&self.shared.jobs).push(Job { key, address, source: url.to_owned(), crop, side, wanted });
         self.shared.wake.notify_one();
         None
     }
@@ -255,21 +337,21 @@ fn work(shared: &Shared, fetch: &Fetcher, finished: &Sender<Finished>, ctx: &egu
         let outcome = if stale {
             Outcome::Skipped
         } else {
-            match fetch(&job.key).and_then(|bytes| open(&bytes, job.side)) {
-                Ok(image) => Outcome::Image(image),
+            match fetch(&job.address).and_then(|bytes| open(&bytes, job.crop, job.side)) {
+                Ok((image, color)) => Outcome::Image { image, color },
                 Err(_) => Outcome::Failed,
             }
         };
-        if finished.send(Finished { key: job.key, outcome }).is_err() {
+        if finished.send(Finished { key: job.key, source: job.source, outcome }).is_err() {
             return;
         }
         ctx.request_repaint();
     }
 }
 
-/// Membuka berkas gambar, memotong bagian tengahnya menjadi persegi, lalu
-/// mengecilkannya sampai sisinya paling besar `side`.
-fn open(bytes: &[u8], side: u32) -> Result<ColorImage, String> {
+/// Membuka berkas gambar dan membentuknya sesuai `crop`. Ikut dikembalikan
+/// warna utamanya.
+fn open(bytes: &[u8], crop: Crop, side: u32) -> Result<(ColorImage, Color32), String> {
     let mut reader =
         image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|err| err.to_string())?;
     let mut limits = image::Limits::default();
@@ -284,11 +366,98 @@ fn open(bytes: &[u8], side: u32) -> Result<ColorImage, String> {
     if shorter == 0 {
         return Err("gambar kosong".to_owned());
     }
+    let color = main_color(&picture);
     let square =
-        imageops::crop_imm(&picture, (width - shorter) / 2, (height - shorter) / 2, shorter, shorter).to_image();
-    let square = if shorter > side { imageops::resize(&square, side, side, FilterType::Triangle) } else { square };
-    let size = [square.width() as usize, square.height() as usize];
-    Ok(ColorImage::from_rgba_unmultiplied(size, square.as_raw()))
+        || imageops::crop_imm(&picture, (width - shorter) / 2, (height - shorter) / 2, shorter, shorter).to_image();
+    let shaped = match crop {
+        Crop::Square if shorter > side => imageops::resize(&square(), side, side, FilterType::Triangle),
+        Crop::Square => square(),
+        Crop::Whole if shorter > side => {
+            let scale = side as f32 / shorter as f32;
+            let size = |length: u32| ((length as f32 * scale).round() as u32).max(1);
+            imageops::resize(&picture, size(width), size(height), FilterType::Triangle)
+        }
+        Crop::Whole => picture.clone(),
+        Crop::Blurred => {
+            let small = imageops::resize(&square(), BLURRED_SIDE, BLURRED_SIDE, FilterType::Triangle);
+            imageops::blur(&small, 3.0)
+        }
+    };
+    let size = [shaped.width() as usize, shaped.height() as usize];
+    Ok((ColorImage::from_rgba_unmultiplied(size, shaped.as_raw()), color))
+}
+
+/// Warna yang paling menonjol di gambar, dibuat cukup terang dan cukup pekat
+/// untuk dipakai sebagai cahaya di atas latar gelap. Gambar yang hampir tanpa
+/// warna memberi abu-abu kebiruan.
+fn main_color(picture: &RgbaImage) -> Color32 {
+    let small = imageops::thumbnail(picture, 24, 24);
+    let (mut vivid, mut vivid_weight) = ([0.0_f32; 3], 0.0_f32);
+    let (mut plain, mut count) = ([0.0_f32; 3], 0.0_f32);
+    for pixel in small.pixels() {
+        let [red, green, blue, alpha] = pixel.0;
+        if alpha < 128 {
+            continue;
+        }
+        let rgb = [red, green, blue].map(|part| f32::from(part) / 255.0);
+        let (value, saturation, _) = hsv(rgb);
+        // Piksel yang pekat dan tidak gelap paling berpengaruh.
+        let weight = saturation * saturation * value;
+        for part in 0..3 {
+            vivid[part] += rgb[part] * weight;
+            plain[part] += rgb[part];
+        }
+        vivid_weight += weight;
+        count += 1.0;
+    }
+    if count == 0.0 {
+        return Color32::from_rgb(0x6B, 0x74, 0xA8);
+    }
+    let base = if vivid_weight > 0.02 * count {
+        vivid.map(|part| part / vivid_weight)
+    } else {
+        plain.map(|part| part / count)
+    };
+    let (value, saturation, hue) = hsv(base);
+    let saturation = if saturation > 0.12 { saturation.clamp(0.45, 0.85) } else { 0.18 };
+    let hue = if saturation <= 0.18 { 0.64 } else { hue };
+    let [red, green, blue] = rgb_of(hue, saturation, value.clamp(0.55, 0.92)).map(|part| (part * 255.0).round() as u8);
+    Color32::from_rgb(red, green, blue)
+}
+
+/// Kecerahan, kepekatan, dan rona (0 sampai 1) dari warna RGB 0 sampai 1.
+fn hsv([red, green, blue]: [f32; 3]) -> (f32, f32, f32) {
+    let max = red.max(green).max(blue);
+    let min = red.min(green).min(blue);
+    let range = max - min;
+    let saturation = if max > 0.0 { range / max } else { 0.0 };
+    let hue = if range <= f32::EPSILON {
+        0.0
+    } else if max == red {
+        ((green - blue) / range).rem_euclid(6.0) / 6.0
+    } else if max == green {
+        ((blue - red) / range + 2.0) / 6.0
+    } else {
+        ((red - green) / range + 4.0) / 6.0
+    };
+    (max, saturation, hue)
+}
+
+/// Kebalikan [`hsv`].
+fn rgb_of(hue: f32, saturation: f32, value: f32) -> [f32; 3] {
+    let sector = (hue.rem_euclid(1.0) * 6.0).min(5.999);
+    let chroma = value * saturation;
+    let second = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
+    let low = value - chroma;
+    let [red, green, blue] = match sector as u8 {
+        0 => [chroma, second, 0.0],
+        1 => [second, chroma, 0.0],
+        2 => [0.0, chroma, second],
+        3 => [0.0, second, chroma],
+        4 => [second, 0.0, chroma],
+        _ => [chroma, 0.0, second],
+    };
+    [red + low, green + low, blue + low]
 }
 
 #[cfg(test)]
@@ -342,16 +511,53 @@ mod tests {
 
     #[test]
     fn opens_crops_and_shrinks() {
+        let sized = |crop: Crop, width: u32, height: u32| {
+            let (image, _) = open(&png(width, height), crop, 64).unwrap();
+            [image.width(), image.height()]
+        };
         // Melebar: bagian tengahnya dipotong persegi, lalu dikecilkan.
-        let wide = open(&png(400, 100), 64).unwrap();
-        assert_eq!([wide.width(), wide.height()], [64, 64]);
+        assert_eq!(sized(Crop::Square, 400, 100), [64, 64]);
         // Lebih kecil dari yang diminta: tidak dibesarkan.
-        let small = open(&png(40, 60), 64).unwrap();
+        let (small, _) = open(&png(40, 60), Crop::Square, 64).unwrap();
         assert_eq!([small.width(), small.height()], [40, 40]);
         assert_eq!(small.as_raw()[..4], [200, 40, 90, 255]);
+        // Utuh: perbandingan sisinya tetap, sisi terpendeknya yang diminta.
+        assert_eq!(sized(Crop::Whole, 400, 100), [256, 64]);
+        assert_eq!(sized(Crop::Whole, 40, 60), [40, 60]);
+        // Kabur: selalu persegi kecil.
+        assert_eq!(sized(Crop::Blurred, 400, 100), [48, 48]);
 
-        assert!(open(b"bukan gambar", 64).is_err());
-        assert!(open(&[], 64).is_err());
+        assert!(open(b"bukan gambar", Crop::Square, 64).is_err());
+        assert!(open(&[], Crop::Square, 64).is_err());
+    }
+
+    #[test]
+    fn main_color_is_vivid_enough_to_glow() {
+        // Merah tua yang pekat tetap merah, dan dibuat lebih terang.
+        let (_, color) = open(&png(32, 32), Crop::Square, 64).unwrap();
+        assert!(color.r() > color.g() + 80 && color.r() > color.b(), "{color:?}");
+        assert!(color.r() >= 140, "{color:?}");
+
+        // Abu-abu menjadi abu-abu kebiruan yang terang.
+        let gray = image::RgbaImage::from_pixel(16, 16, image::Rgba([30, 30, 30, 255]));
+        let color = main_color(&gray);
+        assert!(color.b() > color.r() && color.b() >= 120, "{color:?}");
+
+        // Sedikit warna pekat di atas latar abu-abu tetap terlihat.
+        let mut picture = image::RgbaImage::from_pixel(24, 24, image::Rgba([90, 90, 90, 255]));
+        for x in 0..24 {
+            for y in 0..6 {
+                picture.put_pixel(x, y, image::Rgba([20, 200, 60, 255]));
+            }
+        }
+        let color = main_color(&picture);
+        assert!(color.g() > color.r() + 60 && color.g() > color.b() + 60, "{color:?}");
+
+        for hue in [0.0, 0.2, 0.5, 0.8] {
+            let back = rgb_of(hue, 0.7, 0.8);
+            let (value, saturation, again) = hsv(back);
+            assert!((value - 0.8).abs() < 1e-4 && (saturation - 0.7).abs() < 1e-4 && (again - hue).abs() < 1e-4);
+        }
     }
 
     #[test]
@@ -362,18 +568,34 @@ mod tests {
 
         images.begin_frame();
         assert_eq!(images.get(COVER, 100.0), None, "belum ada sebelum diunduh");
+        assert_eq!(images.color(COVER), None);
         let texture = wait_for(&mut images, COVER, 100.0).expect("gambar selesai dimuat");
         assert_eq!(images.get(COVER, 100.0), Some(texture));
         // 97 titik jatuh ke ukuran yang sama, jadi tidak diunduh lagi.
         assert_eq!(images.get(COVER, 97.0), Some(texture));
         assert_eq!(*lock(&asked), ["https://lh3.googleusercontent.com/sampul=w128-h128-l90-rj"]);
         assert_eq!(images.usage(), (1, 128 * 128 * 4));
+        // Warna utamanya tercatat menurut alamat dari pemanggil.
+        assert!(images.color(COVER).is_some_and(|color| color.r() > color.g()));
 
         // Ukuran tampil lain memakai gambar lain.
         assert_eq!(images.get(COVER, 200.0), None);
         wait_for(&mut images, COVER, 200.0).expect("ukuran kedua selesai dimuat");
         assert_eq!(lock(&asked).len(), 2);
         assert_eq!(lock(&asked)[1], "https://lh3.googleusercontent.com/sampul=w224-h224-l90-rj");
+
+        // Bentuk lain dari alamat yang sama juga gambar sendiri.
+        let started = Instant::now();
+        let blurred = loop {
+            images.begin_frame();
+            if let Some(shown) = images.blurred(COVER) {
+                break shown;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "gambar kabur selesai dimuat");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(blurred.size, Vec2::splat(48.0));
+        assert_eq!(lock(&asked)[2], "https://lh3.googleusercontent.com/sampul=w96-h96-l90-rj");
     }
 
     #[test]
