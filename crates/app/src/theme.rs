@@ -1,7 +1,7 @@
 //! Tampilan BFTX Musik: warna, huruf, gaya dasar egui, dan ikon jendela.
 //!
-//! Warnanya gelap dengan aksen gradasi dari biru BFTX ke coral BFTX. Hurufnya
-//! Plus Jakarta Sans, sama dengan aplikasi BFTX lain.
+//! Warnanya gelap dengan satu warna aksen, pink, tanpa gradasi. Hurufnya Plus
+//! Jakarta Sans, sama dengan aplikasi BFTX lain.
 
 use std::sync::Arc;
 
@@ -10,13 +10,9 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals, vec2,
 };
 
-/// Biru BFTX.
-pub const BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xFF);
-/// Coral BFTX.
-pub const CORAL: Color32 = Color32::from_rgb(0xFF, 0x4D, 0x6D);
-/// Ungu di antara biru dan coral, supaya gradasi keduanya tidak keruh di
-/// tengah.
-pub const VIOLET: Color32 = Color32::from_rgb(0x8B, 0x5C, 0xF6);
+/// Warna aksen: tombol utama, lagu yang sedang diputar, batang posisi, tanda
+/// hati, dan cahaya di bawah tombol.
+pub const PINK: Color32 = Color32::from_rgb(0xEC, 0x48, 0x99);
 pub const WHITE: Color32 = Color32::WHITE;
 
 /// Latar jendela: bilah atas, sisi kiri, dan bilah pemutar.
@@ -37,9 +33,9 @@ pub const TEXT: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xFF);
 pub const MUTED: Color32 = Color32::from_rgb(0xA3, 0xAA, 0xCF);
 /// Teks paling redup: petunjuk di kolom cari dan nomor urut.
 pub const FAINT: Color32 = Color32::from_rgb(0x67, 0x6F, 0x98);
-/// Aksen yang terbaca di atas latar gelap: tepi kolom cari yang sedang
-/// dipakai dan judul lagu yang sedang diputar.
-pub const ACCENT: Color32 = Color32::from_rgb(0xC4, 0xAE, 0xFF);
+/// Pink muda yang terbaca sebagai teks di atas latar gelap: tepi kolom cari
+/// yang sedang dipakai, judul lagu yang sedang diputar, dan nama aplikasi.
+pub const ACCENT: Color32 = Color32::from_rgb(0xF9, 0xA8, 0xD4);
 /// Teks peringatan.
 pub const WARN: Color32 = Color32::from_rgb(0xFF, 0xA8, 0xB8);
 /// Tombol tutup jendela saat ditunjuk.
@@ -70,13 +66,6 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
-/// Warna gradasi aksen di titik `t`, dari 0 di kiri sampai 1 di kanan: biru,
-/// ungu, lalu coral.
-pub fn accent_at(t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    if t < 0.5 { mix(BLUE, VIOLET, t * 2.0) } else { mix(VIOLET, CORAL, t * 2.0 - 1.0) }
-}
-
 /// Campuran dua warna. `t` 0 memberi `a`, 1 memberi `b`.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -93,8 +82,8 @@ pub fn install(ctx: &egui::Context) {
     ctx.all_styles_mut(style);
 }
 
-/// Ikon jendela dan bilah tugas: persegi bersudut bulat bergradasi biru ke
-/// coral dengan tanda putar putih. Digambar di sini, jadi tidak ada berkas
+/// Ikon jendela dan bilah tugas: persegi pink bersudut bulat dengan tanda
+/// putar putih. Digambar di sini, jadi tidak ada berkas
 /// gambar yang dibawa.
 pub fn icon() -> egui::IconData {
     icon_sized(256)
@@ -126,9 +115,7 @@ pub fn icon_sized(side: usize) -> egui::IconData {
                 tile += f32::from(in_tile(x, y));
                 mark += f32::from(in_mark(x, y));
             }
-            // Gradasinya miring: biru di kiri atas, coral di kanan bawah.
-            let (x, y) = ((column as f32 + 0.5) / side as f32, (row as f32 + 0.5) / side as f32);
-            let paint = accent_at(((x + y) / 2.0 - 0.04) / 0.92);
+            let paint = PINK;
             let white = mark / samples;
             let mix = |part: u8| (f32::from(part) * (1.0 - white) + 255.0 * white).round() as u8;
             rgba.extend([mix(paint.r()), mix(paint.g()), mix(paint.b()), (tile / samples * 255.0).round() as u8]);
@@ -186,7 +173,7 @@ fn style(style: &mut egui::Style) {
     visuals.extreme_bg_color = SURFACE;
     visuals.faint_bg_color = SURFACE;
     visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = VIOLET.gamma_multiply(0.5);
+    visuals.selection.bg_fill = PINK.gamma_multiply(0.45);
     visuals.selection.stroke = Stroke::new(1.5, ACCENT);
     visuals.hyperlink_color = ACCENT;
     visuals.warn_fg_color = WARN;
@@ -224,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_is_a_gradient_tile_with_a_white_mark() {
+    fn icon_is_a_pink_tile_with_a_white_mark() {
         let icon = icon();
         assert_eq!((icon.width, icon.height), (256, 256));
         assert_eq!(icon.rgba.len(), 256 * 256 * 4);
@@ -234,20 +221,16 @@ mod tests {
         };
         assert_eq!(pixel(0, 0)[3], 0, "sudutnya tembus pandang");
         assert_eq!(pixel(128, 128), [255, 255, 255, 255], "tanda putar di tengah");
-        // Kiri atas kebiruan, kanan bawah kemerahan.
-        let [red, _, blue, alpha] = pixel(44, 44);
-        assert!(blue > red && alpha == 255, "kiri atas {:?}", pixel(44, 44));
-        let [red, _, blue, alpha] = pixel(212, 212);
-        assert!(red > blue && alpha == 255, "kanan bawah {:?}", pixel(212, 212));
+        // Kiri atas dan kanan bawah sama pink, tanpa gradasi.
+        let pink = [PINK.r(), PINK.g(), PINK.b(), 255];
+        assert_eq!(pixel(44, 44), pink);
+        assert_eq!(pixel(212, 212), pink);
     }
 
     #[test]
-    fn accent_runs_from_blue_to_coral() {
-        assert_eq!(accent_at(0.0), BLUE);
-        assert_eq!(accent_at(0.5), VIOLET);
-        assert_eq!(accent_at(1.0), CORAL);
-        assert_eq!(accent_at(-3.0), BLUE);
-        assert_eq!(mix(BLUE, CORAL, 0.0), BLUE);
-        assert_eq!(mix(BLUE, CORAL, 1.0), CORAL);
+    fn mixing_runs_between_two_colors() {
+        assert_eq!(mix(PINK, WHITE, 0.0), PINK);
+        assert_eq!(mix(PINK, WHITE, 1.0), WHITE);
+        assert_eq!(mix(PINK, WHITE, -3.0), PINK);
     }
 }

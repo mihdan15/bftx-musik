@@ -25,6 +25,7 @@ Perintah:
   periksa <lagu atau berkas>  Dekode seluruh lagu tanpa suara dan tampilkan hasil ukurnya
   putar <lagu>                Putar lagu
   lirik <kata kunci>          Cari lirik lagu di LRCLIB
+  serupa <lagu>               Tampilkan lagu-lagu serupa dari radio lagu itu
 
 <lagu> adalah ID video 11 karakter atau kata kunci. Kata kunci memakai hasil
 pencarian pertama.
@@ -33,7 +34,7 @@ pencarian pertama.
 playlist berawalan VL, dan penyanyi berawalan UC.
 
 Pilihan:
-  --json            Keluaran JSON (cari, beranda, buka, alamat, periksa)
+  --json            Keluaran JSON (cari, beranda, buka, alamat, periksa, serupa)
   --jenis <jenis>   Yang dicari oleh cari: lagu, album, penyanyi, atau playlist. Bawaan lagu
   --ytdlp           Cari alamat audio lewat yt-dlp, bukan langsung ke YouTube
   --volume <0-100>  Volume awal untuk putar. Bawaan 60
@@ -127,6 +128,7 @@ fn run() -> Outcome {
         "periksa" => check(&options),
         "putar" => play(&options),
         "lirik" => lyrics(&options),
+        "serupa" => similar(&options),
         "bantuan" => {
             print!("{HELP}");
             Ok(())
@@ -342,6 +344,26 @@ fn address(options: &Options) -> Outcome {
 }
 
 /// Lirik lagu dari LRCLIB. Tanpa --teks hanya ringkasannya yang ditampilkan.
+/// Lagu-lagu dari radio YouTube Music sebuah lagu, yang dipakai putar
+/// otomatis setelah antrean habis.
+fn similar(options: &Options) -> Outcome {
+    let query = query(options)?;
+    let engine = Engine::new();
+    let (video_id, _) = find_song(&engine, &query)?;
+    let started = Instant::now();
+    let songs = engine.radio(&video_id)?;
+    let took = started.elapsed().as_millis();
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&songs)?);
+        return Ok(());
+    }
+    println!("{} lagu serupa dalam {took} ms:", songs.len());
+    for (number, song) in songs.iter().enumerate() {
+        println!("{:>3}. {} | {}", number + 1, song.title, song_details(song));
+    }
+    Ok(())
+}
+
 fn lyrics(options: &Options) -> Outcome {
     let query = query(options)?;
     let engine = Engine::new();

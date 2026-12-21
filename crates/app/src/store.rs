@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bftx_musik_core::model::{Link, Song, Target};
+use bftx_musik_core::queue::Repeat;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -39,11 +40,33 @@ pub struct Settings {
     pub window: Option<[f32; 2]>,
     /// Jendela terakhir ditutup dalam keadaan dibesarkan.
     pub maximized: bool,
+    /// Antrean diacak.
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    /// Setelah antrean habis, lagu serupa diputar.
+    pub autoplay: bool,
+    /// Lagu yang lebih nyaring dari acuan YouTube dipelankan.
+    pub normalize: bool,
+    /// Tombol tutup menyembunyikan jendela ke baki sistem, dan musiknya tetap
+    /// berjalan.
+    pub close_to_tray: bool,
+    /// Pemberitahuan pertama tentang baki sudah pernah tampil.
+    pub tray_hint_shown: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { volume: 0.7, window: None, maximized: false }
+        Settings {
+            volume: 0.7,
+            window: None,
+            maximized: false,
+            shuffle: false,
+            repeat: Repeat::Off,
+            autoplay: true,
+            normalize: true,
+            close_to_tray: true,
+            tray_hint_shown: false,
+        }
     }
 }
 
@@ -270,7 +293,17 @@ mod tests {
         assert_eq!(store.load_settings(), Settings::default());
         assert_eq!(store.load_library(), Library::default());
 
-        let settings = Settings { volume: 0.25, window: Some([1000.0, 700.0]), maximized: true };
+        let settings = Settings {
+            volume: 0.25,
+            window: Some([1000.0, 700.0]),
+            maximized: true,
+            shuffle: true,
+            repeat: Repeat::One,
+            autoplay: false,
+            normalize: false,
+            close_to_tray: false,
+            tray_hint_shown: true,
+        };
         let mut library = Library::default();
         library.toggle_like(&song("a"));
         library.toggle_save(&link("x"));

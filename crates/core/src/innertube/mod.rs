@@ -8,6 +8,7 @@
 //! JavaScript pemutar YouTube.
 
 mod browse;
+mod next;
 mod player;
 mod search;
 
@@ -23,6 +24,7 @@ use crate::http::UA_WEB;
 use crate::model::{Link, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 
 pub use browse::{parse_feed, parse_page};
+pub use next::parse_radio;
 pub use player::{parse_formats, parse_player};
 pub use search::{parse_search_links, parse_search_songs};
 
@@ -151,6 +153,22 @@ impl Client {
     pub fn open(&self, target: &Target) -> Result<Page> {
         let answer = self.browse(target.browse_id(), "halaman")?;
         parse_page(&answer, target)
+    }
+
+    /// Lagu-lagu dari radio sebuah lagu, yaitu daftar yang diputar YouTube
+    /// Music setelah lagu itu. Biasanya sekitar 50 lagu, dimulai dari lagu itu
+    /// sendiri.
+    pub fn radio(&self, video_id: &str) -> Result<Vec<Song>> {
+        if !is_video_id(video_id) {
+            return Err(Error::BadVideoId(video_id.to_owned()));
+        }
+        let fields = json!({
+            "videoId": video_id,
+            "playlistId": format!("RDAMVM{video_id}"),
+            "isAudioOnly": true,
+        });
+        let answer = self.music("next", None, fields, "lagu serupa")?;
+        Ok(parse_radio(&answer))
     }
 
     /// Umpan beranda, ditambah lanjutannya selama raknya masih sedikit.

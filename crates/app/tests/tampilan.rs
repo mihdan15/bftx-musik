@@ -17,12 +17,13 @@ use std::thread;
 use std::time::Duration;
 
 use bftx_musik_app::images::{Fetcher, Images};
-use bftx_musik_app::store::Library;
+use bftx_musik_app::store::{Library, Settings};
 use bftx_musik_app::theme;
 use bftx_musik_app::view::{self, Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
 use bftx_musik_core::lyrics::{Line, Lyrics};
 use bftx_musik_core::model::{Card, Link, Named, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, Trouble, TroubleKind};
+use bftx_musik_core::queue::Repeat;
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, Vec2, pos2, vec2};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::{Harness, HarnessBuilder};
@@ -47,6 +48,8 @@ struct Setup {
     queue: Vec<Song>,
     library: Library,
     lyrics: Option<Load<Option<Lyrics>>>,
+    settings: Settings,
+    data_folder: Option<PathBuf>,
     player: Snapshot,
     fetch: Fetcher,
 }
@@ -66,6 +69,8 @@ impl Default for Setup {
             // Lirik yang sudah dicari dan tidak ada, supaya halaman Sedang
             // diputar tidak terus memintanya.
             lyrics: Some(Load::Ready(None)),
+            settings: Settings::default(),
+            data_folder: None,
             player: Snapshot::default(),
             fetch: Arc::new(|_: &str| Err("uji ini tidak memuat gambar".to_owned())),
         }
@@ -97,6 +102,8 @@ impl eframe::App for Scene {
             recent: &setup.recent,
             library: &setup.library,
             lyrics: setup.lyrics.as_ref(),
+            settings: &setup.settings,
+            data_folder: setup.data_folder.as_deref(),
             player: &setup.player,
         };
         let actions = view::draw(ui, &mut self.state, &mut self.images, &content);
@@ -316,6 +323,8 @@ fn playing(index: usize) -> Snapshot {
         downloaded: 0.8,
         volume: 0.7,
         trouble: None,
+        queue: Arc::new(queue),
+        ..Snapshot::default()
     }
 }
 
@@ -818,8 +827,57 @@ fn playing_page_shows_the_song_and_the_queue() {
     // dan di bilah pemutar. Sampul di sisi kiri tidak ditampilkan di sini.
     assert_eq!(harness.get_all_by_label("Lampu Kota").count(), 3);
     assert!(harness.query_by_label("Sampul lagu yang sedang diputar").is_none());
+    // Klik lagu di antrean pindah ke lagu itu tanpa mengganti antreannya.
     press(&mut harness, "Hari Ketujuh, Kebun Bunyi");
-    assert_eq!(taken(&mut harness), [play(&songs(), 10)]);
+    assert_eq!(taken(&mut harness), [Action::JumpTo(10)]);
+}
+
+#[test]
+fn shuffle_and_repeat_buttons_follow_the_player() {
+    let mut harness = harness(with_player(playing(1)));
+    harness.run();
+    press(&mut harness, "Acak antrean");
+    press(&mut harness, "Ulang antrean");
+    assert_eq!(taken(&mut harness), [Action::ToggleShuffle, Action::CycleRepeat]);
+
+    // Nama tombol menyebut apa yang terjadi kalau ditekan.
+    for (shuffle, repeat, shuffle_label, repeat_label) in [
+        (true, Repeat::All, "Matikan acak", "Ulang lagu ini saja"),
+        (false, Repeat::One, "Acak antrean", "Matikan ulang"),
+    ] {
+        let player = Snapshot { shuffle, repeat, ..playing(1) };
+        let mut shown = harness_sized(with_player(player), WINDOW);
+        shown.run();
+        shown.get_by_role_and_label(Role::Button, shuffle_label);
+        shown.get_by_role_and_label(Role::Button, repeat_label);
+    }
+}
+
+#[test]
+fn settings_page_switches_send_their_choices() {
+    let settings = Settings { autoplay: true, normalize: false, close_to_tray: true, ..Settings::default() };
+    let folder = PathBuf::from("C:\\Data\\BFTX Musik");
+    let setup = Setup { route: Route::Settings, settings, data_folder: Some(folder.clone()), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Pengaturan");
+    harness.get_by_label(&format!("Koleksi dan pengaturan tersimpan di {}.", folder.display()));
+    for switch in ["Putar lagu serupa setelah antrean habis", "Samakan kekerasan suara", "Tutup ke baki sistem"] {
+        harness.get_by_role_and_label(Role::Switch, switch).click();
+        harness.run();
+    }
+    press(&mut harness, "Buka folder data");
+    assert_eq!(
+        taken(&mut harness),
+        [Action::SetAutoplay(false), Action::SetNormalize(true), Action::SetCloseToTray(false), Action::OpenDataFolder]
+    );
+    harness.get_by_role_and_label(Role::Button, "Buka halaman BFTX Musik di GitHub");
+
+    // Tanpa folder data tidak ada yang bisa dibuka.
+    let mut harness = harness_sized(Setup { route: Route::Settings, ..Setup::default() }, TALL);
+    harness.run();
+    harness.get_by_label("Koleksi dan pengaturan tidak disimpan di komputer ini.");
+    assert!(harness.query_by_label("Buka folder data").is_none());
 }
 
 #[test]
@@ -1394,6 +1452,16 @@ fn potret() {
         ),
         ("12-terkecil-sedang-diputar-antrean", SMALLEST, Setup { route: Route::Playing, player: playing(9), ..base() }),
         ("14-koleksi", WINDOW, Setup { route: Route::Library, library: library.clone(), player: playing(1), ..base() }),
+        (
+            "15-pengaturan",
+            WINDOW,
+            Setup {
+                route: Route::Settings,
+                data_folder: Some(PathBuf::from("C:\\Users\\Pengguna\\AppData\\Roaming\\BFTX Musik")),
+                player: Snapshot { shuffle: true, repeat: Repeat::All, ..playing(1) },
+                ..base()
+            },
+        ),
         ("13-beranda-seluruhnya", TALL, Setup { player: playing(1), recent: recent.clone(), ..base() }),
     ];
     for (name, size, setup) in scenes {

@@ -43,7 +43,7 @@ fn loader(path: PathBuf) -> Loader {
             return Err(Error::NoAudioFormat);
         }
         let source = AudioSource::open(Box::new(File::open(&path)?))?;
-        Ok(Loaded { source, progress: None })
+        Ok(Loaded { source, progress: None, loudness_db: None })
     })
 }
 

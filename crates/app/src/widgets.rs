@@ -34,6 +34,14 @@ pub enum Icon {
     Check,
     /// Tanda tambah, untuk menyimpan halaman.
     Plus,
+    /// Dua panah bersilang, untuk mengacak antrean.
+    Shuffle,
+    /// Dua panah melingkar, untuk mengulang antrean.
+    Repeat,
+    /// Panah melingkar dengan angka satu, untuk mengulang satu lagu.
+    RepeatOne,
+    /// Roda gigi, untuk halaman Pengaturan.
+    Settings,
     /// Siku ke kiri dan ke kanan: kembali, maju, dan menggeser deretan kartu.
     Left,
     Right,
@@ -50,8 +58,11 @@ pub enum Icon {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ButtonLook {
-    /// Lingkaran bergradasi aksen yang bercahaya, untuk tombol utama.
+    /// Lingkaran pink yang bercahaya, untuk tombol utama.
     Primary,
+    /// Tanpa latar, pink dengan titik di bawahnya kalau menyala. Untuk tombol
+    /// acak dan ulang.
+    Switch(bool),
     /// Tanpa latar, untuk tombol pendamping di bilah pemutar.
     Ghost,
     /// Lingkaran tipis tembus pandang, untuk tombol di atas isi halaman.
@@ -90,7 +101,7 @@ pub fn icon_button(
             let circle = Rect::from_center_size(center, Vec2::splat(2.0 * size));
             if enabled {
                 let glow = if hovered { 0.6 } else { 0.4 };
-                paint::glow(painter, circle, size, theme::VIOLET.gamma_multiply(glow), 22);
+                paint::glow(painter, circle, size, theme::PINK.gamma_multiply(glow), 22);
             }
             paint::accent(painter, circle, size, if enabled { 1.0 } else { 0.4 });
             if hovered {
@@ -103,6 +114,19 @@ pub fn icon_button(
                 painter.circle_filled(center, radius, Color32::from_white_alpha(if pressed { 30 } else { 18 }));
             }
             if enabled { theme::WHITE } else { theme::MUTED.gamma_multiply(0.4) }
+        }
+        ButtonLook::Switch(on) => {
+            if hovered || pressed {
+                painter.circle_filled(center, radius, Color32::from_white_alpha(if pressed { 30 } else { 18 }));
+            }
+            if on {
+                painter.circle_filled(pos2(center.x, rect.bottom() - 1.0), 2.0, theme::PINK);
+                theme::PINK
+            } else if hovered {
+                theme::WHITE
+            } else {
+                theme::MUTED
+            }
         }
         ButtonLook::Soft => {
             let alpha = match (enabled, hovered || pressed) {
@@ -136,6 +160,7 @@ pub fn icon_button(
         ButtonLook::Window | ButtonLook::Close => 10.0,
         ButtonLook::Primary => radius,
         ButtonLook::Ghost | ButtonLook::Soft => radius * 1.05,
+        ButtonLook::Switch(_) => radius * 1.05,
     };
     let area = Rect::from_center_size(center, Vec2::splat(size));
     if icon == Icon::Loading {
@@ -227,6 +252,38 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.line_segment([at(0.5, 0.18), at(0.5, 0.82)], stroke);
             painter.line_segment([at(0.18, 0.5), at(0.82, 0.5)], stroke);
         }
+        Icon::Shuffle => {
+            // Dua jalur bersilang dengan ujung panah di kanan.
+            painter.add(Shape::line(vec![at(0.12, 0.30), at(0.34, 0.30), at(0.62, 0.70), at(0.86, 0.70)], stroke));
+            painter.add(Shape::line(vec![at(0.12, 0.70), at(0.34, 0.70), at(0.62, 0.30), at(0.86, 0.30)], stroke));
+            painter.add(Shape::line(vec![at(0.74, 0.18), at(0.86, 0.30), at(0.74, 0.42)], stroke));
+            painter.add(Shape::line(vec![at(0.74, 0.58), at(0.86, 0.70), at(0.74, 0.82)], stroke));
+        }
+        Icon::Repeat | Icon::RepeatOne => {
+            // Persegi panjang bersudut bulat yang terbuka di dua tempat, dengan
+            // ujung panah ke kanan di atas dan ke kiri di bawah.
+            painter.add(Shape::line(vec![at(0.18, 0.60), at(0.18, 0.40), at(0.28, 0.28), at(0.82, 0.28)], stroke));
+            painter.add(Shape::line(vec![at(0.70, 0.16), at(0.82, 0.28), at(0.70, 0.40)], stroke));
+            painter.add(Shape::line(vec![at(0.82, 0.40), at(0.82, 0.60), at(0.72, 0.72), at(0.18, 0.72)], stroke));
+            painter.add(Shape::line(vec![at(0.30, 0.60), at(0.18, 0.72), at(0.30, 0.84)], stroke));
+            if icon == Icon::RepeatOne {
+                let font = theme::bold(area.height() * 0.34);
+                painter.text(at(0.5, 0.5), Align2::CENTER_CENTER, "1", font, color);
+            }
+        }
+        Icon::Settings => {
+            // Lingkaran dengan delapan gigi.
+            let center = at(0.5, 0.5);
+            painter.circle_stroke(center, 0.24 * area.width(), stroke);
+            painter.circle_stroke(center, 0.08 * area.width(), Stroke::new(stroke.width * 0.9, color));
+            for tooth in 0..8 {
+                let angle = tooth as f32 / 8.0 * TAU;
+                let direction = vec2(angle.cos(), angle.sin());
+                let inner = center + direction * 0.26 * area.width();
+                let outer = center + direction * 0.40 * area.width();
+                painter.line_segment([inner, outer], Stroke::new(stroke.width * 1.3, color));
+            }
+        }
         Icon::Left => {
             painter.add(Shape::line(vec![at(0.60, 0.22), at(0.34, 0.50), at(0.60, 0.78)], stroke));
         }
@@ -315,7 +372,7 @@ pub fn heart_button(ui: &mut Ui, rect: Rect, id: Id, liked: bool, on_accent: boo
     let area = Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height()) * 0.52));
     let (icon, color) = match (liked, lit) {
         (true, _) if on_accent => (Icon::HeartFilled, theme::WHITE),
-        (true, _) => (Icon::HeartFilled, theme::CORAL),
+        (true, _) => (Icon::HeartFilled, theme::PINK),
         (false, true) => (Icon::Heart, theme::WHITE),
         (false, false) => (Icon::Heart, theme::MUTED),
     };
@@ -397,7 +454,7 @@ pub fn pill_button(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, loo
         let radius = HEIGHT / 2.0;
         match look {
             PillLook::Primary => {
-                paint::glow(painter, rect, radius, theme::VIOLET.gamma_multiply(if lit { 0.55 } else { 0.35 }), 24);
+                paint::glow(painter, rect, radius, theme::PINK.gamma_multiply(if lit { 0.55 } else { 0.35 }), 24);
                 paint::accent(painter, rect, radius, 1.0);
                 if lit {
                     painter.rect_filled(rect, radius, Color32::from_white_alpha(22));
@@ -440,10 +497,10 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
     let painter = ui.painter();
     let lit = response.hovered() || response.has_focus();
     if active {
-        // Bidang bergradasi samar, dengan garis aksen di tepi kirinya.
+        // Bidang pink samar, dengan garis pink di tepi kirinya.
         paint::accent(painter, rect, 12, 0.2);
         let mark = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 20.0));
-        painter.rect_filled(mark, 1.5, theme::CORAL);
+        painter.rect_filled(mark, 1.5, theme::PINK);
     } else if lit {
         painter.rect_filled(rect, 12, Color32::from_white_alpha(12));
     }
@@ -460,6 +517,46 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
     let font = if active { theme::semibold(14.5) } else { theme::regular(14.5) };
     painter.text(pos2(area.right() + 14.0, rect.center().y), Align2::LEFT_CENTER, label, font, color);
 
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Satu pilihan nyala atau mati: judul dan keterangannya di kiri, sakelar di
+/// kanan. Seluruh barisnya bisa diklik.
+pub fn switch_row(ui: &mut Ui, title: &str, detail: &str, on: bool) -> Response {
+    const SWITCH: Vec2 = vec2(44.0, 24.0);
+    const SIDE: f32 = 20.0;
+
+    let width = ui.available_width();
+    let text_width = (width - SWITCH.x - 3.0 * SIDE).max(120.0);
+    let painter = ui.painter().clone();
+    let heading = painter.layout(title.to_owned(), theme::semibold(15.0), theme::WHITE, text_width);
+    let note = painter.layout(detail.to_owned(), theme::regular(13.0), theme::MUTED, text_width);
+    let height = (heading.size().y + 4.0 + note.size().y + 2.0 * 16.0).max(64.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Switch, true, on, title));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
+    let lit = response.hovered() || response.has_focus();
+    painter.rect_filled(rect, 14, Color32::from_white_alpha(if lit { 14 } else { 8 }));
+    if response.has_focus() {
+        painter.rect_stroke(rect, 14, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+    }
+    let texts_top = rect.center().y - (heading.size().y + 4.0 + note.size().y) / 2.0;
+    let note_top = texts_top + heading.size().y + 4.0;
+    painter.galley(pos2(rect.left() + SIDE, texts_top), heading, theme::WHITE);
+    painter.galley(pos2(rect.left() + SIDE, note_top), note, theme::MUTED);
+
+    let switch = Rect::from_center_size(pos2(rect.right() - SIDE - SWITCH.x / 2.0, rect.center().y), SWITCH);
+    let radius = SWITCH.y / 2.0;
+    if on {
+        painter.rect_filled(switch, radius, theme::PINK);
+    } else {
+        painter.rect_filled(switch, radius, Color32::from_white_alpha(40));
+    }
+    let knob_x = if on { switch.right() - radius } else { switch.left() + radius };
+    painter.circle_filled(pos2(knob_x, switch.center().y), radius - 3.0, theme::WHITE);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -610,7 +707,7 @@ impl Bar<'_> {
         }
         if self.enabled && active {
             let knob = pos2(x_at(shown), track.center().y);
-            paint::glow(painter, Rect::from_center_size(knob, Vec2::splat(2.0 * KNOB)), KNOB, theme::VIOLET, 12);
+            paint::glow(painter, Rect::from_center_size(knob, Vec2::splat(2.0 * KNOB)), KNOB, theme::PINK, 12);
             painter.circle_filled(knob, KNOB, theme::WHITE);
             if response.has_focus() {
                 painter.circle_stroke(knob, KNOB + 3.5, Stroke::new(2.0, theme::WHITE));

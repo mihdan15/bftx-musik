@@ -8,7 +8,7 @@ use bftx_musik_core::lyrics::{Line, Lyrics};
 use bftx_musik_core::model::{Link, Page, Shelf, Song, Target};
 use bftx_musik_core::player::Status;
 use eframe::egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Rect, Response, RichText, Role,
+    self, Align, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Rect, Response, RichText, Role,
     ScrollArea, Sense, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
@@ -77,6 +77,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         Route::Search => search(ui, state, cx, content.search),
         Route::Library => library(ui, state, cx),
         Route::Playing => playing(ui, state, cx, content),
+        Route::Settings => settings(ui, cx, content),
         Route::Page(target) => page(ui, cx, target, content.page),
     }
 }
@@ -294,7 +295,7 @@ fn banner_art(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, card: CardRef<'_>, cover
     let mut layer = ui.new_child(UiBuilder::new().max_rect(rect));
     layer.set_opacity(opacity);
     let url = card.thumbnail();
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
     let painter = layer.painter();
     painter.rect_filled(rect, BANNER_RADIUS, theme::mix(theme::PANEL, color, 0.45));
     match url.and_then(|url| cx.images.blurred(url)) {
@@ -482,7 +483,7 @@ fn top_card(ui: &mut Ui, cx: &mut Cx<'_>, link: &Link) {
     let hovered = response.contains_pointer() || response.has_focus();
     let lit = ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15);
     let url = link.thumbnail.as_deref();
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
     let painter = ui.painter();
     painter.rect_filled(rect, 20, theme::mix(theme::SURFACE, color, 0.16 + 0.08 * lit));
     paint::fade(painter, rect, 20, color.gamma_multiply(0.22), Side::Top);
@@ -620,7 +621,7 @@ fn artist_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
     let height = (width * 0.36).clamp(250.0, 330.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let url = page.thumbnail.as_deref();
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
     ui.painter().rect_filled(rect, 24, theme::mix(theme::PANEL, color, 0.4));
     match url {
         Some(_) => widgets::wide_cover(ui, cx.images, rect, url, 24.0),
@@ -648,7 +649,7 @@ fn artist_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
 /// Latar berwarna dari sampul kabur di `rect`, memudar ke warna lembar di
 /// bawahnya.
 fn backdrop(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, url: Option<&str>, radius: u8) {
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
     let painter = ui.painter();
     painter.rect_filled(rect, radius, theme::mix(theme::PANEL, color, 0.42));
     match url.and_then(|url| cx.images.blurred(url)) {
@@ -729,7 +730,7 @@ fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>) {
     });
 }
 
-/// Kepala halaman Koleksi: gradasi aksen, jumlah isinya, dan tombol untuk
+/// Kepala halaman Koleksi: bidang pink redup, jumlah isinya, dan tombol untuk
 /// memutar semua lagu yang disukai.
 fn library_header(ui: &mut Ui, cx: &mut Cx<'_>) {
     let library = cx.library;
@@ -737,11 +738,7 @@ fn library_header(ui: &mut Ui, cx: &mut Cx<'_>) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 210.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 24, theme::SURFACE);
-    paint::accent(painter, rect, 24, 0.55);
-    paint::fade(painter, rect, 24, theme::BG.gamma_multiply(0.75), Side::Left);
-    let lower = Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max);
-    let corners = CornerRadius { nw: 0, ne: 0, sw: 24, se: 24 };
-    paint::fade(painter, lower, corners, theme::BG.gamma_multiply(0.45), Side::Bottom);
+    paint::accent(painter, rect, 24, 0.3);
 
     let artists = library.saved.iter().filter(|link| matches!(link.target, Target::Artist(_))).count();
     let counts = [
@@ -779,7 +776,7 @@ fn playing(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conten
     let queue = content.queue;
     let area = ui.max_rect();
     let url = song.thumbnail.as_deref();
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
 
     // Latar: sampul kabur memenuhi lembar isi.
     let painter = ui.painter();
@@ -847,10 +844,96 @@ fn playing(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conten
         Beside::Queue => {
             ScrollArea::vertical().id_salt("antrean").auto_shrink([false, false]).show(&mut body_ui, |ui| {
                 ui.set_width(ui.available_width());
-                parts::song_list(ui, cx, queue, queue.len(), Lead::Cover, current);
+                // Klik sebuah lagu pindah ke lagu itu tanpa mengganti antrean.
+                let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
+                for (index, queued) in queue.iter().enumerate() {
+                    if parts::song_row(ui, cx, index, queued, Lead::Cover, current == Some(index)).clicked() {
+                        cx.actions.push(Action::JumpTo(index));
+                    }
+                }
+                ui.spacing_mut().item_spacing.y = spacing;
             });
         }
     }
+}
+
+/// Alamat kode sumber dan rilis aplikasi.
+const REPOSITORY: &str = "https://github.com/mihdan15/bftx-musik";
+
+/// Halaman Pengaturan: pemutaran, jendela, tempat data, dan keterangan
+/// aplikasi.
+fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
+    let settings = content.settings;
+    scrolled(ui, ("pengaturan", ""), |ui| {
+        ui.add(parts::plain_label(RichText::new("Pengaturan").font(theme::bold(34.0)).color(theme::WHITE)));
+        ui.add_space(14.0);
+
+        parts::section_title(ui, "Pemutaran");
+        ui.add_space(4.0);
+        let autoplay = widgets::switch_row(
+            ui,
+            "Putar lagu serupa setelah antrean habis",
+            "Lagu serupa diambil dari radio YouTube Music untuk lagu terakhir di antrean. Tidak berlaku selama antrean diulang.",
+            settings.autoplay,
+        );
+        if autoplay.clicked() {
+            cx.actions.push(Action::SetAutoplay(!settings.autoplay));
+        }
+        ui.add_space(8.0);
+        let normalize = widgets::switch_row(
+            ui,
+            "Samakan kekerasan suara",
+            "Lagu yang lebih nyaring dari acuan YouTube dipelankan, jadi pindah lagu tidak tiba-tiba lebih keras.",
+            settings.normalize,
+        );
+        if normalize.clicked() {
+            cx.actions.push(Action::SetNormalize(!settings.normalize));
+        }
+
+        ui.add_space(26.0);
+        parts::section_title(ui, "Jendela");
+        ui.add_space(4.0);
+        let tray = widgets::switch_row(
+            ui,
+            "Tutup ke baki sistem",
+            "Tombol tutup menyembunyikan jendela dan musik tetap berjalan. Ikonnya ada di baki dekat jam: klik untuk membuka jendela, klik kanan untuk keluar.",
+            settings.close_to_tray,
+        );
+        if tray.clicked() {
+            cx.actions.push(Action::SetCloseToTray(!settings.close_to_tray));
+        }
+
+        ui.add_space(26.0);
+        parts::section_title(ui, "Data");
+        ui.add_space(4.0);
+        let place = match content.data_folder {
+            Some(folder) => format!("Koleksi dan pengaturan tersimpan di {}.", folder.display()),
+            None => "Koleksi dan pengaturan tidak disimpan di komputer ini.".to_owned(),
+        };
+        ui.add(Label::new(RichText::new(place).font(theme::regular(14.0)).color(theme::MUTED)).wrap());
+        if content.data_folder.is_some() {
+            ui.add_space(10.0);
+            let open = widgets::pill_button(ui, None, "Buka folder", "Buka folder data", PillLook::Outline);
+            if open.clicked() {
+                cx.actions.push(Action::OpenDataFolder);
+            }
+        }
+
+        ui.add_space(26.0);
+        parts::section_title(ui, "Tentang");
+        ui.add_space(4.0);
+        let about = format!(
+            "BFTX Musik {}. Pemutar YouTube Music untuk desktop, tanpa akun. Lirik dari LRCLIB.",
+            env!("CARGO_PKG_VERSION")
+        );
+        ui.add(Label::new(RichText::new(about).font(theme::regular(14.0)).color(theme::MUTED)).wrap());
+        ui.add_space(10.0);
+        let github =
+            widgets::pill_button(ui, None, "Buka GitHub", "Buka halaman BFTX Musik di GitHub", PillLook::Outline);
+        if github.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(REPOSITORY));
+        }
+    });
 }
 
 /// Satu pilihan di atas panel samping halaman Sedang diputar.

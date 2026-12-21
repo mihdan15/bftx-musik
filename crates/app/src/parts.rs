@@ -171,7 +171,7 @@ pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, index: usize, song: &Song, lead: L
     let lit = response.hovered() || response.has_focus();
     let painter = ui.painter();
     if current {
-        paint::glow(painter, rect, 14, theme::VIOLET.gamma_multiply(0.35), 22);
+        paint::glow(painter, rect, 14, theme::PINK.gamma_multiply(0.35), 22);
         paint::accent(painter, rect, 14, 0.92);
     } else if lit {
         painter.rect_filled(rect, 14, Color32::from_white_alpha(14));
@@ -411,7 +411,7 @@ fn card_backdrop(ui: &Ui, cx: &Cx<'_>, rect: Rect, cover: Rect, shape: CoverShap
     }
     let painter = ui.painter();
     painter.rect_filled(rect, 16, Color32::from_white_alpha((18.0 * lit) as u8));
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
     paint::glow(painter, cover, widgets::radius_of(cover, shape), color.gamma_multiply(0.45 * lit), 30);
 }
 
@@ -526,7 +526,7 @@ fn tile(ui: &mut Ui, cx: &mut Cx<'_>, link: &Link, size: Vec2) -> Picked {
 
     let hovered = response.contains_pointer() || response.has_focus();
     let lit = ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15);
-    let color = link.thumbnail.as_deref().and_then(|url| cx.images.color(url)).unwrap_or(theme::VIOLET);
+    let color = link.thumbnail.as_deref().and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
     paint::glow(ui.painter(), rect, 18, color.gamma_multiply(0.18 + 0.32 * lit), 28);
     widgets::cover(ui, cx.images, rect, link.thumbnail.as_deref(), CoverShape::Square);
     let painter = ui.painter();

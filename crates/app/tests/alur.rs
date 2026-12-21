@@ -1,7 +1,7 @@
 //! Uji alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda,
 //! lompat, lagu berikutnya, lalu halaman album (disimpan ke Koleksi), halaman
 //! penyanyi, halaman Sedang diputar dengan lirik dari LRCLIB, menyukai lagu,
-//! dan halaman Koleksi. Semuanya memakai YouTube Music dan LRCLIB yang
+//! halaman Koleksi, dan putar otomatis lagu serupa. Semuanya memakai YouTube Music dan LRCLIB yang
 //! sebenarnya. Dari liriknya hanya jumlah baris yang dicetak.
 //!
 //! Pengaturan dan koleksinya disimpan di folder sementara yang dihapus di akhir
@@ -219,11 +219,12 @@ fn browse_search_play_and_open_pages() {
     if folder.is_some() {
         builder = builder.wgpu();
     }
-    // Volume 0 sudah tercatat di pengaturan sebelum aplikasinya dibuat.
+    // Volume 0 sudah tercatat di pengaturan sebelum aplikasinya dibuat. Ikon
+    // baki dimatikan, supaya tidak muncul di baki sistem selama uji. Putar
+    // otomatis tetap menyala seperti bawaannya.
     let data = DataFolder::new();
-    data.store()
-        .save_settings(&Settings { volume: 0.0, ..Settings::default() })
-        .expect("folder data sementara bisa ditulis");
+    let settings = Settings { volume: 0.0, close_to_tray: false, ..Settings::default() };
+    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
     let store = data.store();
     let mut harness = builder.build_eframe(move |creation| App::with_store(&creation.egui_ctx, store));
 
@@ -481,6 +482,19 @@ fn browse_search_play_and_open_pages() {
     harness.get_all_by_label(&row_label(&liked)).next().expect("lagu yang disukai tampil di Koleksi");
     settle_covers(&mut harness);
     portrait(&mut harness, folder, "alur-6-koleksi", WINDOW);
+
+    // Putar otomatis: antrean berisi satu lagu bertambah dengan lagu serupa
+    // dari radio YouTube Music, tanpa lagu yang sama.
+    harness.state().player().play(vec![first.clone()], 0);
+    let took = pump(&mut harness, "menambah lagu serupa", Duration::from_secs(30), |app| {
+        let snapshot = app.player().snapshot();
+        snapshot.queue_len > 1 || snapshot.trouble.is_some()
+    });
+    let extended = snapshot(&harness);
+    assert_eq!(extended.queue[0].video_id, first.video_id);
+    assert!(extended.queue_len > 1, "lagu serupa tidak ditambahkan: {extended:?}");
+    assert!(extended.queue.iter().skip(1).all(|song| song.video_id != first.video_id), "lagu asal terulang");
+    println!("Lagu serupa : {} lagu ditambahkan ke antrean dalam {} ms", extended.queue_len - 1, took.as_millis());
 
     // Yang tersimpan di folder data sama dengan yang ada di aplikasi.
     assert_eq!(&data.store().load_library(), harness.state().library(), "koleksi.json sama dengan isi aplikasi");

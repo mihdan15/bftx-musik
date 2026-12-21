@@ -7,13 +7,14 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Engine;
 use crate::decode::AudioSource;
 use crate::error::Result;
 use crate::model::Song;
 use crate::output::{Output, PendingSeek};
+use crate::queue::{Queue, Repeat};
 use crate::stream::Progress;
 
 /// Jarak antar pemeriksaan saat ada yang berjalan: posisi putar, akhir lagu,
@@ -30,7 +31,14 @@ pub struct Loaded {
     pub source: AudioSource,
     /// Kemajuan unduhan. Kosong untuk berkas yang sudah ada di komputer.
     pub progress: Option<Progress>,
+    /// Selisih kenyaringan lagu terhadap acuan YouTube, dalam dB, kalau
+    /// diketahui. Dipakai untuk menyamakan kekerasan antar lagu.
+    pub loudness_db: Option<f32>,
 }
+
+/// Cara mencari lagu serupa untuk diputar setelah antrean habis. Dijalankan di
+/// utas tersendiri, jadi boleh menunggu jaringan.
+pub type MoreLoader = Arc<dyn Fn(&Song) -> Result<Vec<Song>> + Send + Sync>;
 
 /// Cara mengubah sebuah lagu menjadi audio yang siap diputar. Dijalankan di
 /// utas tersendiri, jadi boleh menunggu jaringan.
@@ -77,6 +85,12 @@ pub struct Snapshot {
     pub index: usize,
     /// Jumlah lagu di antrean.
     pub queue_len: usize,
+    /// Lagu-lagu antrean dalam urutan putar, termasuk lagu serupa yang
+    /// ditambahkan putar otomatis.
+    pub queue: Arc<Vec<Song>>,
+    /// Antrean sedang diacak.
+    pub shuffle: bool,
+    pub repeat: Repeat,
     pub position: Duration,
     pub duration: Option<Duration>,
     /// Bagian berkas yang sudah terunduh, 0.0 sampai 1.0.
@@ -94,6 +108,9 @@ impl Default for Snapshot {
             song: None,
             index: 0,
             queue_len: 0,
+            queue: Arc::new(Vec::new()),
+            shuffle: false,
+            repeat: Repeat::Off,
             position: Duration::ZERO,
             duration: None,
             downloaded: 0.0,
@@ -120,6 +137,11 @@ enum Command {
     SetVolume(f32),
     Next,
     Previous,
+    JumpTo(usize),
+    SetShuffle(bool),
+    SetRepeat(Repeat),
+    SetAutoplay(bool),
+    SetNormalize(bool),
     Shutdown,
 }
 
@@ -130,6 +152,11 @@ enum Message {
     Loaded {
         generation: u64,
         outcome: Result<Loaded>,
+    },
+    /// Lagu serupa untuk lagu `for_id`, dari utas pencari.
+    More {
+        for_id: String,
+        outcome: Result<Vec<Song>>,
     },
 }
 
@@ -143,17 +170,25 @@ pub struct Player {
 impl Player {
     /// Menyalakan pemutar yang mengambil lagu dari YouTube lewat `engine`.
     pub fn for_engine(engine: Arc<Engine>, on_change: impl Fn() + Send + 'static) -> Player {
+        let radio = Arc::clone(&engine);
         let loader: Loader = Arc::new(move |song: &Song| {
             let resolved = engine.resolve(&song.video_id)?;
             let (source, progress) = engine.open_audio(&resolved)?;
-            Ok(Loaded { source, progress: Some(progress) })
+            Ok(Loaded { source, progress: Some(progress), loudness_db: resolved.format.loudness_db })
         });
-        Player::start(loader, on_change)
+        let more: MoreLoader = Arc::new(move |song: &Song| radio.radio(&song.video_id));
+        Player::start_with(loader, Some(more), on_change)
     }
 
-    /// Menyalakan pemutar. `on_change` dipanggil dari utas pengendali setiap
-    /// keadaannya berubah, misalnya untuk meminta jendela digambar ulang.
+    /// Menyalakan pemutar tanpa putar otomatis. `on_change` dipanggil dari
+    /// utas pengendali setiap keadaannya berubah, misalnya untuk meminta
+    /// jendela digambar ulang.
     pub fn start(loader: Loader, on_change: impl Fn() + Send + 'static) -> Player {
+        Player::start_with(loader, None, on_change)
+    }
+
+    /// Menyalakan pemutar. `more` mencari lagu serupa untuk putar otomatis.
+    pub fn start_with(loader: Loader, more: Option<MoreLoader>, on_change: impl Fn() + Send + 'static) -> Player {
         let (messages, inbox) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Snapshot::default()));
 
@@ -163,16 +198,25 @@ impl Player {
         // sistem kehabisan sumber daya.
         let (for_loaders, for_snapshots) = (messages.clone(), Arc::clone(&shared));
         let _ = thread::Builder::new().name("bftx-musik-pemutar".to_owned()).spawn(move || {
+            let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |time| time.as_nanos() as u64);
             Controller {
                 loader,
+                more,
                 inbox,
                 messages: for_loaders,
                 shared: for_snapshots,
                 on_change: Box::new(on_change),
                 generation: 0,
                 output: None,
-                queue: Vec::new(),
-                index: 0,
+                queue: Queue::new(seed),
+                shown: Arc::new(Vec::new()),
+                repeat: Repeat::Off,
+                autoplay: false,
+                normalize: false,
+                loudness_db: None,
+                extending: None,
+                extended_for: None,
+                ended_waiting: false,
                 status: Status::Idle,
                 progress: None,
                 seek: None,
@@ -224,6 +268,34 @@ impl Player {
         self.send(Command::Previous);
     }
 
+    /// Memutar lagu ke-`position` dalam urutan antrean sekarang, tanpa
+    /// mengganti antreannya.
+    pub fn jump_to(&self, position: usize) {
+        self.send(Command::JumpTo(position));
+    }
+
+    /// Mengacak antrean atau mengembalikan urutan aslinya.
+    pub fn set_shuffle(&self, on: bool) {
+        self.send(Command::SetShuffle(on));
+    }
+
+    pub fn set_repeat(&self, repeat: Repeat) {
+        self.send(Command::SetRepeat(repeat));
+    }
+
+    /// Menyalakan putar otomatis: setelah antrean habis, lagu serupa dicari
+    /// dan diputar. Hanya bekerja kalau pemutar dinyalakan dengan pencari lagu
+    /// serupa, dan selama antrean tidak diulang.
+    pub fn set_autoplay(&self, on: bool) {
+        self.send(Command::SetAutoplay(on));
+    }
+
+    /// Menyamakan kekerasan antar lagu: lagu yang lebih nyaring dari acuan
+    /// YouTube dipelankan sebanyak selisihnya.
+    pub fn set_normalize(&self, on: bool) {
+        self.send(Command::SetNormalize(on));
+    }
+
     fn send(&self, command: Command) {
         let _ = self.messages.send(Message::Command(command));
     }
@@ -250,6 +322,8 @@ fn gain(volume: f32) -> f32 {
 /// Keadaan di utas pengendali.
 struct Controller {
     loader: Loader,
+    /// Pencari lagu serupa untuk putar otomatis.
+    more: Option<MoreLoader>,
     inbox: Receiver<Message>,
     /// Untuk utas pemuat mengirim hasilnya.
     messages: Sender<Message>,
@@ -260,8 +334,23 @@ struct Controller {
     /// Perangkat suara. Dibuka saat lagu pertama siap, dan tidak pernah
     /// berpindah utas.
     output: Option<Output>,
-    queue: Vec<Song>,
-    index: usize,
+    queue: Queue,
+    /// Salinan lagu-lagu antrean untuk keadaan yang disiarkan. Dibuat ulang
+    /// hanya saat antreannya berubah.
+    shown: Arc<Vec<Song>>,
+    repeat: Repeat,
+    autoplay: bool,
+    normalize: bool,
+    /// Kenyaringan lagu yang sedang diputar menurut YouTube.
+    loudness_db: Option<f32>,
+    /// Lagu yang lagu serupanya sedang dicari.
+    extending: Option<String>,
+    /// Lagu terakhir yang lagu serupanya sudah dicari, supaya tidak dicari
+    /// dua kali.
+    extended_for: Option<String>,
+    /// Antrean habis selagi lagu serupa masih dicari. Begitu lagunya datang,
+    /// pemutaran berlanjut.
+    ended_waiting: bool,
     status: Status,
     /// Unduhan lagu yang sedang diputar.
     progress: Option<Progress>,
@@ -300,6 +389,7 @@ impl Controller {
                 Some(Message::Command(Command::Shutdown)) => break,
                 Some(Message::Command(command)) => self.handle(command),
                 Some(Message::Loaded { generation, outcome }) => self.loaded(generation, outcome),
+                Some(Message::More { for_id, outcome }) => self.extended(&for_id, outcome),
                 None => {}
             }
             self.tick();
@@ -320,9 +410,11 @@ impl Controller {
     fn handle(&mut self, command: Command) {
         match command {
             Command::Play { queue, index } => {
-                if index < queue.len() {
-                    self.queue = queue;
-                    self.index = index;
+                if self.queue.replace(queue, index) {
+                    // Lagu serupa yang masih dicari untuk antrean lama dibuang.
+                    self.extending = None;
+                    self.extended_for = None;
+                    self.queue_changed();
                     self.start_current();
                 }
             }
@@ -349,42 +441,60 @@ impl Controller {
             Command::Seek(position) => self.seek_to(position),
             Command::SetVolume(volume) => {
                 self.volume = volume.clamp(0.0, 1.0);
-                if let Some(output) = &mut self.output {
-                    output.set_volume(gain(self.volume));
-                }
+                self.apply_volume();
             }
             Command::Next => {
-                if self.index + 1 < self.queue.len() {
-                    self.index += 1;
+                if self.queue.advance(self.repeat == Repeat::All) {
                     self.start_current();
                 }
             }
             Command::Previous => {
                 let playing = matches!(self.status, Status::Playing | Status::Paused);
-                if playing && (self.index == 0 || self.position() > RESTART_AFTER) {
+                if playing && (self.queue.index() == 0 || self.position() > RESTART_AFTER) {
                     self.seek_to(Duration::ZERO);
-                } else if self.index > 0 {
-                    self.index -= 1;
-                    self.start_current();
-                } else if !self.queue.is_empty() && self.status == Status::Idle {
+                } else if self.queue.retreat() || (!self.queue.is_empty() && self.status == Status::Idle) {
                     self.start_current();
                 }
+            }
+            Command::JumpTo(position) => {
+                if self.queue.jump(position) {
+                    self.start_current();
+                }
+            }
+            Command::SetShuffle(on) => {
+                self.queue.set_shuffle(on);
+                self.queue_changed();
+                self.maybe_extend();
+            }
+            Command::SetRepeat(repeat) => {
+                self.repeat = repeat;
+                self.maybe_extend();
+            }
+            Command::SetAutoplay(on) => {
+                self.autoplay = on;
+                self.maybe_extend();
+            }
+            Command::SetNormalize(on) => {
+                self.normalize = on;
+                self.apply_volume();
             }
             Command::Shutdown => {}
         }
     }
 
-    /// Menghentikan lagu yang sedang berjalan dan mulai memuat lagu di
-    /// `self.index`.
+    /// Menghentikan lagu yang sedang berjalan dan mulai memuat lagu yang
+    /// sekarang ditunjuk antrean.
     fn start_current(&mut self) {
         self.halt();
-        let Some(song) = self.queue.get(self.index).cloned() else {
+        self.ended_waiting = false;
+        let Some(song) = self.queue.current().cloned() else {
             self.status = Status::Idle;
             return;
         };
         self.status = Status::Loading;
         self.trouble = None;
         self.ended_at = None;
+        self.maybe_extend();
 
         self.generation += 1;
         let generation = self.generation;
@@ -411,13 +521,12 @@ impl Controller {
         };
         if self.output.is_none() {
             match Output::open() {
-                Ok(mut output) => {
-                    output.set_volume(gain(self.volume));
-                    self.output = Some(output);
-                }
+                Ok(output) => self.output = Some(output),
                 Err(err) => return self.fail(TroubleKind::Device, err.to_string()),
             }
         }
+        self.loudness_db = loaded.loudness_db;
+        self.apply_volume();
         if let Some(output) = &mut self.output {
             output.play(loaded.source);
             self.progress = loaded.progress;
@@ -466,15 +575,81 @@ impl Controller {
         let decode_error = self.output.as_ref().and_then(Output::failure);
         match download_error.or(decode_error) {
             Some(detail) => self.fail(TroubleKind::Cut, detail),
-            None if self.index + 1 < self.queue.len() => {
-                self.index += 1;
-                self.start_current();
-            }
+            None if self.repeat == Repeat::One => self.start_current(),
+            None if self.queue.advance(self.repeat == Repeat::All) => self.start_current(),
             None => {
                 self.ended_at = self.output.as_ref().and_then(Output::duration);
                 self.halt();
                 self.status = Status::Idle;
+                self.ended_waiting = self.extending.is_some();
             }
+        }
+    }
+
+    /// Kekuatan sinyal untuk volume sekarang, dipelankan sebanyak selisih
+    /// kenyaringan lagu kalau penyamaan kekerasan menyala. Lagu yang lebih
+    /// pelan dari acuan tidak dikeraskan, sama seperti di YouTube.
+    fn level(&self) -> f32 {
+        let damping = match self.loudness_db {
+            Some(db) if self.normalize && db > 0.0 => 10f32.powf(-db / 20.0),
+            _ => 1.0,
+        };
+        gain(self.volume) * damping
+    }
+
+    fn apply_volume(&mut self) {
+        let level = self.level();
+        if let Some(output) = &mut self.output {
+            output.set_volume(level);
+        }
+    }
+
+    /// Membuat ulang salinan antrean yang disiarkan.
+    fn queue_changed(&mut self) {
+        self.shown = Arc::new(self.queue.songs().to_vec());
+    }
+
+    /// Mulai mencari lagu serupa kalau lagu yang sedang diputar adalah lagu
+    /// terakhir, putar otomatis menyala, dan antrean tidak diulang.
+    fn maybe_extend(&mut self) {
+        let Some(more) = self.more.clone() else { return };
+        let Some(song) = self.queue.current().cloned() else { return };
+        let wanted = self.autoplay
+            && self.repeat == Repeat::Off
+            && self.queue.is_last()
+            && self.extending.is_none()
+            && self.extended_for.as_deref() != Some(song.video_id.as_str());
+        if !wanted {
+            return;
+        }
+        self.extending = Some(song.video_id.clone());
+        let messages = self.messages.clone();
+        let spawned = thread::Builder::new().name("bftx-musik-lagu-serupa".to_owned()).spawn(move || {
+            let outcome = more(&song);
+            let _ = messages.send(Message::More { for_id: song.video_id, outcome });
+        });
+        if spawned.is_err() {
+            self.extending = None;
+        }
+    }
+
+    /// Lagu serupa sudah datang. Lagu yang belum ada di antrean ditambahkan
+    /// di belakang. Kalau antrean sudah habis selagi menunggu, pemutaran
+    /// berlanjut ke lagu tambahan pertama.
+    fn extended(&mut self, for_id: &str, outcome: Result<Vec<Song>>) {
+        if self.extending.as_deref() != Some(for_id) {
+            return;
+        }
+        self.extending = None;
+        self.extended_for = Some(for_id.to_owned());
+        let waiting = std::mem::take(&mut self.ended_waiting);
+        let Ok(songs) = outcome else { return };
+        if !self.autoplay || self.queue.append(songs) == 0 {
+            return;
+        }
+        self.queue_changed();
+        if waiting && self.status == Status::Idle && self.queue.advance(false) {
+            self.start_current();
         }
     }
 
@@ -512,7 +687,7 @@ impl Controller {
     }
 
     fn publish(&self) {
-        let song = self.queue.get(self.index).cloned();
+        let song = self.queue.current().cloned();
         let playing = matches!(self.status, Status::Playing | Status::Paused);
         let stated = song.as_ref().and_then(|song| song.duration_secs).map(|secs| Duration::from_secs(u64::from(secs)));
         let duration = match (&self.output, playing) {
@@ -528,8 +703,11 @@ impl Controller {
         let snapshot = Snapshot {
             status: self.status,
             song,
-            index: self.index,
+            index: self.queue.index(),
             queue_len: self.queue.len(),
+            queue: Arc::clone(&self.shown),
+            shuffle: self.queue.is_shuffled(),
+            repeat: self.repeat,
             position: self.position(),
             duration,
             downloaded,

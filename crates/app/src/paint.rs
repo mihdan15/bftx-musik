@@ -1,9 +1,9 @@
-//! Cat yang tidak ada di egui: gradasi aksen, warna yang memudar, cahaya
-//! berwarna di bawah sampul, gambar yang mengisi bidang tanpa gepeng, dan
-//! batang yang naik turun untuk lagu yang sedang diputar.
+//! Cat yang tidak ada di egui: bidang aksen, gambar yang memudar ke latar,
+//! cahaya berwarna di bawah sampul, gambar yang mengisi bidang tanpa gepeng,
+//! dan batang yang naik turun untuk lagu yang sedang diputar.
 //!
-//! Gradasi dan pudar digambar dengan tekstur kecil yang direntangkan, jadi
-//! murah: satu bidang per gradasi, berapa pun besarnya.
+//! Pudar digambar dengan tekstur kecil yang direntangkan, jadi murah: satu
+//! bidang per pudar, berapa pun besarnya.
 
 use eframe::egui::epaint::{RectShape, Shadow};
 use eframe::egui::{
@@ -18,8 +18,6 @@ pub const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 /// Tekstur yang dipakai berulang. Dibuat sekali per jendela.
 #[derive(Clone)]
 struct Paints {
-    /// Gradasi aksen dari kiri ke kanan.
-    accent: TextureHandle,
     /// Putih yang pekat di kiri dan bening di kanan.
     across: TextureHandle,
     /// Putih yang pekat di atas dan bening di bawah.
@@ -44,7 +42,6 @@ impl Paints {
         let icon = theme::icon_sized(64);
         let logo = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
         Paints {
-            accent: load("bftx-aksen", ramp([STEPS, 1], &theme::accent_at)),
             across: load("bftx-pudar-mendatar", ramp([STEPS, 1], &fading)),
             down: load("bftx-pudar-menurun", ramp([1, STEPS], &fading)),
             logo: load("bftx-logo", logo),
@@ -68,10 +65,9 @@ pub fn texture(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, i
     painter.add(RectShape::filled(rect, radius, tint).with_texture(id, uv));
 }
 
-/// Bidang bergradasi aksen: biru di kiri, ungu di tengah, coral di kanan.
+/// Bidang berwarna aksen pink. `opacity` 1 memberi pink pekat.
 pub fn accent(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, opacity: f32) {
-    let id = paints(painter.ctx()).accent.id();
-    texture(painter, rect, radius, id, WHOLE, Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
+    painter.rect_filled(rect, radius, theme::PINK.gamma_multiply(opacity.clamp(0.0, 1.0)));
 }
 
 /// Sisi bidang tempat warna pudar paling pekat.

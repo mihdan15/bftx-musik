@@ -11,6 +11,7 @@ pub mod lyrics;
 pub mod model;
 pub mod output;
 pub mod player;
+pub mod queue;
 pub mod stream;
 pub mod ytdlp;
 
@@ -68,6 +69,12 @@ impl Engine {
     /// berupa berkas JPEG, PNG, atau WebP.
     pub fn fetch_image(&self, url: &str) -> Result<Vec<u8>> {
         images::fetch(&self.agent, url)
+    }
+
+    /// Lagu-lagu serupa dengan lagu `video_id`, dari radio lagu itu di
+    /// YouTube Music. Lagu itu sendiri biasanya ada di urutan pertama.
+    pub fn radio(&self, video_id: &str) -> Result<Vec<Song>> {
+        self.innertube.radio(video_id)
     }
 
     /// Lirik sebuah lagu dari LRCLIB. `length` panjang lagu dari berkas

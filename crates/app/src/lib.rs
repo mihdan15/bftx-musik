@@ -4,6 +4,10 @@
 //! menyambungkannya ke mesin: beranda, hasil cari, dan halaman dimuat di utas
 //! sendiri, sampul dimuat oleh [`images`], dan lagu diputar oleh pengendali
 //! pemutar di mesin.
+//!
+//! Pekerjaan yang tidak menggambar, seperti mencatat riwayat putar, kontrol
+//! media Windows, dan ikon baki, dijalankan di [`eframe::App::logic`]. Bagian
+//! itu tetap jalan selama jendelanya disembunyikan ke baki.
 
 pub mod images;
 pub mod media;
@@ -12,6 +16,7 @@ mod paint;
 mod parts;
 pub mod store;
 pub mod theme;
+pub mod tray;
 pub mod view;
 mod widgets;
 
@@ -23,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use bftx_musik_core::lyrics::Lyrics;
 use bftx_musik_core::model::{Link, Page, SearchKind, Shelf, Song, Target};
-use bftx_musik_core::player::{Player, Snapshot};
+use bftx_musik_core::player::{Player, Snapshot, Status};
 use bftx_musik_core::{Engine, Error};
 use eframe::egui;
 use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
@@ -32,6 +37,7 @@ use eframe::wgpu;
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
 use crate::store::{Library, Settings, Store};
+use crate::tray::{Tray, TrayCommand};
 use crate::view::{Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
 
 /// Nama aplikasi, dipakai untuk judul jendela.
@@ -218,6 +224,15 @@ pub struct App {
     media: Option<MediaControls>,
     /// Sudah dicoba mendaftar ke kontrol media Windows.
     media_tried: bool,
+    /// Ikon di baki sistem. Ada selama "tutup ke baki" menyala.
+    tray: Option<Tray>,
+    /// Keterangan dan keadaan putar yang terakhir dikirim ke ikon baki.
+    tray_shown: Option<(String, bool)>,
+    /// Pengguna memilih Keluar dari ikon baki: penutupan berikutnya tidak
+    /// ditahan.
+    quitting: bool,
+    /// Jendela sedang disembunyikan ke baki.
+    hidden: bool,
     /// Halaman yang lagunya diputar begitu halamannya selesai dimuat.
     play_when_loaded: Option<Target>,
     home: Load<Vec<Shelf>>,
@@ -225,8 +240,6 @@ pub struct App {
     /// Nomor urut pencarian terakhir.
     search_id: u64,
     pages: HashMap<Target, Load<Page>>,
-    /// Antrean yang terakhir dikirim ke pemutar.
-    queue: Vec<Song>,
     /// Judul jendela yang terakhir dipasang.
     title: String,
     arrivals: Receiver<Arrival>,
@@ -252,6 +265,10 @@ impl App {
         let settings = store.load_settings();
         let library = store.load_library();
         player.set_volume(settings.volume);
+        player.set_shuffle(settings.shuffle);
+        player.set_repeat(settings.repeat);
+        player.set_autoplay(settings.autoplay);
+        player.set_normalize(settings.normalize);
         let mut app = App {
             engine,
             player,
@@ -268,12 +285,15 @@ impl App {
             lyrics: HashMap::new(),
             media: None,
             media_tried: false,
+            tray: None,
+            tray_shown: None,
+            quitting: false,
+            hidden: false,
             play_when_loaded: None,
             home: Load::Loading,
             search: None,
             search_id: 0,
             pages: HashMap::new(),
-            queue: Vec::new(),
             title: NAME.to_owned(),
             arrivals,
             for_arrivals,
@@ -305,9 +325,26 @@ impl App {
         self.pages.get(target)
     }
 
-    /// Antrean yang terakhir dikirim ke pemutar.
-    pub fn queue(&self) -> &[Song] {
-        &self.queue
+    /// Antrean pemutar dalam urutan putar.
+    pub fn queue(&self) -> Arc<Vec<Song>> {
+        self.player.snapshot().queue
+    }
+
+    /// Jendelanya sedang disembunyikan ke baki.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Ikon baki, kalau terpasang.
+    pub fn tray(&self) -> Option<&Tray> {
+        self.tray.as_ref()
+    }
+
+    /// Menutup aplikasi sungguhan, tanpa disembunyikan ke baki.
+    pub fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.request_repaint();
     }
 
     /// Halaman yang baru dibuka, yang terbaru lebih dulu.
@@ -337,21 +374,24 @@ impl App {
         self.media.is_some()
     }
 
-    /// Menggambar satu bingkai dan menjalankan apa yang diminta pengguna.
-    pub fn frame(&mut self, ui: &mut egui::Ui) {
+    /// Pekerjaan satu bingkai yang tidak menggambar: jawaban dari jaringan,
+    /// riwayat putar, ukuran jendela, kontrol media, ikon baki, dan permintaan
+    /// menutup jendela. Juga dijalankan selama jendelanya tersembunyi.
+    pub fn tick(&mut self, ctx: &egui::Context) {
         while let Ok(arrival) = self.arrivals.try_recv() {
             self.accept(arrival);
         }
-        self.images.begin_frame();
 
         let snapshot = self.player.snapshot();
         let title = window_title(&snapshot);
         if title != self.title {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }
         self.record_play(&snapshot);
-        self.follow_window(ui.ctx());
+        if !self.hidden {
+            self.follow_window(ctx);
+        }
         let commands = self.media.as_ref().map(MediaControls::commands).unwrap_or_default();
         for command in commands {
             self.media_command(command, &snapshot);
@@ -359,9 +399,22 @@ impl App {
         if let Some(media) = &mut self.media {
             media.update(&snapshot);
         }
-        if self.settings_changed.is_some_and(|changed| changed.elapsed() >= SETTINGS_SETTLE) {
-            self.save_settings();
+        self.tray_tick(ctx, &snapshot);
+        self.close_to_tray(ctx);
+        if let Some(changed) = self.settings_changed {
+            let waited = changed.elapsed();
+            if waited >= SETTINGS_SETTLE {
+                self.save_settings();
+            } else {
+                ctx.request_repaint_after(SETTINGS_SETTLE - waited);
+            }
         }
+    }
+
+    /// Menggambar satu bingkai dan menjalankan apa yang diminta pengguna.
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
+        self.images.begin_frame();
+        let snapshot = self.player.snapshot();
         let content = Content {
             route: &self.route,
             can_go_back: !self.history.is_empty(),
@@ -372,8 +425,10 @@ impl App {
                 Route::Page(target) => self.pages.get(target),
                 _ => None,
             },
-            queue: &self.queue,
+            queue: &snapshot.queue,
             recent: &self.library.recent,
+            settings: &self.settings,
+            data_folder: self.store.folder(),
             library: &self.library,
             lyrics: snapshot.song.as_ref().and_then(|song| self.lyrics.get(&song.video_id)),
             player: &snapshot,
@@ -406,15 +461,14 @@ impl App {
             }
             Action::Play { songs, index } => {
                 self.play_when_loaded = None;
-                self.queue.clone_from(&songs);
                 self.player.play(songs, index);
             }
+            Action::JumpTo(position) => self.player.jump_to(position),
             Action::PlayTarget(target) => match self.pages.get(&target) {
                 Some(Load::Ready(page)) => {
                     let songs = page.songs.clone();
                     self.play_when_loaded = None;
                     if !songs.is_empty() {
-                        self.queue.clone_from(&songs);
                         self.player.play(songs, 0);
                     }
                 }
@@ -432,6 +486,42 @@ impl App {
                 self.player.set_volume(volume);
                 self.settings.volume = volume;
                 self.settings_changed = Some(Instant::now());
+            }
+            Action::ToggleShuffle => {
+                let on = !self.player.snapshot().shuffle;
+                self.player.set_shuffle(on);
+                self.settings.shuffle = on;
+                self.save_settings();
+            }
+            Action::CycleRepeat => {
+                let repeat = self.player.snapshot().repeat.next();
+                self.player.set_repeat(repeat);
+                self.settings.repeat = repeat;
+                self.save_settings();
+            }
+            Action::SetAutoplay(on) => {
+                self.player.set_autoplay(on);
+                self.settings.autoplay = on;
+                self.save_settings();
+            }
+            Action::SetNormalize(on) => {
+                self.player.set_normalize(on);
+                self.settings.normalize = on;
+                self.save_settings();
+            }
+            Action::SetCloseToTray(on) => {
+                self.settings.close_to_tray = on;
+                if !on {
+                    self.tray = None;
+                    self.tray_shown = None;
+                }
+                self.save_settings();
+            }
+            Action::OpenDataFolder => {
+                if let Some(folder) = self.store.folder() {
+                    let _ = std::fs::create_dir_all(folder);
+                    let _ = std::process::Command::new("explorer").arg(folder).spawn();
+                }
             }
             Action::ToggleLike(song) => {
                 self.library.toggle_like(&song);
@@ -471,7 +561,7 @@ impl App {
                         self.lyrics.remove(&song.video_id);
                     }
                 }
-                Route::Library => {}
+                Route::Library | Route::Settings => {}
             },
             Action::Window(action) => {
                 let command = match action {
@@ -534,6 +624,63 @@ impl App {
             Command::Previous => self.player.previous(),
             Command::Seek(position) => self.player.seek(position),
         }
+    }
+
+    /// Memasang ikon baki kalau "tutup ke baki" menyala, lalu menjalankan
+    /// pilihan dari ikon itu dan memperbarui keterangannya.
+    fn tray_tick(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+        if self.settings.close_to_tray && self.tray.is_none() && !self.quitting {
+            let wake = ctx.clone();
+            self.tray = Tray::create(&theme::icon_sized(32), &self.title, move || wake.request_repaint()).ok();
+            self.tray_shown = None;
+        }
+        let commands = self.tray.as_ref().map(Tray::commands).unwrap_or_default();
+        for command in commands {
+            match command {
+                TrayCommand::Show => self.show_window(ctx),
+                TrayCommand::TogglePause => self.player.toggle_pause(),
+                TrayCommand::Next => self.player.next(),
+                TrayCommand::Previous => self.player.previous(),
+                TrayCommand::Quit => self.quit(ctx),
+            }
+        }
+        let shown = (self.title.clone(), snapshot.status == Status::Playing);
+        if let Some(tray) = &mut self.tray
+            && self.tray_shown.as_ref() != Some(&shown)
+        {
+            tray.set_tip(&shown.0);
+            tray.set_playing(shown.1);
+            self.tray_shown = Some(shown);
+        }
+    }
+
+    /// Menahan penutupan jendela dan menyembunyikannya ke baki, selama "tutup
+    /// ke baki" menyala dan ikonnya terpasang. Pertama kali terjadi, ikon baki
+    /// memberi tahu bahwa musiknya tetap berjalan.
+    fn close_to_tray(&mut self, ctx: &egui::Context) {
+        let requested = ctx.input(|input| input.viewport().close_requested());
+        if !requested || self.quitting || !self.settings.close_to_tray {
+            return;
+        }
+        let Some(tray) = &mut self.tray else { return };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.hidden = true;
+        if !self.settings.tray_hint_shown {
+            tray.notify(
+                "BFTX Musik masih berjalan",
+                "Klik ikon ini untuk membuka jendelanya lagi. Untuk menutup aplikasi, klik kanan ikon ini lalu pilih Keluar.",
+            );
+            self.settings.tray_hint_shown = true;
+            self.save_settings();
+        }
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.hidden = false;
     }
 
     /// Mendaftarkan jendela ke kontrol media Windows, sekali saja.
@@ -673,7 +820,6 @@ impl App {
                 if self.play_when_loaded.as_ref() == Some(&target) {
                     self.play_when_loaded = None;
                     if !songs.is_empty() {
-                        self.queue.clone_from(&songs);
                         self.player.play(songs, 0);
                     }
                 }
@@ -686,8 +832,12 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.attach_media(frame);
+        self.tick(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }
 

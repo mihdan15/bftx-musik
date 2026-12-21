@@ -6,22 +6,24 @@
 //! aplikasi, tombol kembali dan maju, kolom cari, dan tombol jendela; sisi kiri
 //! untuk berpindah halaman; lembar isi di tengah; dan bilah pemutar di bawah.
 
+use std::path::Path;
 use std::time::Duration;
 
 use bftx_musik_core::lyrics::Lyrics;
 use bftx_musik_core::model::{Link, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, TroubleKind};
+use bftx_musik_core::queue::Repeat;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, PointerButton,
-    Rect, ResizeDirection, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
-    WidgetInfo, pos2, vec2,
+    self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, PointerButton, Rect,
+    ResizeDirection, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo,
+    pos2, vec2,
 };
 
 use crate::images::Images;
-use crate::paint::{self, Side};
+use crate::paint;
 use crate::parts::{self, Cx};
-use crate::store::Library;
+use crate::store::{Library, Settings};
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
 use crate::{pages, theme};
 
@@ -34,6 +36,8 @@ pub enum Route {
     Library,
     /// Lagu yang sedang diputar, liriknya, dan antreannya.
     Playing,
+    /// Pengaturan pemutaran, jendela, dan data, dan keterangan aplikasi.
+    Settings,
     /// Halaman album, playlist, atau penyanyi.
     Page(Target),
 }
@@ -108,7 +112,7 @@ pub struct Content<'a> {
     pub search: Option<&'a SearchResults>,
     /// Isi halaman yang sedang dibuka, kalau `route` sebuah halaman.
     pub page: Option<&'a Load<Page>>,
-    /// Antrean yang terakhir dikirim ke pemutar.
+    /// Antrean pemutar dalam urutan putar.
     pub queue: &'a [Song],
     /// Halaman album, playlist, dan penyanyi yang baru dibuka, yang terbaru
     /// lebih dulu.
@@ -117,6 +121,9 @@ pub struct Content<'a> {
     pub library: &'a Library,
     /// Lirik lagu yang sedang diputar, kalau sudah diminta.
     pub lyrics: Option<&'a Load<Option<Lyrics>>>,
+    pub settings: &'a Settings,
+    /// Folder tempat pengaturan dan koleksi disimpan, kalau ada.
+    pub data_folder: Option<&'a Path>,
     pub player: &'a Snapshot,
 }
 
@@ -135,11 +142,22 @@ pub enum Action {
     /// Putar lagu-lagu halaman album, playlist, atau penyanyi dari lagu
     /// pertamanya. Halamannya dimuat dulu kalau belum ada.
     PlayTarget(Target),
+    /// Putar lagu ke-`index` di antrean sekarang, tanpa mengganti antreannya.
+    JumpTo(usize),
     TogglePause,
     Next,
     Previous,
     Seek(Duration),
     SetVolume(f32),
+    /// Acak antrean, atau kembalikan urutan aslinya.
+    ToggleShuffle,
+    /// Ganti cara mengulang: mati, semua, satu lagu.
+    CycleRepeat,
+    SetAutoplay(bool),
+    SetNormalize(bool),
+    SetCloseToTray(bool),
+    /// Buka folder data di Explorer.
+    OpenDataFolder,
     /// Sukai lagu yang belum disukai, atau sebaliknya.
     ToggleLike(Song),
     /// Simpan halaman ke Koleksi, atau keluarkan dari sana.
@@ -266,10 +284,6 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         let sheet = ui.max_rect();
         let painter = ui.painter();
         painter.rect_filled(sheet, SHEET_RADIUS, theme::PANEL);
-        // Cahaya ungu samar di bagian atas lembar.
-        let top = Rect::from_min_max(sheet.min, pos2(sheet.right(), sheet.top() + 320.0));
-        let corners = CornerRadius { nw: SHEET_RADIUS, ne: SHEET_RADIUS, sw: 0, se: 0 };
-        paint::fade(painter, top, corners, theme::VIOLET.gamma_multiply(0.09), Side::Top);
 
         let mut page = ui.new_child(UiBuilder::new().max_rect(sheet).layout(Layout::top_down(Align::Min)));
         page.set_clip_rect(sheet);
@@ -329,7 +343,7 @@ fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized:
 
     // Nama aplikasi, di atas sisi kiri.
     let logo = Rect::from_min_size(pos2(rect.left() + 22.0, rect.center().y - 15.0), Vec2::splat(30.0));
-    paint::glow(ui.painter(), logo, 8, theme::VIOLET.gamma_multiply(0.45), 18);
+    paint::glow(ui.painter(), logo, 8, theme::PINK.gamma_multiply(0.45), 18);
     paint::logo(ui.painter(), logo);
     let mut name = LayoutJob::default();
     name.append("BFTX", 0.0, TextFormat::simple(theme::bold(19.0), theme::TEXT));
@@ -404,7 +418,7 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, actions: &mut Ve
     );
     let painter = ui.painter();
     if focused {
-        paint::glow(painter, field.rect, 20, theme::VIOLET.gamma_multiply(0.35), 16);
+        paint::glow(painter, field.rect, 20, theme::PINK.gamma_multiply(0.35), 16);
         painter.rect_stroke(field.rect, 20, Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.8)), StrokeKind::Inside);
     }
     let glass = Rect::from_center_size(pos2(field.rect.left() + 24.0, field.rect.center().y), Vec2::splat(16.0));
@@ -430,6 +444,7 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
         (Icon::Search, "Cari", Route::Search),
         (Icon::Library, "Koleksi", Route::Library),
         (Icon::Disc, "Sedang diputar", Route::Playing),
+        (Icon::Settings, "Pengaturan", Route::Settings),
     ];
     for (icon, label, route) in places {
         if widgets::nav_item(ui, icon, label, *content.route == route).clicked() {
@@ -469,7 +484,7 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
         let response = ui.interact(rect, Id::unique("sampul-sisi"), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Sampul lagu yang sedang diputar"));
         let url = song.thumbnail.as_deref();
-        let color = url.and_then(|url| images.color(url)).unwrap_or(theme::VIOLET);
+        let color = url.and_then(|url| images.color(url)).unwrap_or(theme::PINK);
         let radius = widgets::radius_of(rect, CoverShape::Square);
         paint::glow(ui.painter(), rect, radius, color.gamma_multiply(0.5), 40);
         widgets::cover(ui, images, rect, url, CoverShape::Square);
@@ -554,10 +569,7 @@ fn player_bar(
     let Some(song) = &player.song else { return };
     let outer = ui.max_rect();
     let url = song.thumbnail.as_deref();
-    let color = url.and_then(|url| images.color(url)).unwrap_or(theme::VIOLET);
-    // Warna sampul memancar samar dari kiri.
-    let wash = Rect::from_min_max(outer.min, pos2(outer.left() + outer.width() * 0.5, outer.bottom()));
-    paint::fade(ui.painter(), wash, 0, color.gamma_multiply(0.16), Side::Left);
+    let color = url.and_then(|url| images.color(url)).unwrap_or(theme::PINK);
 
     let inner = outer.shrink2(vec2(20.0, 0.0));
     let left_width = (inner.width() * 0.3).clamp(220.0, 360.0);
@@ -653,6 +665,24 @@ fn player_bar(
     .clicked()
     {
         actions.push(Action::Next);
+    }
+
+    // Acak di kiri tombol sebelumnya, ulang di kanan tombol berikutnya.
+    let shuffle = centered(previous.center().x - SIDE - 10.0, SIDE);
+    let label = if player.shuffle { "Matikan acak" } else { "Acak antrean" };
+    let look = ButtonLook::Switch(player.shuffle);
+    if widgets::icon_button(ui, shuffle, id("acak"), Icon::Shuffle, label, look, true).clicked() {
+        actions.push(Action::ToggleShuffle);
+    }
+    let repeat = centered(next.center().x + SIDE + 10.0, SIDE);
+    let (icon, label) = match player.repeat {
+        Repeat::Off => (Icon::Repeat, "Ulang antrean"),
+        Repeat::All => (Icon::Repeat, "Ulang lagu ini saja"),
+        Repeat::One => (Icon::RepeatOne, "Matikan ulang"),
+    };
+    let look = ButtonLook::Switch(player.repeat != Repeat::Off);
+    if widgets::icon_button(ui, repeat, id("ulang"), icon, label, look, true).clicked() {
+        actions.push(Action::CycleRepeat);
     }
 
     // Posisi lagu.

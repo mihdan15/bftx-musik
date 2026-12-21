@@ -217,11 +217,11 @@ pub(super) fn has_explicit_badge(badges: Option<&Value>) -> bool {
     })
 }
 
-fn is_album(run: &Value) -> bool {
+pub(super) fn is_album(run: &Value) -> bool {
     run.pointer(PAGE_TYPE).and_then(Value::as_str) == Some("MUSIC_PAGE_TYPE_ALBUM")
 }
 
-fn named(run: &Value) -> Named {
+pub(super) fn named(run: &Value) -> Named {
     Named { name: run_text(run).trim().to_owned(), browse_id: browse_id(run) }
 }
 

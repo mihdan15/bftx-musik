@@ -111,11 +111,12 @@ impl Probe {
         };
         let (covers, bytes) = self.app.images().usage();
         Ok(format!(
-            "Kartu grafis : {}\nBeranda      : {home}\nSampul       : {covers} gambar, {:.1} MB di memori, {} masih ditunggu\nKontrol media: {}\nPotret       : {width} x {height} piksel, skala layar {scale}, {} bingkai dalam {} ms\nBerkas       : {}",
+            "Kartu grafis : {}\nBeranda      : {home}\nSampul       : {covers} gambar, {:.1} MB di memori, {} masih ditunggu\nKontrol media: {}\nIkon baki    : {}\nPotret       : {width} x {height} piksel, skala layar {scale}, {} bingkai dalam {} ms\nBerkas       : {}",
             self.adapter.as_deref().unwrap_or("tidak diketahui"),
             bytes as f64 / (1024.0 * 1024.0),
             self.app.images().waiting(),
             if self.app.media_attached() { "terdaftar di Windows" } else { "tidak terdaftar" },
+            if self.app.tray().is_some() { "terpasang" } else { "tidak terpasang" },
             self.frames,
             self.started.elapsed().as_millis(),
             file.display(),
@@ -125,12 +126,16 @@ impl Probe {
     fn finish(&mut self, ctx: &egui::Context, outcome: Result<String, String>) {
         self.done = true;
         let _ = self.outcome.send(outcome);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // Ditutup sungguhan, tidak disembunyikan ke baki.
+        self.app.quit(ctx);
     }
 }
 
 impl eframe::App for Probe {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Sama seperti aplikasinya: kontrol media, ikon baki, dan permintaan
+        // menutup jendela.
+        eframe::App::logic(&mut self.app, ctx, frame);
         if self.done {
             return;
         }
@@ -170,7 +175,6 @@ impl eframe::App for Probe {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frames += 1;
-        // Sama seperti aplikasinya, termasuk mendaftar ke kontrol media.
         eframe::App::ui(&mut self.app, ui, frame);
         if !self.samples {
             return;

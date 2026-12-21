@@ -1,4 +1,5 @@
-//! Memeriksa kontrol media Windows dengan jendela aplikasi yang sebenarnya.
+//! Memeriksa kontrol media Windows dan ikon baki dengan jendela aplikasi yang
+//! sebenarnya.
 //!
 //! Program ini membuka jendela aplikasi di luar layar, tanpa fokus dan tanpa
 //! tombol di bilah tugas, dengan folder data sementara dan volume 0. Ia
@@ -9,8 +10,13 @@
 //! ditunggu sampai pemutarnya ikut berubah. Sesi media aplikasi lain tidak
 //! disentuh.
 //!
+//! Sesudah itu ikon baki diperiksa: jendela ditutup dan harus tersembunyi ke
+//! baki dengan lagu tetap berjalan, tombol media harus tetap bekerja selama
+//! jendelanya tersembunyi, pilihan Jeda di menu ikon harus menjeda, dan
+//! pilihan Keluar harus menutup aplikasinya.
+//!
 //! Selama pemeriksaan, kurang dari satu menit, lagunya terlihat di menu suara
-//! Windows.
+//! Windows dan ikonnya ada di baki sistem.
 //!
 //! ```text
 //! cargo run -p bftx-musik-app --example kontrol -- <kata kunci lagu>
@@ -39,67 +45,121 @@ mod windows_check {
     use std::time::{Duration, Instant};
 
     use bftx_musik_app::store::{Settings, Store};
+    use bftx_musik_app::tray::{TrayCommand, menu_id};
     use bftx_musik_app::{App, NAME};
     use bftx_musik_core::Engine;
     use bftx_musik_core::player::{Snapshot, Status};
     use eframe::egui;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Shown,
     };
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, PostMessageW, WM_COMMAND};
 
     /// Batas waktu seluruh pemeriksaan.
-    const LIMIT: Duration = Duration::from_secs(120);
+    const LIMIT: Duration = Duration::from_secs(150);
     /// Posisi tujuan saat menggeser posisi dari Windows.
     const SEEK_TO: Duration = Duration::from_secs(60);
+    /// Waktu yang diberikan untuk menutup aplikasi lewat menu ikon baki.
+    const QUIT_GRACE: Duration = Duration::from_secs(10);
 
     /// Yang terlihat di jendela pada bingkai terakhir.
     #[derive(Clone)]
     struct Seen {
         player: Snapshot,
         attached: bool,
+        hidden: bool,
+        /// Jendela aplikasi dan jendela ikon baki (HWND), atau 0.
+        window: isize,
+        tray: isize,
     }
 
     type Shared = Arc<Mutex<Option<Seen>>>;
     type Outcome = Result<Vec<String>, (Vec<String>, String)>;
 
+    /// Permintaan utas pemeriksa ke jendela.
+    enum Ask {
+        /// Tekan tombol tutup jendela.
+        Close,
+    }
+
     struct Probe {
         app: App,
         shared: Shared,
         started: Instant,
+        asks: Receiver<Ask>,
         results: Receiver<Outcome>,
         report: Sender<Outcome>,
-        done: bool,
+        /// Saat hasil pemeriksaan datang. Sesudahnya aplikasi harus menutup
+        /// sendiri lewat menu ikon baki.
+        finished: Option<Instant>,
+        /// Aplikasi terpaksa ditutup pemeriksa, bukan lewat menu ikon baki.
+        forced: Arc<Mutex<bool>>,
+    }
+
+    impl Probe {
+        fn force_quit(&mut self, ctx: &egui::Context, problem: Option<String>) {
+            *self.forced.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+            if let Some(problem) = problem {
+                let _ = self.report.send(Err((Vec::new(), problem)));
+            }
+            self.app.quit(ctx);
+        }
     }
 
     impl eframe::App for Probe {
-        fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-            if self.done {
-                return;
-            }
-            let outcome = match self.results.try_recv() {
-                Ok(outcome) => Some(outcome),
-                Err(_) if self.started.elapsed() > LIMIT => {
-                    Some(Err((Vec::new(), format!("belum selesai setelah {} detik", LIMIT.as_secs()))))
-                }
-                Err(_) => None,
+        fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            // Sama seperti aplikasinya: kontrol media, ikon baki, dan
+            // permintaan menutup jendela, juga selama jendelanya tersembunyi.
+            eframe::App::logic(&mut self.app, ctx, frame);
+            let window = match frame.window_handle().map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                _ => 0,
             };
-            if let Some(outcome) = outcome {
-                self.done = true;
-                let _ = self.report.send(outcome);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
+            let seen = Seen {
+                player: self.app.player().snapshot(),
+                attached: self.app.media_attached(),
+                hidden: self.app.is_hidden(),
+                window,
+                tray: self.app.tray().map_or(0, |tray| tray.window()),
+            };
+            *self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(seen);
+
+            while let Ok(ask) = self.asks.try_recv() {
+                match ask {
+                    Ask::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                }
+            }
+            match self.finished {
+                None => {
+                    if let Ok(outcome) = self.results.try_recv() {
+                        let failed = outcome.is_err();
+                        let _ = self.report.send(outcome);
+                        self.finished = Some(Instant::now());
+                        if failed {
+                            self.force_quit(ctx, None);
+                        }
+                    } else if self.started.elapsed() > LIMIT {
+                        let problem = format!("belum selesai setelah {} detik", LIMIT.as_secs());
+                        self.finished = Some(Instant::now());
+                        self.force_quit(ctx, Some(problem));
+                    }
+                }
+                Some(finished) if finished.elapsed() > QUIT_GRACE => {
+                    self.finished = Some(Instant::now());
+                    self.force_quit(ctx, None);
+                }
+                Some(_) => {}
             }
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
         fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-            // Sama seperti aplikasinya: mendaftar ke kontrol media Windows,
-            // membaca tombol yang ditekan, lalu menggambar.
             eframe::App::ui(&mut self.app, ui, frame);
-            let seen = Seen { player: self.app.player().snapshot(), attached: self.app.media_attached() };
-            *self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(seen);
         }
     }
 
@@ -111,10 +171,12 @@ mod windows_check {
         }
 
         // Folder data sementara dengan volume 0, supaya pengaturan dan koleksi
-        // pengguna tidak tersentuh dan tidak ada suara.
+        // pengguna tidak tersentuh dan tidak ada suara. Pemberitahuan pertama
+        // ikon baki dianggap sudah pernah tampil, supaya tidak muncul di layar.
         let folder = std::env::temp_dir().join(format!("bftx-musik-kontrol-{}", std::process::id()));
         let store = Store::at(folder.clone());
-        if let Err(err) = store.save_settings(&Settings { volume: 0.0, ..Settings::default() }) {
+        let settings = Settings { volume: 0.0, tray_hint_shown: true, ..Settings::default() };
+        if let Err(err) = store.save_settings(&settings) {
             eprintln!("Folder data sementara tidak bisa ditulis: {err}");
             return ExitCode::FAILURE;
         }
@@ -149,6 +211,8 @@ mod windows_check {
         options.viewport = options.viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
 
         let (report, reports) = mpsc::channel();
+        let forced = Arc::new(Mutex::new(false));
+        let forced_by_probe = Arc::clone(&forced);
         let run = eframe::run_native(
             NAME,
             options,
@@ -160,30 +224,61 @@ mod windows_check {
 
                 let shared: Shared = Arc::new(Mutex::new(None));
                 let (for_results, results) = mpsc::channel();
+                let (for_asks, asks) = mpsc::channel();
                 let watched = Arc::clone(&shared);
                 let wake = creation.egui_ctx.clone();
                 thread::Builder::new()
                     .name("periksa-kontrol-media".to_owned())
                     .spawn(move || {
                         let mut lines = Vec::new();
-                        let outcome = match press_buttons(&watched, &mut lines) {
+                        let outcome = press_buttons(&watched, &for_asks, &wake, &mut lines);
+                        let tray = watched
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .as_ref()
+                            .map_or(0, |seen| seen.tray);
+                        let passed = outcome.is_ok();
+                        let _ = for_results.send(match outcome {
                             Ok(()) => Ok(lines),
                             Err(problem) => Err((lines, problem)),
-                        };
-                        let _ = for_results.send(outcome);
+                        });
                         wake.request_repaint();
+                        // Terakhir: Keluar dari menu ikon baki.
+                        if passed && tray != 0 {
+                            let id = WPARAM(menu_id(TrayCommand::Quit));
+                            // Aman: pesan biasa ke jendela ikon baki yang masih ada.
+                            let _ = unsafe { PostMessageW(Some(HWND(tray as *mut _)), WM_COMMAND, id, LPARAM(0)) };
+                        }
                     })
                     .map_err(|err| err.to_string())?;
 
-                Ok(Box::new(Probe { app, shared, started: Instant::now(), results, report, done: false }))
+                Ok(Box::new(Probe {
+                    app,
+                    shared,
+                    started: Instant::now(),
+                    asks,
+                    results,
+                    report,
+                    finished: None,
+                    forced: forced_by_probe,
+                }))
             }),
         );
         if let Err(err) = run {
             return Err((Vec::new(), format!("jendela tidak bisa dibuka: {err}")));
         }
-        reports
+        let outcome = reports
             .try_recv()
-            .unwrap_or_else(|_| Err((Vec::new(), "jendela tertutup sebelum pemeriksaan selesai".to_owned())))
+            .unwrap_or_else(|_| Err((Vec::new(), "jendela tertutup sebelum pemeriksaan selesai".to_owned())));
+        let forced = *forced.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match outcome {
+            Ok(mut lines) if !forced => {
+                lines.push("Keluar      : aplikasi tertutup dari menu ikon baki".to_owned());
+                Ok(lines)
+            }
+            Ok(lines) => Err((lines, "pilihan Keluar di menu ikon baki tidak menutup aplikasi".to_owned())),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// Menunggu sampai yang terlihat di jendela memenuhi `test`.
@@ -292,7 +387,12 @@ mod windows_check {
         }
     }
 
-    fn press_buttons(shared: &Shared, lines: &mut Vec<String>) -> Result<(), String> {
+    fn press_buttons(
+        shared: &Shared,
+        asks: &Sender<Ask>,
+        wake: &egui::Context,
+        lines: &mut Vec<String>,
+    ) -> Result<(), String> {
         let (seen, waited) =
             wait_for(shared, Duration::from_secs(10), "jendela terdaftar di kontrol media", |seen| seen.attached)?;
         lines.push(format!(
@@ -482,6 +582,73 @@ mod windows_check {
             "pindah ke lagu lain"
         };
         lines.push(format!("Sebelumnya  : diterima {accepted}, pemutar {what} setelah {} ms", waited.as_millis()));
+
+        // Ikon baki.
+        let (seen, _) = wait_for(shared, Duration::from_secs(5), "ikon baki terpasang", |seen| seen.tray != 0)?;
+        let identifier = NOTIFYICONIDENTIFIER {
+            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: HWND(seen.tray as *mut _),
+            uID: 1,
+            ..Default::default()
+        };
+        // Aman: hanya membaca letak ikon milik program ini.
+        let place = match unsafe { Shell_NotifyIconGetRect(&identifier) } {
+            Ok(rect) => format!("terlihat, {} x {} piksel", rect.right - rect.left, rect.bottom - rect.top),
+            Err(_) => "terpasang, di bagian baki yang tersembunyi".to_owned(),
+        };
+        lines.push(format!("Baki        : ikon {place}"));
+
+        // Tombol tutup menyembunyikan jendela ke baki, dan lagunya tetap
+        // berjalan.
+        let _ = asks.send(Ask::Close);
+        wake.request_repaint();
+        let (hidden, waited) =
+            wait_for(shared, Duration::from_secs(5), "jendela tersembunyi ke baki", |seen| seen.hidden)?;
+        let started = Instant::now();
+        // Aman: hanya membaca keadaan jendela program ini.
+        while unsafe { IsWindowVisible(HWND(hidden.window as *mut _)) }.as_bool() {
+            if started.elapsed() > Duration::from_secs(3) {
+                return Err("jendela masih terlihat setelah ditutup ke baki".to_owned());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let before = hidden.player.position;
+        thread::sleep(Duration::from_millis(1500));
+        let later = shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let later = later.ok_or_else(|| "jendela berhenti bekerja".to_owned())?.player;
+        if later.status != Status::Playing || later.position <= before {
+            return Err(format!("lagu tidak berjalan selama jendela tersembunyi: {:?}", later.status));
+        }
+        lines.push(format!(
+            "Tutup       : jendela tersembunyi ke baki setelah {} ms, lagu tetap berjalan ({} detik menjadi {} detik)",
+            waited.as_millis(),
+            before.as_secs(),
+            later.position.as_secs()
+        ));
+
+        // Tombol media tetap bekerja selama jendelanya tersembunyi.
+        let accepted = session.TryPauseAsync().and_then(|operation| operation.join()).map_err(|err| err.message())?;
+        let (_, waited) = wait_for(shared, Duration::from_secs(5), "jeda selama tersembunyi", |seen| {
+            seen.player.status == Status::Paused
+        })?;
+        lines.push(format!(
+            "Tersembunyi : jeda dari Windows diterima {accepted}, pemutar berhenti setelah {} ms",
+            waited.as_millis()
+        ));
+        session.TryPlayAsync().and_then(|operation| operation.join()).map_err(|err| err.message())?;
+        wait_for(shared, Duration::from_secs(5), "putar selama tersembunyi", |seen| {
+            seen.player.status == Status::Playing
+        })?;
+
+        // Pilihan Jeda di menu ikon baki.
+        let id = WPARAM(menu_id(TrayCommand::TogglePause));
+        // Aman: pesan biasa ke jendela ikon baki program ini.
+        unsafe { PostMessageW(Some(HWND(hidden.tray as *mut _)), WM_COMMAND, id, LPARAM(0)) }
+            .map_err(|err| err.message())?;
+        let (_, waited) = wait_for(shared, Duration::from_secs(5), "jeda dari menu ikon baki", |seen| {
+            seen.player.status == Status::Paused
+        })?;
+        lines.push(format!("Menu baki   : Jeda menjeda lagu setelah {} ms", waited.as_millis()));
         Ok(())
     }
 }
