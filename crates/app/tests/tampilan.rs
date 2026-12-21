@@ -20,7 +20,7 @@ use bftx_musik_app::images::{Fetcher, Images};
 use bftx_musik_app::store::{Library, Settings};
 use bftx_musik_app::theme;
 use bftx_musik_app::view::{self, Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
-use bftx_musik_core::lyrics::{Line, Lyrics};
+use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
 use bftx_musik_core::model::{Card, Link, Named, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, Trouble, TroubleKind};
 use bftx_musik_core::queue::Repeat;
@@ -47,8 +47,9 @@ struct Setup {
     page: Option<Load<Page>>,
     queue: Vec<Song>,
     library: Library,
-    lyrics: Option<Load<Option<Lyrics>>>,
+    lyrics: Option<Load<Option<Found>>>,
     settings: Settings,
+    start_menu: bool,
     data_folder: Option<PathBuf>,
     player: Snapshot,
     fetch: Fetcher,
@@ -70,6 +71,7 @@ impl Default for Setup {
             // diputar tidak terus memintanya.
             lyrics: Some(Load::Ready(None)),
             settings: Settings::default(),
+            start_menu: true,
             data_folder: None,
             player: Snapshot::default(),
             fetch: Arc::new(|_: &str| Err("uji ini tidak memuat gambar".to_owned())),
@@ -103,6 +105,7 @@ impl eframe::App for Scene {
             library: &setup.library,
             lyrics: setup.lyrics.as_ref(),
             settings: &setup.settings,
+            start_menu: setup.start_menu,
             data_folder: setup.data_folder.as_deref(),
             player: &setup.player,
         };
@@ -818,7 +821,7 @@ fn playing_page_shows_the_song_and_the_queue() {
     let mut harness = harness_sized(setup, TALL);
     harness.run();
     // Lirik tampil lebih dulu, antrean di tab sebelahnya.
-    harness.get_by_label("LRCLIB belum punya lirik lagu ini.");
+    harness.get_by_label("LRCLIB dan YouTube Music belum punya lirik lagu ini.");
     press(&mut harness, "Antrean");
     // Di samping sampul besar daftarnya sempit, jadi nama album turun ke
     // baris kedua, di belakang nama penyanyi.
@@ -862,14 +865,25 @@ fn settings_page_switches_send_their_choices() {
     harness.run();
     harness.get_by_role_and_label(Role::Button, "Pengaturan");
     harness.get_by_label(&format!("Koleksi dan pengaturan tersimpan di {}.", folder.display()));
-    for switch in ["Putar lagu serupa setelah antrean habis", "Samakan kekerasan suara", "Tutup ke baki sistem"] {
+    for switch in [
+        "Putar lagu serupa setelah antrean habis",
+        "Samakan kekerasan suara",
+        "Tutup ke baki sistem",
+        "Pintasan di menu Start",
+    ] {
         harness.get_by_role_and_label(Role::Switch, switch).click();
         harness.run();
     }
     press(&mut harness, "Buka folder data");
     assert_eq!(
         taken(&mut harness),
-        [Action::SetAutoplay(false), Action::SetNormalize(true), Action::SetCloseToTray(false), Action::OpenDataFolder]
+        [
+            Action::SetAutoplay(false),
+            Action::SetNormalize(true),
+            Action::SetCloseToTray(false),
+            Action::SetStartMenu(false),
+            Action::OpenDataFolder
+        ]
     );
     harness.get_by_role_and_label(Role::Button, "Buka halaman BFTX Musik di GitHub");
 
@@ -1181,16 +1195,17 @@ fn library_page_lists_likes_saves_and_history() {
 }
 
 /// Lirik karangan untuk uji, bukan lirik lagu sungguhan.
-fn made_up_lyrics() -> Lyrics {
+fn made_up_lyrics() -> Found {
     let line = |seconds: u64, text: &str| Line { at: Duration::from_secs(seconds), text: text.to_owned() };
-    Lyrics::Synced(vec![
+    let lyrics = Lyrics::Synced(vec![
         line(10, "Lampu kota menyala satu per satu"),
         line(20, "Aku menunggu di ujung jalan itu"),
         line(30, ""),
         line(40, "Angin sore membawa kabar baru"),
         line(50, "Langkah kita pelan menuju pulang"),
         line(60, "Esok pagi kita mulai lagi"),
-    ])
+    ]);
+    Found { lyrics, source: Source::Lrclib }
 }
 
 #[test]
@@ -1202,10 +1217,28 @@ fn lyrics_follow_the_song() {
     harness.run();
     harness.get_by_label("Angin sore membawa kabar baru");
     harness.get_by_label("Lirik dari LRCLIB");
+    let other_version = "Waktu lirik ini dibuat untuk versi lagu yang lebih panjang, jadi barisnya bisa tidak pas. Geser waktunya dengan tombol di bawah lirik.";
+    assert!(harness.query_by_label(other_version).is_none(), "baris terakhir masih di dalam lagu");
     // Mengeklik sebuah baris melompat ke sana.
     harness.get_by_label("Langkah kita pelan menuju pulang").click();
     harness.run();
     assert_eq!(taken(&mut harness), [Action::Seek(Duration::from_secs(50))]);
+
+    // Lirik yang terlambat digeser lebih cepat: pada detik 42 baris detik 50
+    // belum aktif, setelah digeser 10 detik sudah. Mengeklik baris memakai
+    // geseran yang sama.
+    for _ in 0..20 {
+        press(&mut harness, "Tampilkan lirik setengah detik lebih cepat");
+    }
+    harness.get_by_label("Lirik digeser 10,0 detik lebih cepat.");
+    harness.get_by_label("Langkah kita pelan menuju pulang").click();
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Seek(Duration::from_secs(40))]);
+    press(&mut harness, "Kembalikan waktu lirik");
+    harness.get_by_label("Kalau lirik tidak pas dengan lagu, geser waktunya:");
+    press(&mut harness, "Tampilkan lirik setengah detik lebih lambat");
+    harness.get_by_label("Lirik digeser 0,5 detik lebih lambat.");
+    assert!(taken(&mut harness).is_empty(), "menggeser lirik tidak mengubah pemutar");
 
     // Tab Antrean dan kembali ke Lirik.
     press(&mut harness, "Antrean");
@@ -1222,9 +1255,18 @@ fn lyrics_follow_the_song() {
     assert!(taken(&mut harness).contains(&wanted));
 
     let cases = [
-        (Load::Ready(None), "LRCLIB belum punya lirik lagu ini."),
-        (Load::Ready(Some(Lyrics::Instrumental)), "Lagu ini instrumental, tanpa lirik."),
-        (Load::Ready(Some(Lyrics::Plain(vec!["Baris tanpa waktu".to_owned()]))), "Baris tanpa waktu"),
+        (Load::Ready(None), "LRCLIB dan YouTube Music belum punya lirik lagu ini."),
+        (
+            Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, source: Source::Lrclib })),
+            "Lagu ini instrumental, tanpa lirik.",
+        ),
+        (
+            Load::Ready(Some(Found {
+                lyrics: Lyrics::Plain(vec!["Baris tanpa waktu".to_owned()]),
+                source: Source::YouTube { credit: Some("Sumber: Contoh".to_owned()) },
+            })),
+            "Lirik dari YouTube Music. Sumber: Contoh",
+        ),
         (
             Load::Failed { offline: true, detail: "jaringan gagal".to_owned() },
             "Tidak bisa terhubung ke LRCLIB. Periksa sambungan internet, lalu coba lagi.",
@@ -1237,6 +1279,19 @@ fn lyrics_follow_the_song() {
     }
     press(&mut harness, "Coba lagi");
     assert_eq!(taken(&mut harness), [Action::Retry]);
+}
+
+#[test]
+fn lyrics_for_a_longer_version_say_so() {
+    // Lagu 3:17, baris terakhir lirik karangan ini di 4:10.
+    let line = |seconds: u64, text: &str| Line { at: Duration::from_secs(seconds), text: text.to_owned() };
+    let lyrics = Lyrics::Synced(vec![line(10, "Baris awal"), line(250, "Baris sesudah lagu selesai")]);
+    let found = Found { lyrics, source: Source::Lrclib };
+    let setup =
+        Setup { route: Route::Playing, player: playing(4), lyrics: Some(Load::Ready(Some(found))), ..Setup::default() };
+    let mut harness = harness(setup);
+    harness.run();
+    harness.get_by_label("Waktu lirik ini dibuat untuk versi lagu yang lebih panjang, jadi barisnya bisa tidak pas. Geser waktunya dengan tombol di bawah lirik.");
 }
 
 /// Alamat sampul karangan untuk kartu atau lagu bernama `name`.

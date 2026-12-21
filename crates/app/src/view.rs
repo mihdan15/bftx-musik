@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use bftx_musik_core::lyrics::Lyrics;
+use bftx_musik_core::lyrics::Found;
 use bftx_musik_core::model::{Link, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, TroubleKind};
 use bftx_musik_core::queue::Repeat;
@@ -120,8 +120,10 @@ pub struct Content<'a> {
     /// Lagu disukai, halaman tersimpan, dan riwayat putar.
     pub library: &'a Library,
     /// Lirik lagu yang sedang diputar, kalau sudah diminta.
-    pub lyrics: Option<&'a Load<Option<Lyrics>>>,
+    pub lyrics: Option<&'a Load<Option<Found>>>,
     pub settings: &'a Settings,
+    /// Pintasan menu Start sedang dipakai.
+    pub start_menu: bool,
     /// Folder tempat pengaturan dan koleksi disimpan, kalau ada.
     pub data_folder: Option<&'a Path>,
     pub player: &'a Snapshot,
@@ -156,6 +158,8 @@ pub enum Action {
     SetAutoplay(bool),
     SetNormalize(bool),
     SetCloseToTray(bool),
+    /// Pasang atau hapus pintasan BFTX Musik di menu Start.
+    SetStartMenu(bool),
     /// Buka folder data di Explorer.
     OpenDataFolder,
     /// Sukai lagu yang belum disukai, atau sebaliknya.
@@ -211,6 +215,9 @@ pub struct ViewState {
     pub(crate) all_history: bool,
     /// Baris lirik yang terakhir digulung ke tengah: ID lagu dan urutannya.
     pub(crate) lyrics_line: Option<(String, usize)>,
+    /// Geseran lirik bertimer untuk satu lagu, dalam sepersepuluh detik:
+    /// positif berarti baris tampil lebih cepat. Hilang saat lagunya berganti.
+    pub(crate) lyrics_shift: Option<(String, i32)>,
 }
 
 impl Default for ViewState {
@@ -226,6 +233,7 @@ impl Default for ViewState {
             all_liked: false,
             all_history: false,
             lyrics_line: None,
+            lyrics_shift: None,
         }
     }
 }

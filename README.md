@@ -2,7 +2,7 @@
 
 Pemutar YouTube Music untuk desktop, ditulis dengan Rust. Tanpa akun dan tanpa login Google.
 
-Status per 21 Desember 2026, versi 0.1.0: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Build dan lint tanpa peringatan, dan 146 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, dan kontrol media dengan ikon baki) juga lulus pada tanggal itu. Pemutar mini dan putar tanpa internet belum ada.
+Status per 21 Desember 2026, versi 0.1.0: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Build dan lint tanpa peringatan, dan 151 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, dan kontrol media dengan ikon baki) juga lulus pada tanggal itu. Pemutar mini dan putar tanpa internet belum ada.
 
 ## Unduh
 
@@ -11,7 +11,7 @@ Exe untuk Windows 10 dan 11 64-bit ada di halaman [Releases](https://github.com/
 - `bftx-musik-0.1.0-windows-x64.zip`: berisi satu berkas, `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
 - `bftx-musik-0.1.0-windows-x64-portabel.zip`: folder `BFTX Musik` berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
 
-Tidak perlu dipasang, dan tidak butuh Visual C++ Redistributable. Exe-nya belum ditandatangani dengan sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka, dan Smart App Control yang menyala bisa menolaknya. `SHA256SUMS.txt` di halaman rilis berisi sidik SHA-256 kedua zip dan `bftx-musik.exe` di dalamnya, untuk memastikan unduhannya utuh.
+Tidak perlu dipasang, dan tidak butuh Visual C++ Redistributable. Saat pertama dibuka di luar mode portabel, BFTX Musik membuat pintasan "BFTX Musik" di menu Start, supaya Windows mengenali namanya. Pintasan itu bisa dimatikan di halaman Pengaturan. Exe-nya belum ditandatangani dengan sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka, dan Smart App Control yang menyala bisa menolaknya. `SHA256SUMS.txt` di halaman rilis berisi sidik SHA-256 kedua zip dan `bftx-musik.exe` di dalamnya, untuk memastikan unduhannya utuh.
 
 Ada satu masalah besar yang belum punya jalan keluar: pada sebagian sesi, YouTube hanya melayani kira-kira satu menit pertama tiap lagu. Rinciannya ada di bagian Batasan.
 
@@ -39,7 +39,7 @@ Modul di `crates/core/src`:
 | `output` | Mengirim sampel ke perangkat suara. |
 | `player` | Pengendali pemutar: antrean, lagu berikutnya, jeda, lompat, volume, putar otomatis, dan penyamaan kekerasan. |
 | `queue` | Antrean dalam urutan putar: acak, ulang, pindah lagu, dan menambah lagu tanpa kembar. |
-| `lyrics` | Lirik dari LRCLIB: mencari yang cocok dengan judul, penyanyi, album, dan panjang lagu, lalu membaca format LRC. |
+| `lyrics` | Lirik dari LRCLIB: mencari yang cocok dengan judul, penyanyi, album, dan panjang lagu, lalu membaca format LRC. Juga bentuk lirik dan asalnya. |
 | `model`, `error`, `http` | Bentuk data, galat, dan pengaturan HTTP. |
 
 Modul di `crates/app/src`:
@@ -50,6 +50,7 @@ Modul di `crates/app/src`:
 | `store` | Pengaturan dan koleksi di folder data: lagu disukai, halaman tersimpan, riwayat putar, dan halaman yang baru dibuka. |
 | `media` | Kontrol media Windows: tombol media di papan ketik dan menu suara Windows. |
 | `tray` | Ikon di baki sistem Windows dengan menunya. |
+| `identity` | Pengenal aplikasi `BFTX.Musik` dan pintasan menu Start, supaya Windows mengenali nama BFTX Musik. |
 | `view` | Menggambar bingkai jendela dari keadaan yang diberikan: bilah atas dengan tombol jendela, sisi kiri, lembar isi, dan bilah pemutar. Lalu mengembalikan apa yang diminta pengguna. Tidak menyentuh jaringan, suara, atau jendela. |
 | `pages` | Isi tiap halaman: beranda dengan spanduknya, hasil cari, halaman album, playlist, dan penyanyi, Koleksi, Pengaturan, dan halaman Sedang diputar dengan lirik dan antrean. |
 | `parts` | Bagian yang dipakai di banyak halaman: baris lagu, kartu, rak dengan empat bentuk, dan pesan gagal. |
@@ -102,13 +103,15 @@ Halaman album, playlist, dan penyanyi yang dibuka tercatat di sisi kiri, di bawa
 
 Tanda hati di baris lagu dan di bilah pemutar menyukai lagu itu. Di baris lagu tanda itu muncul saat barisnya ditunjuk, dan tetap terlihat kalau lagunya sudah disukai. Tombol Simpan di halaman album, playlist, dan penyanyi menyimpan halaman itu. Semuanya terkumpul di halaman Koleksi: lagu yang disukai, album dan playlist, penyanyi, dan lagu yang baru diputar. Tombol Putar lagu disukai memutar semua lagu yang disukai, mulai dari yang terbaru. Riwayat putar mencatat 200 lagu terakhir, tiap lagu sekali, dan bisa dikosongkan dengan tombol Hapus riwayat. Koleksi ini hanya ada di komputer itu dan tidak tersambung ke akun YouTube.
 
-Halaman Sedang diputar punya dua tab, Lirik dan Antrean. Lirik dicari di LRCLIB saat tab Lirik terbuka. Lirik yang punya waktu mengikuti lagu: baris yang sedang dinyanyikan terang dan digulir ke tengah, dan klik sebuah baris melompat ke bagian itu. Lirik tanpa waktu ditampilkan utuh, dengan keterangan bahwa liriknya tidak mengikuti lagu. Kalau LRCLIB tidak punya liriknya, atau mencatat lagunya instrumental, halaman itu mengatakannya.
+Halaman Sedang diputar punya dua tab, Lirik dan Antrean. Lirik dicari saat tab Lirik terbuka: lirik bertimer dari LRCLIB dulu, lalu lirik YouTube Music, lalu lirik tanpa waktu dari LRCLIB. Lirik yang punya waktu mengikuti lagu: baris yang sedang dinyanyikan terang dan digulir ke tengah, dan klik sebuah baris melompat ke bagian itu. Lirik tanpa waktu ditampilkan utuh, dengan keterangan bahwa liriknya tidak mengikuti lagu. Di bawah lirik tertulis asalnya, misalnya "Lirik dari YouTube Music. Sumber: Musixmatch". Kalau tidak ada lirik di mana pun, atau LRCLIB mencatat lagunya instrumental, halaman itu mengatakannya.
+
+Lirik bertimer di LRCLIB diisi pengguna, dan waktunya dibuat untuk satu versi lagu. Kalau yang diputar versi lain, misalnya versi video klip dengan intro yang lebih panjang, barisnya maju atau mundur. Tombol Lebih cepat dan Lebih lambat di bawah lirik menggeser semua baris setengah detik, dan Kembalikan menghapus geserannya. Geseran itu hanya berlaku untuk lagu yang sedang diputar dan tidak disimpan. Kalau baris terakhir lirik jatuh sesudah lagu selesai, halaman itu memberi tahu bahwa waktunya dibuat untuk versi yang lebih panjang.
 
 Tombol putar atau jeda, lagu berikutnya, dan lagu sebelumnya di papan ketik mengendalikan aplikasi ini, juga saat jendelanya tidak sedang dipilih atau tersembunyi di baki. Lagu yang diputar tampil dengan sampul, judul, penyanyi, dan albumnya di kontrol media Windows, yaitu menu yang muncul dari ikon suara di bilah tugas, dan tombol serta batang posisi di sana ikut bekerja. Windows juga menampilkan kontrol itu di layar kunci, tetapi yang itu belum dilihat langsung.
 
 Tombol tutup menyembunyikan jendela ke baki sistem di dekat jam, dan musiknya tetap berjalan. Klik ikon pink di baki untuk membuka jendela lagi. Klik kanan ikon itu untuk menu Buka BFTX Musik, Putar atau Jeda, Lagu berikutnya, Lagu sebelumnya, dan Keluar. Pertama kali jendela disembunyikan, ikon baki memberi tahu bahwa aplikasinya masih berjalan. Di Windows 11 ikon baru bisa tersembunyi di balik tanda panah baki sampai dipindahkan pengguna.
 
-Halaman Pengaturan, dari sisi kiri, berisi tiga sakelar yang menyala sejak awal: putar lagu serupa setelah antrean habis, samakan kekerasan suara, dan tutup ke baki sistem. Kalau tutup ke baki dimatikan, ikon baki hilang dan tombol tutup menutup aplikasi. Di bawahnya ada letak folder data dengan tombol untuk membukanya di Explorer, versi aplikasi, dan tombol ke halaman GitHub ini.
+Halaman Pengaturan, dari sisi kiri, berisi empat sakelar: putar lagu serupa setelah antrean habis, samakan kekerasan suara, tutup ke baki sistem, dan pintasan di menu Start. Tiga yang pertama menyala sejak awal. Kalau tutup ke baki dimatikan, ikon baki hilang dan tombol tutup menutup aplikasi. Pintasan di menu Start menyala sejak awal kecuali dalam mode portabel. Dari pintasan itulah Windows mengenali nama BFTX Musik, jadi kontrol media menulis "BFTX Musik", bukan "Unknown app". Perubahannya berlaku setelah aplikasi dibuka lagi. Di bawahnya ada letak folder data dengan tombol untuk membukanya di Explorer, versi aplikasi, dan tombol ke halaman GitHub ini.
 
 Pengaturan dan koleksi disimpan dalam dua berkas JSON. `pengaturan.json` berisi volume, ukuran jendela, apakah jendela sedang dibesarkan, acak dan ulang, dan ketiga sakelar di halaman Pengaturan. `koleksi.json` berisi lagu disukai, halaman tersimpan, riwayat putar, dan daftar Baru dibuka. Foldernya `%APPDATA%\BFTX Musik`. Kalau di sebelah `bftx-musik.exe` ada berkas `portabel.txt`, yang dipakai folder `data` di sebelah exe itu, jadi aplikasinya bisa dibawa di flashdisk bersama koleksinya. Variabel lingkungan `BFTX_MUSIK_DATA` mengganti keduanya. Berkas ditulis ke berkas sementara lalu diganti namanya, jadi berkas lama tidak rusak kalau penulisan terputus. Berkas yang tidak terbaca diberi akhiran `.rusak`, lalu aplikasi mulai dari kosong.
 
@@ -135,7 +138,7 @@ cargo build
 cargo test
 ```
 
-`cargo test` menjalankan 146 uji. Tidak ada yang memakai jaringan, mengeluarkan suara, atau menyentuh pengaturan dan koleksi pengguna. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela. Lirik di uji itu buatan sendiri, bukan lirik lagu sungguhan.
+`cargo test` menjalankan 151 uji. Tidak ada yang memakai jaringan, mengeluarkan suara, atau menyentuh pengaturan dan koleksi pengguna. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela. Lirik di uji itu buatan sendiri, bukan lirik lagu sungguhan.
 
 Format dan lint, keduanya harus bersih sebelum commit:
 
@@ -147,7 +150,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 ```
 
-Enam pemeriksaan lain hanya jalan kalau diminta. Semuanya senyap: volume dinolkan sebelum lagu pertama. Yang membuka aplikasi memakai folder data sementara atau tidak menyimpan apa pun, jadi koleksi pengguna tidak tersentuh.
+Tujuh pemeriksaan lain hanya jalan kalau diminta. Semuanya senyap: volume dinolkan sebelum lagu pertama. Yang membuka aplikasi memakai folder data sementara atau tidak menyimpan apa pun, jadi koleksi pengguna tidak tersentuh.
 
 Pengendali pemutar dengan perangkat suara yang sebenarnya. Butuh berkas M4A yang lebih panjang dari dua menit:
 
@@ -186,6 +189,12 @@ cargo run -p bftx-musik-app --example kontrol -- hindia evaluasi
 ```
 
 Kalau sesinya kena penolakan 403 dari bagian Batasan, lompatan ke detik 60 menghentikan lagunya. Pemeriksa ini melaporkannya sebagai pembatasan YouTube, lalu memeriksa tombol lagu sebelumnya dari lagu yang sudah berhenti.
+
+Nama aplikasi di kontrol media Windows. Program ini memakai pengenal uji `BFTX.Musik.Uji` dan pintasan uji "BFTX Musik Uji" di menu Start, menampilkan lagu contoh di kontrol media selama 30 detik tanpa suara, mencetak pengenal sesi medianya, lalu menghapus pintasannya. Selama 30 detik itu, nama di kontrol media harus "BFTX Musik Uji". Jalankan dari terminal biasa: program yang dijalankan dari dalam aplikasi yang membungkus folder data pengguna menulis pintasannya ke salinan pribadi, yang tidak terlihat oleh menu Start. Perintah `Get-StartApps BFTX` di PowerShell menunjukkan apakah menu Start sudah mengenal pintasannya:
+
+```powershell
+cargo run -p bftx-musik-app --example nama
+```
 
 Ikon exe di `crates/app/assets/bftx-musik.ico` dibuat dari gambar ikon di `theme`. Kalau gambar ikonnya berubah, buat ulang berkas itu:
 
@@ -239,7 +248,7 @@ cargo musik serupa hindia evaluasi
 - `alamat` menampilkan format audio yang dipilih. Alamatnya sendiri tidak dicetak, kecuali dengan `--json`.
 - `periksa` mengunduh dan mendekode seluruh lagu tanpa suara, lalu melaporkan panjang dan kekerasannya. Bisa juga diberi letak berkas `.m4a`.
 - `putar` memutar lagu. Selama lagu berjalan, ketik `j` (jeda atau lanjut), `s 90` (lompat ke detik 90), `v 40` (volume), atau `q` (berhenti), lalu tekan Enter.
-- `lirik` mencari lagu, lalu liriknya di LRCLIB, dan menampilkan ringkasannya: tersinkron atau tidak, jumlah baris, dan rentang waktunya. Isi liriknya baru tampil dengan `--teks`. Perintah ini butuh kata kunci, bukan ID video.
+- `lirik` mencari lagu, lalu liriknya dengan urutan yang sama seperti di jendela, dan menampilkan sumber dan ringkasannya: tersinkron atau tidak, jumlah baris, dan rentang waktunya. Dengan `--ytm` hanya YouTube Music yang ditanya. Isi liriknya baru tampil dengan `--teks`. Perintah ini butuh kata kunci, bukan ID video.
 - `serupa` menampilkan lagu-lagu dari radio YouTube Music untuk sebuah lagu, yaitu lagu yang dipakai putar otomatis.
 
 `<lagu>` boleh berupa kata kunci atau ID video 11 karakter. Kata kunci memakai hasil pencarian pertama. Tambahkan `--ytdlp` untuk memaksa jalur cadangan. `--json` mengganti keluaran `beranda`, `cari`, `buka`, `alamat`, `periksa`, dan `serupa` dengan JSON.
@@ -262,14 +271,15 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 12. Jendela. Digambar dengan egui lewat eframe dan wgpu. Font Plus Jakarta Sans dan Geist Mono ditanam di program, dan aksara lain serta emoji memakai font sistem. Bilah judul Windows dimatikan. winit tetap memberi jendela itu gaya jendela biasa (`WS_CAPTION`, `WS_SIZEBOX`) dan hanya menyembunyikan bingkainya, jadi bayangan, Aero Snap, Win+Panah, dan Alt+F4 semestinya tetap dikerjakan Windows. Geser dan ubah ukuran jendela diserahkan ke Windows lewat perintah eframe saat bilah atas atau tepi jendela ditekan. Pudar gambar ke latar dan cahaya digambar dengan tekstur kecil yang direntangkan, jadi tiap efek hanya satu bidang. Batang yang naik turun untuk lagu yang sedang diputar meminta gambar baru sekitar 15 kali sedetik, hanya selama lagu berjalan dan tandanya terlihat. Di Windows penggambarnya hanya DX12, kartu grafis hemat daya didahulukan kalau komputernya punya dua, dan memori kartu grafis dipesan dalam blok kecil. Dengan bawaan eframe (semua penggambar dinyalakan, kartu grafis tercepat, blok besar) jendela rilis yang baru dibuka memakai sampai 334 MB memori. Dengan pengaturan ini 197 sampai 205 MB dengan tampilan baru, 206 sampai 222 MB setelah Koleksi, lirik, dan kontrol media ditambahkan (keduanya diukur tiga kali), dan 186 sampai 187 MB untuk versi 0.1.0 (diukur dua kali). Semuanya diukur pada 21 Desember 2026 di laptop dengan Intel UHD dan NVIDIA RTX 2050.
 
     Waktu berikut diukur dengan uji alur nyata pada 21 Desember 2026, tiga kali jalan. Beranda (10 rak, sekitar 140 kartu) dimuat dalam 0,7 sampai 0,8 detik, dan sampul yang terlihat selesai 0,9 sampai 1,0 detik setelah aplikasi dibuka. Hasil cari keempat jenis datang dalam 0,4 sampai 0,5 detik. Suara siap 0,8 sampai 1,1 detik setelah baris diklik, sudah termasuk meminta alamat audio. Lagu berikutnya siap dalam 0,5 sampai 0,8 detik, halaman album dalam 0,2 sampai 0,6 detik, dan halaman penyanyi dalam 0,3 detik. Lompat ke tengah lagu berjalan lagi dalam 0,8 detik pada satu kali jalan. Pada dua kali jalan lainnya sesinya kena penolakan 403 yang dijelaskan di bagian Batasan. Setelah satu alur itu, sampul yang tersimpan di memori 4 sampai 11 MB.
-13. Lirik. Permintaan `GET lrclib.net/api/get` dengan judul, penyanyi pertama, album, dan panjang lagu dalam detik. LRCLIB menerima selisih panjang 2 detik. Kalau tidak ada, `api/search` dengan judul dan penyanyi, lalu dipilih yang panjangnya berselisih paling banyak 3 detik, dan yang punya waktu didahulukan. Jawaban paling besar 512 KiB. Format LRC dibaca sendiri: satu baris boleh punya beberapa waktu, `[offset:]` dipakai, tanda waktu per kata dibuang, dan barisnya diurutkan. Lirik 40 lagu terakhir diingat selama aplikasi terbuka. Diukur 21 Desember 2026: 0,35 sampai 0,48 detik per lagu, sudah termasuk membuka koneksi.
+13. Lirik. Permintaan `GET lrclib.net/api/get` dengan judul, penyanyi pertama, album, dan panjang lagu dalam detik, dengan User-Agent `BFTX Musik v<versi>`. LRCLIB menerima selisih panjang 2 detik. Kalau jawabannya tidak bertimer, `api/search` dengan judul dan penyanyi, lalu dipilih yang panjangnya berselisih paling banyak 3 detik: yang bertimer didahulukan, lalu yang panjangnya paling dekat. Kalau LRCLIB tidak punya lirik bertimer, lirik YouTube Music diminta: permintaan `next` untuk lagu itu membawa ID halaman lirik (berawalan `MPLYt_`) kalau liriknya ada, lalu permintaan `browse` dengan ID itu memberi teks lirik tanpa waktu dan keterangan sumbernya (Musixmatch atau LyricFind). Diukur 21 Desember 2026: 0,26 sampai 0,43 detik untuk lirik YouTube Music. Jawaban paling besar 512 KiB. Format LRC dibaca sendiri: satu baris boleh punya beberapa waktu, `[offset:]` dipakai, tanda waktu per kata dibuang, dan barisnya diurutkan. Lirik 40 lagu terakhir diingat selama aplikasi terbuka. Diukur 21 Desember 2026: 0,35 sampai 0,48 detik per lagu, sudah termasuk membuka koneksi.
 14. Simpanan. Volume dan ukuran jendela disimpan 2 detik setelah berhenti berubah, dan saat aplikasi ditutup. Koleksi disimpan setiap kali berubah. Lagu masuk riwayat putar saat mulai berjalan. Lagu dan halaman disimpan lengkap dengan judul, penyanyi, dan alamat sampulnya, jadi Koleksi bisa digambar tanpa bertanya ke YouTube.
 15. Kontrol media. Begitu jendelanya ada, jendela itu didaftarkan ke `SystemMediaTransportControls` Windows lewat `ISystemMediaTransportControlsInterop::GetForWindow`. Tombol yang ditekan datang dari utas Windows dan diteruskan lewat saluran ke bingkai berikutnya. Judul, penyanyi, album, dan alamat sampul 300 piksel dikirim saat lagu berganti, dan Windows mengambil sampulnya sendiri. Keadaan putar dikirim saat berubah, dan posisi hanya saat lagu berganti atau melompat. Diukur 21 Desember 2026 dengan pemeriksa `kontrol`, lima kali jalan: jendela terdaftar dalam 0,05 sampai 0,1 detik, dan tombol dari Windows mengubah pemutar dalam 0,05 sampai 0,8 detik.
 16. Lagu serupa. Permintaan `next` ke YouTube Music sebagai klien web, dengan ID lagu dan daftar putar `RDAMVM` ditambah ID itu, yaitu radio lagu itu. Jawabannya sekitar 50 lagu, dimulai dari lagu itu sendiri. Diukur 21 Desember 2026: 0,5 detik dengan alat baris perintah, dan di uji alur nyata 49 lagu bertambah ke antrean dalam 1 detik.
 17. Antrean. Antrean disimpan dalam urutan putar. Acak memakai Fisher-Yates dengan pengacak xorshift yang diberi benih dari jam, dan urutan aslinya disimpan selama acak menyala. Lagu tambahan dari putar otomatis masuk ke urutan putar dan urutan asli sekaligus.
 18. Penyamaan kekerasan. Jawaban alamat audio membawa `loudnessDb`, selisih kenyaringan lagu terhadap acuan YouTube. Lagu dengan selisih positif dikalikan `10^(-dB/20)` setelah volume, jadi lagu yang 6 dB lebih nyaring diputar setengah kekuatannya. Lagu yang lebih pelan dari acuan tidak dikeraskan, sama seperti di YouTube.
 19. Ikon baki. Ikon dipasang lewat `Shell_NotifyIconW` dengan jendela tersembunyi miliknya sendiri di utas jendela aplikasi, jadi tidak ada utas atau pustaka tambahan. Klik dan pilihan menu diteruskan lewat saluran. Kalau Explorer dimulai ulang, ikonnya dipasang lagi. Selama jendela tersembunyi, eframe tidak menggambar, tetapi tetap menjalankan `App::logic` setiap ada permintaan gambar ulang, misalnya dari pemutar atau ikon baki. Riwayat putar, kontrol media, dan ikon baki diurus di sana.
-20. Ikon dan keterangan exe. `crates/app/build.rs` menulis berkas `.rc` berisi ikon dan keterangan versi, mengubahnya dengan `rc.exe` dari Windows SDK, lalu menautkan hasilnya hanya ke `bftx-musik.exe`.
+20. Nama di Windows. Sebelum jendela dibuat, proses ini memakai pengenal aplikasi `BFTX.Musik` lewat `SetCurrentProcessExplicitAppUserModelID`, dan di utas lain memastikan pintasan `BFTX Musik.lnk` di folder Programs menu Start menunjuk exe yang sedang berjalan dan membawa pengenal yang sama (sifat `System.AppUserModel.ID`). Windows mencocokkan sesi kontrol media dengan pintasan itu untuk nama dan ikonnya. Tanpa pintasan, pengenal itu tidak dipasang, karena jendela yang disematkan ke bilah tugas butuh pintasan untuk dibuka lagi.
+21. Ikon dan keterangan exe. `crates/app/build.rs` menulis berkas `.rc` berisi ikon dan keterangan versi, mengubahnya dengan `rc.exe` dari Windows SDK, lalu menautkan hasilnya hanya ke `bftx-musik.exe`.
 
 ## Batasan yang sudah diketahui
 
@@ -300,8 +310,10 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 - Sampel hasil dekode bisa melewati 1,0 pada lagu yang keras (puncak 1,3 pada satu lagu uji). Belum ada pembatas.
 - TLS memakai penyedia kripto ring, yang oleh rustls ditandai usang sejak 0.23.48 karena tidak punya pertukaran kunci pasca-kuantum. Penggantinya, aws-lc-rs, butuh NASM untuk dibangun di Windows.
 - Alamat audio kedaluwarsa setelah kira-kira 6 jam. Lagu yang dijeda lebih lama dari itu perlu alamat baru, dan itu belum dibuat.
-- Lirik hanya dari LRCLIB. Lagu yang belum ada di sana tampil tanpa lirik. Kecocokannya ditentukan dari judul, penyanyi pertama, album, dan panjang lagu, jadi lagu yang judulnya di YouTube Music berbeda dari di LRCLIB bisa tidak ketemu. Tanda instrumental juga diambil apa adanya dari LRCLIB. Waktu per kata tidak dipakai, hanya waktu per baris.
-- LRCLIB meminta tiap aplikasi menyebut nama, versi, dan alamat situsnya di User-Agent. Untuk sekarang yang dikirim nama umum `desktop-music-player/<versi>`, sampai nama dan alamat resmi aplikasi ini ditetapkan.
+- Lirik bertimer hanya dari LRCLIB. Kecocokannya ditentukan dari judul, penyanyi pertama, album, dan panjang lagu, jadi lagu yang judulnya di YouTube Music berbeda dari di LRCLIB bisa tidak ketemu, dan versi lagu yang berbeda bisa membuat barisnya tidak pas. Tanda instrumental diambil apa adanya dari LRCLIB. Waktu per kata tidak dipakai, hanya waktu per baris.
+- LRCLIB meminta tiap aplikasi menyebut nama, versi, dan alamat situsnya di User-Agent. Yang dikirim nama dan versinya saja, `BFTX Musik v<versi>`.
+- Lirik YouTube Music tidak punya waktu. Lirik bertimer YouTube Music hanya diberikan ke aplikasi ponselnya, jadi tidak dipakai.
+- Dalam mode portabel pintasan menu Start tidak dibuat, kecuali dinyalakan di Pengaturan, jadi kontrol media Windows menulis "Unknown app".
 - Lirik yang gagal dimuat tidak dicoba lagi sendiri. Tombol Coba lagi di halamannya memintanya ulang.
 - Koleksi tidak tersambung ke akun YouTube Music. Memindahkannya ke komputer lain baru bisa dengan menyalin `koleksi.json`.
 - Kontrol media dan ikon baki hanya ada di Windows. Tombol media di papan ketik, kontrol di layar kunci, dan klik pada ikon baki belum dicoba dengan tangan. Yang sudah diuji adalah tombol yang dikirim lewat Windows dan pesan ke jendela ikon baki oleh pemeriksa `kontrol`. Bagaimana nama aplikasi tampil di menu suara Windows belum dilihat langsung.

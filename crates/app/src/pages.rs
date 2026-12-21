@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use bftx_musik_core::lyrics::{Line, Lyrics};
+use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
 use bftx_musik_core::model::{Link, Page, Shelf, Song, Target};
 use bftx_musik_core::player::Status;
 use eframe::egui::{
@@ -902,6 +902,16 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
         if tray.clicked() {
             cx.actions.push(Action::SetCloseToTray(!settings.close_to_tray));
         }
+        ui.add_space(8.0);
+        let start = widgets::switch_row(
+            ui,
+            "Pintasan di menu Start",
+            "Dari pintasan ini Windows mengenali nama BFTX Musik, jadi kontrol media tidak menulis Unknown app. Berlaku setelah aplikasi dibuka lagi.",
+            content.start_menu,
+        );
+        if start.clicked() {
+            cx.actions.push(Action::SetStartMenu(!content.start_menu));
+        }
 
         ui.add_space(26.0);
         parts::section_title(ui, "Data");
@@ -961,13 +971,7 @@ fn tab(ui: &mut Ui, label: &str, active: bool) -> Response {
 
 /// Lirik lagu yang sedang diputar. Liriknya diminta saat pertama kali
 /// ditampilkan.
-fn lyrics_view(
-    ui: &mut Ui,
-    state: &mut ViewState,
-    cx: &mut Cx<'_>,
-    song: &Song,
-    lyrics: Option<&Load<Option<Lyrics>>>,
-) {
+fn lyrics_view(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song, lyrics: Option<&Load<Option<Found>>>) {
     let Some(lyrics) = lyrics else {
         cx.actions.push(Action::NeedLyrics { song: song.clone(), length: cx.player.duration });
         return parts::notice(ui, "Mencari lirik", None, true);
@@ -990,11 +994,11 @@ fn lyrics_view(
                 }
             });
         }
-        Load::Ready(None) => parts::notice(ui, "LRCLIB belum punya lirik lagu ini.", None, false),
-        Load::Ready(Some(Lyrics::Instrumental)) => {
+        Load::Ready(None) => parts::notice(ui, "LRCLIB dan YouTube Music belum punya lirik lagu ini.", None, false),
+        Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, .. })) => {
             parts::notice(ui, "Lagu ini instrumental, tanpa lirik.", None, false)
         }
-        Load::Ready(Some(Lyrics::Plain(lines))) => {
+        Load::Ready(Some(Found { lyrics: Lyrics::Plain(lines), source })) => {
             ScrollArea::vertical().id_salt(("lirik", song.video_id.as_str())).auto_shrink([false, false]).show(
                 ui,
                 |ui| {
@@ -1011,18 +1015,31 @@ fn lyrics_view(
                             RichText::new(line).font(theme::semibold(20.0)).color(theme::WHITE.gamma_multiply(0.85));
                         ui.add(Label::new(text).wrap().selectable(false));
                     }
-                    lyrics_source(ui);
+                    lyrics_source(ui, source);
                 },
             );
         }
-        Load::Ready(Some(Lyrics::Synced(lines))) => synced_lyrics(ui, state, cx, song, lines),
+        Load::Ready(Some(Found { lyrics: Lyrics::Synced(lines), source })) => {
+            synced_lyrics(ui, state, cx, song, lines, source);
+        }
     }
 }
 
+/// Langkah tombol geser lirik, dalam sepersepuluh detik.
+const SHIFT_STEP: i32 = 5;
+
 /// Lirik tersinkron: baris yang sedang dinyanyikan terang, dan daftarnya
-/// bergulir mengikutinya. Mengeklik sebuah baris melompat ke sana.
-fn synced_lyrics(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song, lines: &[Line]) {
-    let position = cx.player.position;
+/// bergulir mengikutinya. Mengeklik sebuah baris melompat ke sana. Kalau
+/// liriknya tidak pas dengan lagu, tombol di bawahnya menggeser semua baris
+/// setengah detik lebih cepat atau lebih lambat.
+fn synced_lyrics(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song, lines: &[Line], source: &Source) {
+    let shift = match &state.lyrics_shift {
+        Some((id, tenths)) if *id == song.video_id => *tenths,
+        _ => 0,
+    };
+    let moved = Duration::from_millis(u64::from(shift.unsigned_abs()) * 100);
+    // Baris tampil lebih cepat: anggap lagunya sudah lebih jauh.
+    let position = if shift >= 0 { cx.player.position + moved } else { cx.player.position.saturating_sub(moved) };
     let current = lines.iter().rposition(|line| line.at <= position);
     if cx.player.status == Status::Playing
         && let Some(next) = lines.get(current.map_or(0, |index| index + 1))
@@ -1031,10 +1048,20 @@ fn synced_lyrics(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Son
         ui.ctx().request_repaint_after(wait);
     }
 
+    // Baris terakhir sesudah lagu selesai: waktunya dibuat untuk versi lagu
+    // yang lebih panjang.
+    let other_version =
+        cx.player.duration.zip(lines.last()).is_some_and(|(length, last)| last.at > length + Duration::from_secs(2));
+
     ScrollArea::vertical().id_salt(("lirik", song.video_id.as_str())).auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 10.0;
         ui.add_space(8.0);
+        if other_version {
+            let note = "Waktu lirik ini dibuat untuk versi lagu yang lebih panjang, jadi barisnya bisa tidak pas. Geser waktunya dengan tombol di bawah lirik.";
+            let text = RichText::new(note).font(theme::regular(13.0)).color(theme::WHITE.gamma_multiply(0.6));
+            ui.add(Label::new(text).wrap());
+        }
         for (index, line) in lines.iter().enumerate() {
             if line.text.is_empty() {
                 ui.add_space(14.0);
@@ -1063,16 +1090,57 @@ fn synced_lyrics(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Son
                 }
             }
             if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                cx.actions.push(Action::Seek(line.at));
+                // Lompat ke saat baris itu tampil, dengan geserannya.
+                let target = if shift >= 0 { line.at.saturating_sub(moved) } else { line.at + moved };
+                cx.actions.push(Action::Seek(target));
             }
         }
-        lyrics_source(ui);
+        lyrics_source(ui, source);
+        lyrics_shifter(ui, state, song, shift);
     });
 }
 
+/// Tombol untuk menggeser waktu lirik, dan geseran yang sedang dipakai.
+fn lyrics_shifter(ui: &mut Ui, state: &mut ViewState, song: &Song, shift: i32) {
+    let seconds = |tenths: i32| format!("{},{}", tenths.abs() / 10, tenths.abs() % 10);
+    let note = match shift {
+        0 => "Kalau lirik tidak pas dengan lagu, geser waktunya:".to_owned(),
+        shift if shift > 0 => format!("Lirik digeser {} detik lebih cepat.", seconds(shift)),
+        shift => format!("Lirik digeser {} detik lebih lambat.", seconds(shift)),
+    };
+    ui.label(RichText::new(note).font(theme::regular(12.5)).color(theme::WHITE.gamma_multiply(0.45)));
+    ui.add_space(6.0);
+    let mut changed = None;
+    ui.horizontal(|ui| {
+        let earlier = "Tampilkan lirik setengah detik lebih cepat";
+        if widgets::pill_button(ui, None, "Lebih cepat", earlier, PillLook::Quiet).clicked() {
+            changed = Some(shift + SHIFT_STEP);
+        }
+        let later = "Tampilkan lirik setengah detik lebih lambat";
+        if widgets::pill_button(ui, None, "Lebih lambat", later, PillLook::Quiet).clicked() {
+            changed = Some(shift - SHIFT_STEP);
+        }
+        if shift != 0
+            && widgets::pill_button(ui, None, "Kembalikan", "Kembalikan waktu lirik", PillLook::Quiet).clicked()
+        {
+            changed = Some(0);
+        }
+    });
+    if let Some(tenths) = changed {
+        state.lyrics_shift = Some((song.video_id.clone(), tenths.clamp(-100, 100)));
+        state.lyrics_line = None;
+    }
+    ui.add_space(12.0);
+}
+
 /// Sumber lirik, di bawah lirik.
-fn lyrics_source(ui: &mut Ui) {
+fn lyrics_source(ui: &mut Ui, source: &Source) {
+    let text = match source {
+        Source::Lrclib => "Lirik dari LRCLIB".to_owned(),
+        Source::YouTube { credit: Some(credit) } => format!("Lirik dari YouTube Music. {credit}"),
+        Source::YouTube { credit: None } => "Lirik dari YouTube Music".to_owned(),
+    };
     ui.add_space(24.0);
-    ui.label(RichText::new("Lirik dari LRCLIB").font(theme::regular(12.5)).color(theme::WHITE.gamma_multiply(0.45)));
+    ui.label(RichText::new(text).font(theme::regular(12.5)).color(theme::WHITE.gamma_multiply(0.45)));
     ui.add_space(12.0);
 }

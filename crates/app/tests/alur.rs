@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use bftx_musik_app::App;
 use bftx_musik_app::store::{Settings, Store};
 use bftx_musik_app::view::{Load, Route, SearchResults};
-use bftx_musik_core::lyrics::Lyrics;
+use bftx_musik_core::lyrics::{Found, Lyrics, Source};
 use bftx_musik_core::model::{Link, Page, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
 use eframe::egui::{Key, Role, Vec2, vec2};
@@ -175,13 +175,23 @@ impl Drop for DataFolder {
 }
 
 /// Ringkasan lirik tanpa isinya.
-fn lyrics_summary(lyrics: &Load<Option<Lyrics>>) -> String {
+fn lyrics_summary(lyrics: &Load<Option<Found>>) -> String {
+    let source = |source: &Source| match source {
+        Source::Lrclib => "LRCLIB".to_owned(),
+        Source::YouTube { credit } => format!("YouTube Music, {}", credit.as_deref().unwrap_or("tanpa keterangan")),
+    };
     match lyrics {
         Load::Loading => "masih dimuat".to_owned(),
-        Load::Ready(None) => "LRCLIB belum punya lirik lagu ini".to_owned(),
-        Load::Ready(Some(Lyrics::Instrumental)) => "instrumental".to_owned(),
-        Load::Ready(Some(Lyrics::Plain(lines))) => format!("tanpa waktu, {} baris", lines.len()),
-        Load::Ready(Some(Lyrics::Synced(lines))) => format!("tersinkron, {} baris", lines.len()),
+        Load::Ready(None) => "LRCLIB dan YouTube Music belum punya lirik lagu ini".to_owned(),
+        Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, source: from })) => {
+            format!("instrumental menurut {}", source(from))
+        }
+        Load::Ready(Some(Found { lyrics: Lyrics::Plain(lines), source: from })) => {
+            format!("tanpa waktu, {} baris, dari {}", lines.len(), source(from))
+        }
+        Load::Ready(Some(Found { lyrics: Lyrics::Synced(lines), source: from })) => {
+            format!("tersinkron, {} baris, dari {}", lines.len(), source(from))
+        }
         Load::Failed { offline, .. } => {
             if *offline {
                 "gagal, LRCLIB tidak terjangkau".to_owned()

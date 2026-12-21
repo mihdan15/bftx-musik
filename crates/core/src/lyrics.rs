@@ -3,8 +3,13 @@
 //! Lirik dicari dengan judul, penyanyi, album, dan panjang lagu. LRCLIB hanya
 //! memberi lirik kalau panjang lagunya cocok sampai selisih dua detik, jadi
 //! panjang dari berkas audionya yang dipakai kalau sudah diketahui. Kalau
-//! pencarian tepat itu tidak menemukan apa-apa, lirik dicari dengan judul dan
-//! penyanyi saja, lalu dipilih yang panjangnya cocok.
+//! pencarian tepat itu tidak memberi lirik bertimer, lirik dicari dengan judul
+//! dan penyanyi saja, lalu dipilih yang bertimer dengan panjang paling dekat.
+//!
+//! LRCLIB diisi pengguna, dan waktunya dibuat untuk satu versi lagu. Versi lain
+//! yang intronya berbeda membuat barisnya maju atau mundur. Kalau LRCLIB tidak
+//! punya lirik bertimer, mesin memakai lirik YouTube Music sebagai cadangan
+//! (lihat [`crate::Engine::lyrics`]).
 
 use std::io::Read;
 use std::time::Duration;
@@ -17,8 +22,7 @@ use crate::model::Song;
 
 const API: &str = "https://lrclib.net/api";
 /// LRCLIB meminta tiap aplikasi menyebut nama dan versinya di `User-Agent`.
-/// Namanya sengaja umum.
-const CLIENT: &str = concat!("desktop-music-player/", env!("CARGO_PKG_VERSION"));
+pub const CLIENT: &str = concat!("BFTX Musik v", env!("CARGO_PKG_VERSION"));
 /// Jawaban terbesar yang mau dibaca.
 const MAX_BYTES: u64 = 512 * 1024;
 /// Selisih panjang lagu yang masih dianggap lagu yang sama, dalam detik.
@@ -44,6 +48,36 @@ pub enum Lyrics {
     Instrumental,
 }
 
+/// Dari mana sebuah lirik didapat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Lrclib,
+    /// Lirik YouTube Music. `credit` keterangan sumbernya dari YouTube,
+    /// misalnya "Sumber: Musixmatch".
+    YouTube {
+        credit: Option<String>,
+    },
+}
+
+/// Lirik beserta asalnya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub lyrics: Lyrics,
+    pub source: Source,
+}
+
+/// Baris-baris teks lirik tanpa waktu. Baris kosong tetap ada sebagai jeda
+/// antarbait, tetapi tidak di awal dan di akhir.
+pub fn plain_lines(text: &str) -> Vec<String> {
+    let lines: Vec<String> = text.lines().map(|line| line.trim().to_owned()).collect();
+    let first = lines.iter().position(|line| !line.is_empty());
+    let last = lines.iter().rposition(|line| !line.is_empty());
+    match (first, last) {
+        (Some(first), Some(last)) => lines[first..=last].to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 /// Mencari lirik `song`. `length` panjang lagu dari berkas audionya, kalau
 /// sudah diketahui. `None` kalau LRCLIB tidak punya liriknya.
 pub fn find(agent: &Agent, song: &Song, length: Option<Duration>) -> Result<Option<Lyrics>> {
@@ -54,6 +88,9 @@ pub fn find(agent: &Agent, song: &Song, length: Option<Duration>) -> Result<Opti
     }
     let seconds = length.map(|length| length.as_secs_f64()).or(song.duration_secs.map(f64::from));
 
+    // Lirik tanpa waktu atau tanda instrumental dari pencarian tepat dipakai
+    // kalau pencarian luas tidak menemukan yang bertimer.
+    let mut exact = None;
     if let Some(seconds) = seconds.filter(|seconds| (1.0..=3600.0).contains(seconds)) {
         let rounded = (seconds.round() as u64).to_string();
         let mut query = vec![("track_name", title), ("artist_name", artist), ("duration", rounded.as_str())];
@@ -61,14 +98,20 @@ pub fn find(agent: &Agent, song: &Song, length: Option<Duration>) -> Result<Opti
             query.push(("album_name", album.name.as_str()));
         }
         if let Some(record) = get(agent, "get", &query)? {
-            return Ok(lyrics_of(&record));
+            match lyrics_of(&record) {
+                Some(Lyrics::Synced(lines)) => return Ok(Some(Lyrics::Synced(lines))),
+                other => exact = other,
+            }
         }
     }
 
-    let Some(found) = get(agent, "search", &[("track_name", title), ("artist_name", artist)])? else {
-        return Ok(None);
-    };
-    Ok(pick(&found, seconds).and_then(lyrics_of))
+    let found = get(agent, "search", &[("track_name", title), ("artist_name", artist)])?;
+    let picked = found.as_ref().and_then(|found| pick(found, seconds)).and_then(lyrics_of);
+    Ok(match (picked, exact) {
+        (Some(Lyrics::Synced(lines)), _) => Some(Lyrics::Synced(lines)),
+        (_, Some(exact)) => Some(exact),
+        (picked, None) => picked,
+    })
 }
 
 /// Meminta `API/path`. `None` kalau LRCLIB menjawab 404.
@@ -120,19 +163,25 @@ pub fn lyrics_of(record: &Value) -> Option<Lyrics> {
 }
 
 /// Catatan dari hasil cari LRCLIB yang paling cocok: panjangnya sesuai
-/// `seconds` kalau diketahui, dan lirik tersinkron didahulukan.
+/// `seconds` kalau diketahui, lirik tersinkron didahulukan, lalu yang
+/// panjangnya paling dekat.
 fn pick(found: &Value, seconds: Option<f64>) -> Option<&Value> {
     let records = found.as_array()?;
-    let fits = |record: &&Value| match (seconds, record.get("duration").and_then(Value::as_f64)) {
-        (Some(wanted), Some(length)) => (wanted - length).abs() <= TOLERANCE,
-        (Some(_), None) => false,
-        (None, _) => true,
+    let gap = |record: &Value| match (seconds, record.get("duration").and_then(Value::as_f64)) {
+        (Some(wanted), Some(length)) => Some((wanted - length).abs()).filter(|gap| *gap <= TOLERANCE),
+        (Some(_), None) => None,
+        (None, _) => Some(0.0),
     };
-    let has = |record: &&Value, field: &str| {
-        record.get(field).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty())
-    };
-    let usable = || records.iter().filter(fits).filter(|record| lyrics_of(record).is_some());
-    usable().find(|record| has(record, "syncedLyrics")).or_else(|| usable().next())
+    let synced =
+        |record: &Value| record.get("syncedLyrics").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty());
+    records
+        .iter()
+        .filter(|record| lyrics_of(record).is_some())
+        .filter_map(|record| gap(record).map(|gap| (record, gap)))
+        .min_by(|(first, first_gap), (second, second_gap)| {
+            synced(second).cmp(&synced(first)).then(first_gap.total_cmp(second_gap))
+        })
+        .map(|(record, _)| record)
 }
 
 /// Membaca lirik berformat LRC: baris seperti `[01:02.50] isi baris`. Satu
@@ -290,9 +339,38 @@ mod tests {
         ]);
         let chosen = pick(&found, Some(200.0)).expect("ada yang cocok");
         assert_eq!(chosen["duration"], 199.5);
+        // Di antara yang tersinkron, panjang yang paling dekat menang.
+        let close = json!([
+            { "duration": 202.5, "syncedLyrics": "[00:01.00]Agak jauh" },
+            { "duration": 200.4, "syncedLyrics": "[00:01.00]Paling dekat" },
+        ]);
+        assert_eq!(pick(&close, Some(200.0)).expect("ada")["duration"], 200.4);
         // Panjangnya tidak diketahui: yang tersinkron pertama.
         assert_eq!(pick(&found, None).expect("ada")["duration"], 250.0);
         assert!(pick(&found, Some(100.0)).is_none());
         assert!(pick(&json!({}), Some(100.0)).is_none());
+    }
+
+    #[test]
+    fn plain_lines_keep_stanza_breaks() {
+        // Teks karangan untuk uji.
+        let lines = plain_lines(
+            "
+  Baris satu 
+Baris dua
+
+Baris tiga
+
+",
+        );
+        assert_eq!(lines, ["Baris satu", "Baris dua", "", "Baris tiga"]);
+        assert!(
+            plain_lines(
+                " 
+
+ "
+            )
+            .is_empty()
+        );
     }
 }

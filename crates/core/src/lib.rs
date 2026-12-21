@@ -77,10 +77,36 @@ impl Engine {
         self.innertube.radio(video_id)
     }
 
-    /// Lirik sebuah lagu dari LRCLIB. `length` panjang lagu dari berkas
-    /// audionya, kalau sudah diketahui. `None` kalau liriknya tidak ada.
-    pub fn lyrics(&self, song: &Song, length: Option<Duration>) -> Result<Option<lyrics::Lyrics>> {
-        lyrics::find(&self.agent, song, length)
+    /// Lirik YouTube Music saja untuk lagu `video_id`: teks tanpa waktu dan
+    /// keterangan sumbernya. Untuk menguji cadangan lirik.
+    pub fn youtube_lyrics(&self, video_id: &str) -> Result<Option<(String, Option<String>)>> {
+        self.innertube.lyrics(video_id)
+    }
+
+    /// Lirik sebuah lagu. `length` panjang lagu dari berkas audionya, kalau
+    /// sudah diketahui. `None` kalau liriknya tidak ada di mana pun.
+    ///
+    /// Urutannya: lirik bertimer dari LRCLIB, lalu lirik YouTube Music, lalu
+    /// lirik tanpa waktu atau tanda instrumental dari LRCLIB. YouTube Music
+    /// hanya ditanya kalau LRCLIB tidak punya lirik bertimer. Kalau LRCLIB
+    /// tidak bisa dihubungi dan YouTube Music juga tidak memberi lirik, galat
+    /// LRCLIB yang dikembalikan.
+    pub fn lyrics(&self, song: &Song, length: Option<Duration>) -> Result<Option<lyrics::Found>> {
+        use lyrics::{Found, Lyrics, Source};
+        let lrclib = lyrics::find(&self.agent, song, length);
+        if let Ok(Some(Lyrics::Synced(lines))) = lrclib {
+            return Ok(Some(Found { lyrics: Lyrics::Synced(lines), source: Source::Lrclib }));
+        }
+        let youtube = self.innertube.lyrics(&song.video_id);
+        match (lrclib, youtube) {
+            (_, Ok(Some((text, credit)))) if !lyrics::plain_lines(&text).is_empty() => Ok(Some(Found {
+                lyrics: Lyrics::Plain(lyrics::plain_lines(&text)),
+                source: Source::YouTube { credit },
+            })),
+            (Ok(Some(found)), _) => Ok(Some(Found { lyrics: found, source: Source::Lrclib })),
+            (Ok(None), _) => Ok(None),
+            (Err(err), _) => Err(err),
+        }
     }
 
     /// Mencari alamat audio sebuah lagu.

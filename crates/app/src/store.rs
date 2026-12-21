@@ -52,6 +52,9 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Pemberitahuan pertama tentang baki sudah pernah tampil.
     pub tray_hint_shown: bool,
+    /// Pintasan di menu Start, yang membuat Windows mengenali nama aplikasi
+    /// ini. Kosong berarti pilihan bawaan: ada, kecuali dalam mode portabel.
+    pub start_menu: Option<bool>,
 }
 
 impl Default for Settings {
@@ -66,6 +69,7 @@ impl Default for Settings {
             normalize: true,
             close_to_tray: true,
             tray_hint_shown: false,
+            start_menu: None,
         }
     }
 }
@@ -147,6 +151,8 @@ pub struct Store {
     /// Kosong kalau tidak ada folder yang bisa dipakai. Tidak ada yang
     /// disimpan dalam keadaan itu.
     folder: Option<PathBuf>,
+    /// Folder datanya di sebelah program karena ada `portabel.txt`.
+    portable: bool,
 }
 
 impl Store {
@@ -157,18 +163,32 @@ impl Store {
         }
         let beside = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
         if let Some(beside) = beside.filter(|folder| folder.join(PORTABLE_MARK).is_file()) {
-            return Store::at(beside.join("data"));
+            return Store { folder: Some(beside.join("data")), portable: true };
         }
-        Store { folder: std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(FOLDER)) }
+        Store {
+            folder: std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(FOLDER)),
+            portable: false,
+        }
     }
 
     pub fn at(folder: PathBuf) -> Store {
-        Store { folder: Some(folder) }
+        Store { folder: Some(folder), portable: false }
     }
 
     /// Simpanan yang tidak menyimpan apa-apa.
     pub fn nowhere() -> Store {
-        Store { folder: None }
+        Store { folder: None, portable: false }
+    }
+
+    /// Aplikasi berjalan dalam mode portabel.
+    pub fn is_portable(&self) -> bool {
+        self.portable
+    }
+
+    /// Pintasan menu Start dipakai: menurut pengaturan, atau bawaannya ada
+    /// kecuali dalam mode portabel.
+    pub fn wants_start_menu(&self, settings: &Settings) -> bool {
+        settings.start_menu.unwrap_or(!self.portable)
     }
 
     pub fn folder(&self) -> Option<&Path> {
@@ -303,6 +323,7 @@ mod tests {
             normalize: false,
             close_to_tray: false,
             tray_hint_shown: true,
+            start_menu: Some(false),
         };
         let mut library = Library::default();
         library.toggle_like(&song("a"));
@@ -325,6 +346,18 @@ mod tests {
         assert!(!folder.join(LIBRARY).exists());
 
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn start_menu_follows_the_mode_unless_chosen() {
+        let normal = Store::at(PathBuf::from("data"));
+        let portable = Store { folder: Some(PathBuf::from("data")), portable: true };
+        let unset = Settings::default();
+        assert!(normal.wants_start_menu(&unset), "bawaannya ada");
+        assert!(!portable.wants_start_menu(&unset), "mode portabel tidak meninggalkan jejak");
+        assert!(portable.wants_start_menu(&Settings { start_menu: Some(true), ..Settings::default() }));
+        assert!(!normal.wants_start_menu(&Settings { start_menu: Some(false), ..Settings::default() }));
+        assert!(portable.is_portable() && !normal.is_portable());
     }
 
     #[test]

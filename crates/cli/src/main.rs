@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_core::decode::{AudioSource, DecodeReport};
-use bftx_musik_core::lyrics::Lyrics;
+use bftx_musik_core::lyrics::{Found, Lyrics, Source};
 use bftx_musik_core::model::{Card, Link, Page, ResolveSource, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 use bftx_musik_core::output::Output;
 use bftx_musik_core::{Engine, Error};
@@ -24,7 +24,7 @@ Perintah:
   alamat <lagu>               Tampilkan format audio yang dipilih untuk sebuah lagu
   periksa <lagu atau berkas>  Dekode seluruh lagu tanpa suara dan tampilkan hasil ukurnya
   putar <lagu>                Putar lagu
-  lirik <kata kunci>          Cari lirik lagu di LRCLIB
+  lirik <kata kunci>          Cari lirik lagu di LRCLIB, lalu di YouTube Music
   serupa <lagu>               Tampilkan lagu-lagu serupa dari radio lagu itu
 
 <lagu> adalah ID video 11 karakter atau kata kunci. Kata kunci memakai hasil
@@ -40,6 +40,7 @@ Pilihan:
   --volume <0-100>  Volume awal untuk putar. Bawaan 60
   --mulai <detik>   Mulai memutar dari detik ini
   --teks            Tampilkan isi lirik (lirik). Tanpa ini hanya ringkasannya
+  --ytm             Lirik dari YouTube Music saja, tanpa LRCLIB (lirik)
 
 Saat memutar, ketik lalu tekan Enter:
   j           jeda atau lanjut
@@ -103,6 +104,8 @@ struct Options {
     start: Option<Duration>,
     /// Isi lirik ikut ditampilkan, bukan hanya ringkasannya.
     text: bool,
+    /// `lirik` hanya bertanya ke YouTube Music.
+    youtube_only: bool,
     /// Kata-kata setelah perintah: kata kunci, ID lagu, ID halaman, atau
     /// letak berkas.
     words: Vec<String>,
@@ -146,6 +149,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Outcome<(String, Option
         volume: 60,
         start: None,
         text: false,
+        youtube_only: false,
         words: Vec::new(),
     };
 
@@ -155,6 +159,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Outcome<(String, Option
                 "json" => options.json = true,
                 "ytdlp" => options.ytdlp = true,
                 "teks" => options.text = true,
+                "ytm" => options.youtube_only = true,
                 "help" => command = Some("bantuan".to_owned()),
                 "jenis" => {
                     let value = args.next().unwrap_or_default();
@@ -370,12 +375,39 @@ fn lyrics(options: &Options) -> Outcome {
     let (_, song) = find_song(&engine, &query)?;
     let song = song.ok_or("lirik butuh kata kunci, bukan ID video, supaya judul dan penyanyinya diketahui")?;
     let started = Instant::now();
+    if options.youtube_only {
+        let found = engine.youtube_lyrics(&song.video_id)?;
+        let took = started.elapsed().as_millis();
+        println!("Lagu  : {} | {}", song.title, song_details(&song));
+        match found {
+            None => println!("Lirik : YouTube Music tidak punya liriknya ({took} ms)."),
+            Some((text, credit)) => {
+                let lines = bftx_musik_core::lyrics::plain_lines(&text);
+                let credit = credit.unwrap_or_else(|| "tanpa keterangan sumber".to_owned());
+                println!("Lirik : YouTube Music, tanpa waktu, {} baris, {credit} ({took} ms).", lines.len());
+                if options.text {
+                    for line in &lines {
+                        println!("{line}");
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
     let found = engine.lyrics(&song, None)?;
     let took = started.elapsed().as_millis();
 
     println!("Lagu  : {} | {}", song.title, song_details(&song));
-    match found {
-        None => println!("Lirik : LRCLIB tidak punya liriknya ({took} ms)."),
+    if let Some(Found { source, .. }) = &found {
+        let source = match source {
+            Source::Lrclib => "LRCLIB".to_owned(),
+            Source::YouTube { credit: Some(credit) } => format!("YouTube Music ({credit})"),
+            Source::YouTube { credit: None } => "YouTube Music".to_owned(),
+        };
+        println!("Sumber: {source}");
+    }
+    match found.map(|found| found.lyrics) {
+        None => println!("Lirik : LRCLIB dan YouTube Music tidak punya liriknya ({took} ms)."),
         Some(Lyrics::Instrumental) => println!("Lirik : instrumental menurut LRCLIB ({took} ms)."),
         Some(Lyrics::Synced(lines)) => {
             let sung = lines.iter().filter(|line| !line.text.is_empty()).count();

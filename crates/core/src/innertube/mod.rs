@@ -24,7 +24,7 @@ use crate::http::UA_WEB;
 use crate::model::{Link, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 
 pub use browse::{parse_feed, parse_page};
-pub use next::parse_radio;
+pub use next::{parse_lyrics_id, parse_lyrics_page, parse_radio};
 pub use player::{parse_formats, parse_player};
 pub use search::{parse_search_links, parse_search_songs};
 
@@ -169,6 +169,17 @@ impl Client {
         });
         let answer = self.music("next", None, fields, "lagu serupa")?;
         Ok(parse_radio(&answer))
+    }
+
+    /// Lirik sebuah lagu dari YouTube Music: teksnya, tanpa waktu, dan
+    /// keterangan sumbernya. `None` kalau YouTube Music tidak punya liriknya.
+    pub fn lyrics(&self, video_id: &str) -> Result<Option<(String, Option<String>)>> {
+        if !is_video_id(video_id) {
+            return Err(Error::BadVideoId(video_id.to_owned()));
+        }
+        let next = self.music("next", None, json!({ "videoId": video_id, "isAudioOnly": true }), "lirik")?;
+        let Some(page) = parse_lyrics_id(&next) else { return Ok(None) };
+        Ok(parse_lyrics_page(&self.browse(&page, "lirik")?))
     }
 
     /// Umpan beranda, ditambah lanjutannya selama raknya masih sedikit.

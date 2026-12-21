@@ -9,6 +9,7 @@
 //! media Windows, dan ikon baki, dijalankan di [`eframe::App::logic`]. Bagian
 //! itu tetap jalan selama jendelanya disembunyikan ke baki.
 
+pub mod identity;
 pub mod images;
 pub mod media;
 mod pages;
@@ -26,7 +27,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bftx_musik_core::lyrics::Lyrics;
+use bftx_musik_core::lyrics::Found;
 use bftx_musik_core::model::{Link, Page, SearchKind, Shelf, Song, Target};
 use bftx_musik_core::player::{Player, Snapshot, Status};
 use bftx_musik_core::{Engine, Error};
@@ -99,8 +100,21 @@ fn graphics() -> WgpuSetup {
 }
 
 /// Membuka jendela dan menjalankan aplikasi sampai jendelanya ditutup.
+///
+/// Sebelum jendelanya dibuat, aplikasi ini memakai pengenal `BFTX.Musik` dan
+/// memastikan pintasannya ada di menu Start, kalau pintasan itu dipakai. Dari
+/// situ Windows membaca namanya untuk kontrol media.
 pub fn run() -> eframe::Result {
-    eframe::run_native(NAME, options(), Box::new(|creation| Ok(Box::new(App::new(&creation.egui_ctx)))))
+    let store = Store::locate();
+    if store.wants_start_menu(&store.load_settings()) {
+        identity::prepare();
+    }
+    let options = options_for(&store);
+    eframe::run_native(
+        NAME,
+        options,
+        Box::new(move |creation| Ok(Box::new(App::with_store(&creation.egui_ctx, store)))),
+    )
 }
 
 /// Halaman yang disimpan, supaya kembali ke sana tidak memuat ulang.
@@ -128,7 +142,7 @@ enum Arrival {
     Songs { search: u64, songs: Load<Vec<Song>> },
     Links { search: u64, kind: SearchKind, links: Load<Vec<Link>> },
     Page { target: Target, page: Load<Page> },
-    Lyrics { video_id: String, lyrics: Load<Option<Lyrics>> },
+    Lyrics { video_id: String, lyrics: Load<Option<Found>> },
 }
 
 impl Request {
@@ -218,7 +232,7 @@ pub struct App {
     /// Lagu terakhir yang dicatat di riwayat putar.
     last_played: Option<String>,
     /// Lirik per ID lagu.
-    lyrics: HashMap<String, Load<Option<Lyrics>>>,
+    lyrics: HashMap<String, Load<Option<Found>>>,
     /// Kontrol media Windows. Kosong sebelum jendelanya ada, dan kalau
     /// Windows menolak.
     media: Option<MediaControls>,
@@ -361,7 +375,7 @@ impl App {
     }
 
     /// Lirik lagu `video_id`, kalau pernah diminta.
-    pub fn lyrics(&self, video_id: &str) -> Option<&Load<Option<Lyrics>>> {
+    pub fn lyrics(&self, video_id: &str) -> Option<&Load<Option<Found>>> {
         self.lyrics.get(video_id)
     }
 
@@ -428,6 +442,7 @@ impl App {
             queue: &snapshot.queue,
             recent: &self.library.recent,
             settings: &self.settings,
+            start_menu: self.store.wants_start_menu(&self.settings),
             data_folder: self.store.folder(),
             library: &self.library,
             lyrics: snapshot.song.as_ref().and_then(|song| self.lyrics.get(&song.video_id)),
@@ -516,6 +531,24 @@ impl App {
                     self.tray_shown = None;
                 }
                 self.save_settings();
+            }
+            Action::SetStartMenu(on) => {
+                self.settings.start_menu = Some(on);
+                self.save_settings();
+                let shortcut = identity::shortcut_path(identity::SHORTCUT_NAME);
+                let exe = std::env::current_exe().ok();
+                let _ = thread::Builder::new().name("bftx-musik-pintasan".to_owned()).spawn(move || {
+                    let Some(shortcut) = shortcut else { return };
+                    match (on, exe) {
+                        (true, Some(exe)) => {
+                            let _ = identity::ensure_shortcut(&shortcut, &exe, identity::APP_ID);
+                        }
+                        (false, _) => {
+                            let _ = identity::remove_shortcut(&shortcut);
+                        }
+                        (true, None) => {}
+                    }
+                });
             }
             Action::OpenDataFolder => {
                 if let Some(folder) = self.store.folder() {

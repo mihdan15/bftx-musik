@@ -1,5 +1,6 @@
 //! Membaca jawaban `next` YouTube Music: daftar putar yang disusun YouTube
-//! setelah sebuah lagu, yaitu radio lagu itu.
+//! setelah sebuah lagu, yaitu radio lagu itu, dan letak halaman liriknya. Juga
+//! membaca halaman lirik itu.
 
 use serde_json::Value;
 
@@ -10,6 +11,39 @@ use crate::model::{Song, is_video_id};
 
 /// Letak daftar lagu di jawaban `next`.
 const PANEL: &str = "/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/0/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer/contents";
+/// Letak tab-tab di jawaban `next`: Berikutnya, Lirik, dan Terkait.
+const TABS: &str =
+    "/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs";
+
+/// ID halaman lirik dari jawaban `next`, kalau lagu itu punya lirik di
+/// YouTube Music. Lagu tanpa lirik punya tab Lirik yang tidak bisa dipilih dan
+/// tidak membawa ID.
+pub fn parse_lyrics_id(answer: &Value) -> Option<String> {
+    let tabs = answer.pointer(TABS)?.as_array()?;
+    tabs.iter().find_map(|tab| {
+        let endpoint = tab.pointer("/tabRenderer/endpoint/browseEndpoint")?;
+        let id = endpoint.get("browseId")?.as_str()?;
+        let page = endpoint
+            .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+            .and_then(Value::as_str);
+        (page == Some("MUSIC_PAGE_TYPE_TRACK_LYRICS") || id.starts_with("MPLY")).then(|| id.to_owned())
+    })
+}
+
+/// Teks lirik dan keterangan sumbernya, misalnya "Sumber: Musixmatch", dari
+/// halaman lirik YouTube Music.
+pub fn parse_lyrics_page(answer: &Value) -> Option<(String, Option<String>)> {
+    let shelves = answer.pointer("/contents/sectionListRenderer/contents")?.as_array()?;
+    shelves.iter().find_map(|item| {
+        let shelf = item.get("musicDescriptionShelfRenderer")?;
+        let text = runs_text(runs(shelf, "/description/runs"));
+        if text.trim().is_empty() {
+            return None;
+        }
+        let credit = runs_text(runs(shelf, "/footer/runs")).trim().to_owned();
+        Some((text, Some(credit).filter(|credit| !credit.is_empty())))
+    })
+}
 
 /// Lagu-lagu radio dari jawaban `next`, dalam urutan YouTube. Butir yang
 /// bukan lagu atau tanpa ID video dilewati.
@@ -121,5 +155,49 @@ mod tests {
         assert_eq!(songs[1].album, None);
         assert_eq!(songs[1].duration_secs, Some(185));
         assert!(parse_radio(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn finds_the_lyrics_page() {
+        let tab = |id: Option<&str>, page: &str| match id {
+            Some(id) => json!({ "tabRenderer": { "endpoint": { "browseEndpoint": {
+                "browseId": id,
+                "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": page } },
+            } } } }),
+            None => json!({ "tabRenderer": { "unselectable": true } }),
+        };
+        let answer = |tabs: Vec<Value>| {
+            json!({ "contents": { "singleColumnMusicWatchNextResultsRenderer": { "tabbedRenderer": {
+                "watchNextTabbedResultsRenderer": { "tabs": tabs }
+            } } } })
+        };
+        let with_lyrics = answer(vec![
+            tab(None, ""),
+            tab(Some("MPLYt_contoh"), "MUSIC_PAGE_TYPE_TRACK_LYRICS"),
+            tab(Some("MPTRt_contoh"), "MUSIC_PAGE_TYPE_TRACK_RELATED"),
+        ]);
+        assert_eq!(parse_lyrics_id(&with_lyrics).as_deref(), Some("MPLYt_contoh"));
+        let without =
+            answer(vec![tab(None, ""), tab(None, ""), tab(Some("MPTRt_contoh"), "MUSIC_PAGE_TYPE_TRACK_RELATED")]);
+        assert_eq!(parse_lyrics_id(&without), None);
+        assert_eq!(parse_lyrics_id(&json!({})), None);
+    }
+
+    #[test]
+    fn reads_the_lyrics_page() {
+        // Lirik karangan untuk uji, bukan lirik lagu sungguhan.
+        let page = json!({ "contents": { "sectionListRenderer": { "contents": [{ "musicDescriptionShelfRenderer": {
+            "description": { "runs": [{ "text": "Baris satu\nBaris dua\n\nBaris tiga" }] },
+            "footer": { "runs": [{ "text": "Sumber: Contoh" }] },
+        } }] } } });
+        let (text, credit) = parse_lyrics_page(&page).expect("ada lirik");
+        assert_eq!(text.lines().count(), 4);
+        assert_eq!(credit.as_deref(), Some("Sumber: Contoh"));
+
+        let empty = json!({ "contents": { "sectionListRenderer": { "contents": [{ "musicDescriptionShelfRenderer": {
+            "description": { "runs": [{ "text": "  " }] },
+        } }] } } });
+        assert_eq!(parse_lyrics_page(&empty), None);
+        assert_eq!(parse_lyrics_page(&json!({ "contents": {} })), None);
     }
 }
