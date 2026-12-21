@@ -2,3 +2,8 @@
 #   cargo musik cari hindia evaluasi
 [alias]
 musik = "run --quiet --package bftx-musik-cli --"
+
+# Runtime C dari Visual C++ ditanam di dalam program, jadi program tidak
+# butuh VCRUNTIME140.dll dan cukup dijalankan di Windows 10 atau 11.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

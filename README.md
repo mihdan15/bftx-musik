@@ -71,7 +71,9 @@ Build dev ikut membuka jendela konsol. Build rilis tidak:
 cargo run -p bftx-musik-app --release
 ```
 
-Hasil build rilis ada di `target\release\bftx-musik.exe`, sekitar 19 MB.
+Hasil build rilis ada di `target\release\bftx-musik.exe`, sekitar 19 MB. Exe itu berdiri sendiri: runtime C dari Visual C++ ditanam di dalamnya lewat pengaturan di `.cargo/config.toml`, jadi exe itu tidak butuh `VCRUNTIME140.dll` dan hanya memuat DLL bawaan Windows. Di komputer lain cukup Windows 10 atau 11 64-bit, tanpa Visual C++ Redistributable. Build Tools hanya dibutuhkan untuk membangunnya.
+
+Kalau aplikasinya sedang terbuka saat dibangun ulang, yang berjalan tetap versi lama sampai aplikasinya ditutup lalu dibuka lagi.
 
 Di Windows jendela digambar lewat DX12. Kalau di suatu komputer jendelanya tidak mau terbuka atau gambarnya rusak, coba penggambar lain dengan mengisi `WGPU_BACKEND` (`vulkan` atau `gl`) sebelum menjalankan:
 
