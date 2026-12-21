@@ -4,6 +4,8 @@ description = "Alat baris perintah untuk mencoba mesin BFTX Musik."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "bftx-musik-cli"

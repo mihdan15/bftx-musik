@@ -933,7 +933,7 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
         parts::section_title(ui, "Tentang");
         ui.add_space(4.0);
         let about = format!(
-            "BFTX Musik {}. Pemutar YouTube Music untuk desktop, tanpa akun. Lirik dari LRCLIB.",
+            "BFTX Musik {}. Pemutar YouTube Music untuk desktop, tanpa akun. Lirik dari LRCLIB dan YouTube Music. Kode sumbernya terbuka dengan lisensi GNU GPL versi 3 atau yang lebih baru.",
             env!("CARGO_PKG_VERSION")
         );
         ui.add(Label::new(RichText::new(about).font(theme::regular(14.0)).color(theme::MUTED)).wrap());

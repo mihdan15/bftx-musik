@@ -2,14 +2,14 @@
 
 Pemutar YouTube Music untuk desktop, ditulis dengan Rust. Tanpa akun dan tanpa login Google.
 
-Status per 21 Desember 2026, versi 0.1.0: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Build dan lint tanpa peringatan, dan 151 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, dan kontrol media dengan ikon baki) juga lulus pada tanggal itu. Pemutar mini dan putar tanpa internet belum ada.
+Status per 21 Desember 2026, versi 0.1.1: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Build dan lint tanpa peringatan, dan 151 uji otomatis lulus. Pemeriksaan yang butuh internet (alur nyata, jendela sebenarnya, dan kontrol media dengan ikon baki) juga lulus pada tanggal itu. Pemutar mini dan putar tanpa internet belum ada.
 
 ## Unduh
 
 Exe untuk Windows 10 dan 11 64-bit ada di halaman [Releases](https://github.com/mihdan15/bftx-musik/releases). Ada dua pilihan:
 
-- `bftx-musik-0.1.0-windows-x64.zip`: berisi satu berkas, `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
-- `bftx-musik-0.1.0-windows-x64-portabel.zip`: folder `BFTX Musik` berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
+- `bftx-musik-0.1.1-windows-x64.zip`: berisi satu berkas, `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
+- `bftx-musik-0.1.1-windows-x64-portabel.zip`: folder `BFTX Musik` berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
 
 Tidak perlu dipasang, dan tidak butuh Visual C++ Redistributable. Saat pertama dibuka di luar mode portabel, BFTX Musik membuat pintasan "BFTX Musik" di menu Start, supaya Windows mengenali namanya. Pintasan itu bisa dimatikan di halaman Pengaturan. Exe-nya belum ditandatangani dengan sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka, dan Smart App Control yang menyala bisa menolaknya. `SHA256SUMS.txt` di halaman rilis berisi sidik SHA-256 kedua zip dan `bftx-musik.exe` di dalamnya, untuk memastikan unduhannya utuh.
 
@@ -332,4 +332,4 @@ Semua kode di repo ini ditulis sendiri. Angka pengenal klien visionOS dibaca dar
 
 Font Plus Jakarta Sans dan Geist Mono berlisensi SIL Open Font License 1.1. Teks lisensinya ada di `crates/app/assets/font`.
 
-Lisensi proyek ini belum ditentukan.
+BFTX Musik berlisensi GNU General Public License versi 3 atau yang lebih baru (GPL-3.0-or-later). Teksnya ada di `LICENSE`. Artinya siapa pun boleh memakai, mempelajari, mengubah, dan menyebarkan program ini, termasuk versi ubahannya, asalkan kode sumbernya ikut dibuka dengan lisensi yang sama.
