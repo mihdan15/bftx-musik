@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
+use crate::Engine;
 use crate::decode::AudioSource;
 use crate::error::Result;
 use crate::model::Song;
 use crate::output::{Output, PendingSeek};
 use crate::stream::Progress;
-use crate::Engine;
 
 /// Jarak antar pemeriksaan saat ada yang berjalan: posisi putar, akhir lagu,
 /// kemajuan unduhan, hasil lompatan.
@@ -127,7 +127,10 @@ enum Message {
     Command(Command),
     /// Hasil kerja utas pemuat. `generation` menandai permintaan mana yang
     /// dijawabnya.
-    Loaded { generation: u64, outcome: Result<Loaded> },
+    Loaded {
+        generation: u64,
+        outcome: Result<Loaded>,
+    },
 }
 
 /// Pegangan ke pemutar. Semua fungsinya langsung kembali; pekerjaannya
@@ -307,9 +310,10 @@ impl Controller {
 
     /// Benar kalau ada yang perlu diperiksa berkala.
     fn needs_tick(&self) -> bool {
-        let downloading = self.progress.as_ref().is_some_and(|progress| {
-            progress.downloaded_bytes() < progress.total_bytes() && progress.error().is_none()
-        });
+        let downloading = self
+            .progress
+            .as_ref()
+            .is_some_and(|progress| progress.downloaded_bytes() < progress.total_bytes() && progress.error().is_none());
         self.status == Status::Playing || self.seek.is_some() || !self.abandoned.is_empty() || downloading
     }
 
@@ -516,9 +520,7 @@ impl Controller {
             _ => stated,
         };
         let downloaded = match (&self.progress, playing) {
-            (Some(progress), _) => {
-                (progress.downloaded_bytes() as f64 / progress.total_bytes().max(1) as f64) as f32
-            }
+            (Some(progress), _) => (progress.downloaded_bytes() as f64 / progress.total_bytes().max(1) as f64) as f32,
             // Berkas di komputer sudah lengkap sejak awal.
             (None, true) => 1.0,
             (None, false) => 0.0,

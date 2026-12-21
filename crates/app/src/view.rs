@@ -36,7 +36,10 @@ pub enum Load<T> {
     Loading,
     Ready(T),
     /// `offline` benar kalau gagalnya karena tidak bisa terhubung.
-    Failed { offline: bool, detail: String },
+    Failed {
+        offline: bool,
+        detail: String,
+    },
 }
 
 impl<T> Load<T> {
@@ -108,7 +111,10 @@ pub enum Action {
     Back,
     Search(String),
     /// Ganti antrean dengan `songs` dan putar lagu ke-`index`, dihitung dari 0.
-    Play { songs: Vec<Song>, index: usize },
+    Play {
+        songs: Vec<Song>,
+        index: usize,
+    },
     TogglePause,
     Next,
     Previous,
@@ -188,7 +194,8 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
 /// Tombol papan ketik dan tetikus yang berlaku di seluruh jendela.
 fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mut Vec<Action>) {
     let (back, find) = ui.input_mut(|input| {
-        let back = input.pointer.button_pressed(PointerButton::Extra1) | input.consume_key(Modifiers::ALT, Key::ArrowLeft);
+        let back =
+            input.pointer.button_pressed(PointerButton::Extra1) | input.consume_key(Modifiers::ALT, Key::ArrowLeft);
         (back, input.consume_key(Modifiers::COMMAND, Key::F))
     });
     if back && content.can_go_back {
@@ -202,7 +209,11 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
     // memakai papan ketik (misalnya kolom cari).
     let player = content.player;
     let free = ui.memory(|memory| memory.focused().is_none());
-    if free && player.song.is_some() && player.status != Status::Loading && ui.input(|input| input.key_pressed(Key::Space)) {
+    if free
+        && player.song.is_some()
+        && player.status != Status::Loading
+        && ui.input(|input| input.key_pressed(Key::Space))
+    {
         actions.push(Action::TogglePause);
     }
 }
@@ -218,7 +229,11 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, actions: &
     ui.add_space(20.0);
 
     ui.spacing_mut().item_spacing.y = 4.0;
-    let places = [(Icon::Home, "Beranda", Route::Home), (Icon::Search, "Cari", Route::Search), (Icon::Queue, "Antrean", Route::Queue)];
+    let places = [
+        (Icon::Home, "Beranda", Route::Home),
+        (Icon::Search, "Cari", Route::Search),
+        (Icon::Queue, "Antrean", Route::Queue),
+    ];
     for (icon, label, route) in places {
         if widgets::nav_item(ui, icon, label, *content.route == route).clicked() {
             // Halaman cari dibuka dengan kolom carinya siap diketik.
@@ -234,7 +249,8 @@ fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, actions: &
 
         let (_, rect) = ui.allocate_space(Vec2::splat(36.0));
         let id = ui.make_persistent_id("kembali");
-        if widgets::icon_button(ui, rect, id, Icon::Back, "Kembali", ButtonLook::Raised, content.can_go_back).clicked() {
+        if widgets::icon_button(ui, rect, id, Icon::Back, "Kembali", ButtonLook::Raised, content.can_go_back).clicked()
+        {
             actions.push(Action::Back);
         }
 
@@ -352,8 +368,16 @@ fn player_bar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, player: &
     let id = |salt: &str| ui.make_persistent_id(salt);
     let (previous_id, main_id, next_id) = (id("sebelumnya"), id("putar"), id("berikutnya"));
     let (seek_id, volume_id) = (id("posisi"), id("volume"));
-    if widgets::icon_button(ui, square(previous, SIDE), previous_id, Icon::Previous, "Lagu sebelumnya", ButtonLook::Ghost, can_go_back)
-        .clicked()
+    if widgets::icon_button(
+        ui,
+        square(previous, SIDE),
+        previous_id,
+        Icon::Previous,
+        "Lagu sebelumnya",
+        ButtonLook::Ghost,
+        can_go_back,
+    )
+    .clicked()
     {
         actions.push(Action::Previous);
     }
@@ -365,8 +389,16 @@ fn player_bar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, player: &
     if widgets::icon_button(ui, square(main, MAIN), main_id, icon, label, ButtonLook::Primary, enabled).clicked() {
         actions.push(Action::TogglePause);
     }
-    if widgets::icon_button(ui, square(next, SIDE), next_id, Icon::Next, "Lagu berikutnya", ButtonLook::Ghost, player.has_next())
-        .clicked()
+    if widgets::icon_button(
+        ui,
+        square(next, SIDE),
+        next_id,
+        Icon::Next,
+        "Lagu berikutnya",
+        ButtonLook::Ghost,
+        player.has_next(),
+    )
+    .clicked()
     {
         actions.push(Action::Next);
     }

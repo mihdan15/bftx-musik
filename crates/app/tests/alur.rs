@@ -120,7 +120,8 @@ fn press(harness: &mut Harness<'_, App>, button: &str) {
 /// harus terlihat: di dalam jendela dan tidak tertutup panel pemutar.
 fn click(harness: &mut Harness<'_, App>, label: &str) {
     // Batang posisi tingginya 28 titik, di tengah panel pemutar setinggi 76.
-    let floor = harness.query_by_role_and_label(Role::Slider, "Posisi lagu").map_or(TALL.y, |bar| bar.rect().top() - 24.0);
+    let floor =
+        harness.query_by_role_and_label(Role::Slider, "Posisi lagu").map_or(TALL.y, |bar| bar.rect().top() - 24.0);
     let node = harness.query_all_by_label(label).next().unwrap_or_else(|| panic!("tidak ada kendali bernama {label}"));
     let center = node.rect().center();
     assert!(center.x < TALL.x && center.y < floor, "{label} tidak terlihat: tengahnya di {center:?}");
@@ -254,7 +255,10 @@ fn browse_search_play_and_open_pages() {
     let before = snapshot(&harness).position;
     idle(&mut harness, Duration::from_millis(1500));
     let moved = snapshot(&harness).position.saturating_sub(before);
-    assert!(moved > Duration::from_millis(900) && moved < Duration::from_millis(2300), "maju {moved:?} dalam 1,5 detik");
+    assert!(
+        moved > Duration::from_millis(900) && moved < Duration::from_millis(2300),
+        "maju {moved:?} dalam 1,5 detik"
+    );
     println!("Posisi      : maju {} ms dalam 1500 ms", moved.as_millis());
 
     // Jeda dan lanjut lewat tombolnya.

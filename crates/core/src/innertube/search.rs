@@ -7,8 +7,7 @@ use serde_json::Value;
 
 use crate::model::{Link, Named, SearchKind, Song, Target};
 
-const SECTIONS: &str =
-    "/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents";
+const SECTIONS: &str = "/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents";
 const PAGE_TYPE: &str = "/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType";
 const THUMBNAILS: &str = "/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails";
 const GREYED_OUT: &str = "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT";
@@ -411,10 +410,7 @@ mod tests {
         let featured = real(include_str!("../../tests/data/search_playlists.json"));
         let featured = parse_search_links(&featured, SearchKind::Playlists);
         assert_eq!(featured.len(), 3);
-        assert_eq!(
-            featured[0].target,
-            Target::Playlist("VLRDCLAK5uy_nQ8KeyvV6F6uhrEgYcfGBxZfjIc0nipjw".to_owned())
-        );
+        assert_eq!(featured[0].target, Target::Playlist("VLRDCLAK5uy_nQ8KeyvV6F6uhrEgYcfGBxZfjIc0nipjw".to_owned()));
         assert_eq!(featured[0].title, "Presenting Hindia");
         assert_eq!(featured[0].subtitle, "YouTube Music • 25 lagu");
         assert!(featured[0].thumbnail.as_deref().unwrap().ends_with("=w544-h544-l90-rj"));
@@ -452,11 +448,8 @@ mod tests {
     fn interleaving_drops_repeats_and_keeps_leftovers() {
         let playlist = |id: &str| Target::Playlist(id.to_owned());
         let first = vec![link(playlist("VL1"), "satu"), link(playlist("VL2"), "dua")];
-        let second = vec![
-            link(playlist("VL2"), "dua lagi"),
-            link(playlist("VL3"), "tiga"),
-            link(playlist("VL4"), "empat"),
-        ];
+        let second =
+            vec![link(playlist("VL2"), "dua lagi"), link(playlist("VL3"), "tiga"), link(playlist("VL4"), "empat")];
         let titles: Vec<String> = interleave(first, second).into_iter().map(|link| link.title).collect();
         assert_eq!(titles, ["satu", "dua lagi", "tiga", "empat"]);
         assert!(interleave(Vec::new(), Vec::new()).is_empty());

@@ -284,7 +284,8 @@ fn open(bytes: &[u8], side: u32) -> Result<ColorImage, String> {
     if shorter == 0 {
         return Err("gambar kosong".to_owned());
     }
-    let square = imageops::crop_imm(&picture, (width - shorter) / 2, (height - shorter) / 2, shorter, shorter).to_image();
+    let square =
+        imageops::crop_imm(&picture, (width - shorter) / 2, (height - shorter) / 2, shorter, shorter).to_image();
     let square = if shorter > side { imageops::resize(&square, side, side, FilterType::Triangle) } else { square };
     let size = [square.width() as usize, square.height() as usize];
     Ok(ColorImage::from_rgba_unmultiplied(size, square.as_raw()))

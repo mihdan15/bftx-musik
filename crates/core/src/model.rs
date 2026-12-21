@@ -52,7 +52,8 @@ impl Target {
     /// Mengenali jenis halaman dari awalan ID-nya. ID yang awalannya tidak
     /// dikenal, atau yang memuat huruf di luar yang dipakai YouTube, ditolak.
     pub fn from_browse_id(id: &str) -> Option<Target> {
-        let plain = id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+        let plain =
+            id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
         if !plain {
             return None;
         }
@@ -210,10 +211,7 @@ pub fn is_video_id(s: &str) -> bool {
 /// Memilih format terbaik yang bisa kita dekode: trek bawaan, tanpa pemampat
 /// rentang dinamis, lalu bitrate tertinggi.
 pub fn pick_format(formats: &[AudioFormat]) -> Option<&AudioFormat> {
-    formats
-        .iter()
-        .filter(|f| f.is_decodable())
-        .max_by_key(|f| (f.is_default_track, !f.is_drc, f.bitrate))
+    formats.iter().filter(|f| f.is_decodable()).max_by_key(|f| (f.is_default_track, !f.is_drc, f.bitrate))
 }
 
 #[cfg(test)]
@@ -249,11 +247,8 @@ mod tests {
 
     #[test]
     fn picks_aac_lc_over_better_undecodable_formats() {
-        let formats = [
-            format(139, "mp4a.40.5", 48_000),
-            format(140, "mp4a.40.2", 129_000),
-            format(251, "opus", 133_000),
-        ];
+        let formats =
+            [format(139, "mp4a.40.5", 48_000), format(140, "mp4a.40.2", 129_000), format(251, "opus", 133_000)];
         assert_eq!(pick_format(&formats).map(|f| f.itag), Some(140));
     }
 

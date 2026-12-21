@@ -1,0 +1,4 @@
+# Gaya yang sudah dipakai kode ini: baris sampai 120 huruf, dan yang muat di
+# satu baris tidak dipecah.
+max_width = 120
+use_small_heuristics = "Max"

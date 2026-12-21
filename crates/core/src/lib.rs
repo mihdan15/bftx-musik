@@ -101,8 +101,7 @@ impl Engine {
     /// Membuka audio sebuah lagu sampai siap diputar. Mengembalikan sumber
     /// audionya dan pegangan untuk melihat kemajuan unduhan.
     pub fn open_audio(&self, resolved: &Resolved) -> Result<(AudioSource, Progress)> {
-        let reader =
-            RangeReader::open(self.agent.clone(), &resolved.format.url, &resolved.user_agent)?;
+        let reader = RangeReader::open(self.agent.clone(), &resolved.format.url, &resolved.user_agent)?;
         let progress = reader.progress();
         let source = AudioSource::open(Box::new(reader))?;
         Ok((source, progress))

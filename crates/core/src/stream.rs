@@ -150,13 +150,11 @@ impl RangeReader {
         let fetcher = Fetcher { agent, url: url.to_owned(), user_agent: user_agent.to_owned() };
 
         let (first, total) = fetcher.fetch(0, FIRST_CHUNK)?;
-        let length = total
-            .ok_or_else(|| Error::Parse("server tidak menyebut ukuran berkas audio".to_owned()))?;
+        let length = total.ok_or_else(|| Error::Parse("server tidak menyebut ukuran berkas audio".to_owned()))?;
         if length > MAX_LENGTH {
             return Err(Error::Decode("berkas audio terlalu besar untuk ditampung di memori".to_owned()));
         }
-        let size = usize::try_from(length)
-            .map_err(|_| Error::Decode("berkas audio terlalu besar".to_owned()))?;
+        let size = usize::try_from(length).map_err(|_| Error::Decode("berkas audio terlalu besar".to_owned()))?;
         if size == 0 || first.is_empty() {
             return Err(Error::Decode("berkas audio kosong".to_owned()));
         }
@@ -174,9 +172,7 @@ impl RangeReader {
         });
 
         let worker = Arc::clone(&shared);
-        thread::Builder::new()
-            .name("bftx-musik-unduh".to_owned())
-            .spawn(move || download_loop(&worker, &fetcher))?;
+        thread::Builder::new().name("bftx-musik-unduh".to_owned()).spawn(move || download_loop(&worker, &fetcher))?;
 
         Ok(RangeReader { shared, position: 0 })
     }
@@ -230,10 +226,8 @@ impl Read for RangeReader {
             }
             // Bangunkan pengunduh supaya pindah ke posisi ini, lalu tunggu.
             shared.wake.notify_all();
-            let (guard, _) = shared
-                .wake
-                .wait_timeout(state, deadline - now)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (guard, _) =
+                shared.wake.wait_timeout(state, deadline - now).unwrap_or_else(|poisoned| poisoned.into_inner());
             state = guard;
         }
     }
@@ -337,11 +331,8 @@ impl Fetcher {
         if code != 206 {
             return Err(Error::Status { code, what: "berkas audio" });
         }
-        let stated = response
-            .headers()
-            .get("content-range")
-            .and_then(|value| value.to_str().ok())
-            .and_then(parse_content_range);
+        let stated =
+            response.headers().get("content-range").and_then(|value| value.to_str().ok()).and_then(parse_content_range);
         let total = match stated {
             Some((from, total)) if from == start => total,
             Some(_) => return Err(Error::Parse("server mengirim bagian berkas yang tidak diminta".to_owned())),
@@ -417,10 +408,8 @@ fn pause(shared: &Shared, duration: Duration) -> bool {
         if now >= deadline {
             return true;
         }
-        let (guard, _) = shared
-            .wake
-            .wait_timeout(state, deadline - now)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (guard, _) =
+            shared.wake.wait_timeout(state, deadline - now).unwrap_or_else(|poisoned| poisoned.into_inner());
         state = guard;
     }
 }
@@ -433,11 +422,11 @@ fn next_job(shared: &Shared) -> Option<(u64, u64)> {
         if state.closed {
             return None;
         }
-        if let Some((gap_start, gap_end)) = state.have.gap_from(state.demand, shared.length) {
-            if gap_start < state.demand.saturating_add(READ_AHEAD) {
-                let size = if gap_start == 0 { FIRST_CHUNK } else { CHUNK };
-                return Some((gap_start, gap_end.min(gap_start + size)));
-            }
+        if let Some((gap_start, gap_end)) = state.have.gap_from(state.demand, shared.length)
+            && gap_start < state.demand.saturating_add(READ_AHEAD)
+        {
+            let size = if gap_start == 0 { FIRST_CHUNK } else { CHUNK };
+            return Some((gap_start, gap_end.min(gap_start + size)));
         }
         // Semua data di depan posisi baca sudah ada, atau sudah cukup jauh di
         // depan. Tunggu pembaca maju, melompat, atau dilepas.

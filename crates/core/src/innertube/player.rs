@@ -12,8 +12,7 @@ use crate::model::{AudioFormat, ResolveSource, Resolved, pick_format};
 pub fn parse_player(answer: &Value, video_id: &str) -> Result<Resolved> {
     let status = answer.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("");
     if status != "OK" {
-        let reason =
-            answer.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or("");
+        let reason = answer.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or("");
         let status = if status.is_empty() { "TANPA_STATUS" } else { status };
         return Err(Error::Unplayable { status: status.to_owned(), reason: reason.to_owned() });
     }
@@ -22,9 +21,7 @@ pub fn parse_player(answer: &Value, video_id: &str) -> Result<Resolved> {
     let format = pick_format(&formats).cloned().ok_or(Error::NoAudioFormat)?;
 
     let details = answer.get("videoDetails");
-    let text = |key: &str| {
-        details.and_then(|d| d.get(key)).and_then(Value::as_str).map(str::to_owned)
-    };
+    let text = |key: &str| details.and_then(|d| d.get(key)).and_then(Value::as_str).map(str::to_owned);
 
     Ok(Resolved {
         video_id: text("videoId").unwrap_or_else(|| video_id.to_owned()),
@@ -73,10 +70,7 @@ fn parse_format(entry: &Value) -> Option<AudioFormat> {
         duration_ms: number("approxDurationMs"),
         loudness_db: entry.get("loudnessDb").and_then(Value::as_f64).map(|db| db as f32),
         is_drc: entry.get("isDrc").and_then(Value::as_bool).unwrap_or(false),
-        is_default_track: entry
-            .pointer("/audioTrack/audioIsDefault")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
+        is_default_track: entry.pointer("/audioTrack/audioIsDefault").and_then(Value::as_bool).unwrap_or(true),
         url,
     })
 }
@@ -84,10 +78,7 @@ fn parse_format(entry: &Value) -> Option<AudioFormat> {
 /// Memecah `audio/mp4; codecs="mp4a.40.2"` menjadi jenis wadah dan kodek.
 fn split_mime(mime_type: &str) -> (&str, &str) {
     let (mime, rest) = mime_type.split_once(';').unwrap_or((mime_type, ""));
-    let codecs = rest
-        .split_once("codecs=")
-        .map(|(_, codecs)| codecs.trim().trim_matches('"'))
-        .unwrap_or("");
+    let codecs = rest.split_once("codecs=").map(|(_, codecs)| codecs.trim().trim_matches('"')).unwrap_or("");
     (mime.trim(), codecs)
 }
 

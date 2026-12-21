@@ -48,7 +48,8 @@ pub fn clamped_label(text: &str, font: FontId, color: Color32, rows: usize) -> L
 
 /// Satu baris teks di dalam `rect`, rata kiri atau kanan, di tengah tingginya.
 pub fn text_in(ui: &mut Ui, rect: Rect, side: Align, text: RichText) -> Response {
-    let layout = if side == Align::Max { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+    let layout =
+        if side == Align::Max { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
     ui.new_child(UiBuilder::new().max_rect(rect).layout(layout)).add(plain_label(text))
 }
 
@@ -174,13 +175,19 @@ fn song_row(ui: &mut Ui, images: &mut Images, index: usize, song: &Song, lead: L
             text_in(ui, lead_rect, Align::Min, text);
         }
         Lead::Cover => {
-            let area = Rect::from_min_size(pos2(lead_rect.left(), rect.center().y - ROW_COVER / 2.0), Vec2::splat(ROW_COVER));
+            let area =
+                Rect::from_min_size(pos2(lead_rect.left(), rect.center().y - ROW_COVER / 2.0), Vec2::splat(ROW_COVER));
             widgets::cover(ui, images, area, song.thumbnail.as_deref(), CoverShape::Square);
             if current || lit {
                 // Sampul diredupkan dan diberi tanda putar.
                 let painter = ui.painter();
                 painter.rect_filled(area, widgets::cover_radius(ROW_COVER), Color32::from_black_alpha(140));
-                widgets::paint_icon(painter, Rect::from_center_size(area.center(), Vec2::splat(20.0)), Icon::Play, mark);
+                widgets::paint_icon(
+                    painter,
+                    Rect::from_center_size(area.center(), Vec2::splat(20.0)),
+                    Icon::Play,
+                    mark,
+                );
             }
         }
     }
@@ -295,7 +302,8 @@ pub fn shelf<'a>(
     let mut title_rect = header.shrink2(vec2(INSET, 0.0));
     let mut turn = 0.0;
     if max > 0.5 {
-        let right = Rect::from_center_size(pos2(header.right() - INSET - ARROW / 2.0, header.center().y), Vec2::splat(ARROW));
+        let right =
+            Rect::from_center_size(pos2(header.right() - INSET - ARROW / 2.0, header.center().y), Vec2::splat(ARROW));
         let left = right.translate(vec2(-(ARROW + 8.0), 0.0));
         title_rect.max.x = left.left() - 12.0;
         let (left_id, right_id) = (metrics.with("kiri"), metrics.with("kanan"));
@@ -304,7 +312,9 @@ pub fn shelf<'a>(
             turn = -1.0;
         }
         let label = format!("Geser {title} ke kanan");
-        if widgets::icon_button(ui, right, right_id, Icon::Right, &label, ButtonLook::Raised, offset < max - 0.5).clicked() {
+        if widgets::icon_button(ui, right, right_id, Icon::Right, &label, ButtonLook::Raised, offset < max - 0.5)
+            .clicked()
+        {
             turn = 1.0;
         }
     }

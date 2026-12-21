@@ -34,8 +34,7 @@ pub struct Output {
 impl Output {
     /// Membuka perangkat suara bawaan sistem.
     pub fn open() -> Result<Output> {
-        let mut device =
-            DeviceSinkBuilder::open_default_sink().map_err(|err| Error::Output(err.to_string()))?;
+        let mut device = DeviceSinkBuilder::open_default_sink().map_err(|err| Error::Output(err.to_string()))?;
         // Tanpa ini rodio menulis pesan ke stderr setiap perangkat dilepas.
         device.log_on_drop(false);
         // Pemutar awal tidak disambung ke perangkat. Ia hanya mengisi tempat
@@ -172,9 +171,7 @@ impl PendingSeek {
                 Some(Err(Error::Output("lagu berakhir sebelum lompatan dijalankan".to_owned())))
             }
             Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => {
-                Some(Err(Error::Output("lompatan terputus".to_owned())))
-            }
+            Err(RecvTimeoutError::Disconnected) => Some(Err(Error::Output("lompatan terputus".to_owned()))),
         }
     }
 }

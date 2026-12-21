@@ -651,10 +651,7 @@ fn player_buttons_send_their_commands() {
     press(&mut harness, "Lagu berikutnya");
     press(&mut harness, "Lagu sebelumnya");
     press(&mut harness, "Buka antrean");
-    assert_eq!(
-        taken(&mut harness),
-        [Action::TogglePause, Action::Next, Action::Previous, Action::Go(Route::Queue)]
-    );
+    assert_eq!(taken(&mut harness), [Action::TogglePause, Action::Next, Action::Previous, Action::Go(Route::Queue)]);
     // Waktu berjalan dan panjang lagu.
     harness.get_by_label("0:42");
     harness.get_by_label("3:17");
@@ -813,7 +810,8 @@ fn shelf_arrows_slide_the_cards() {
     let moved = start - left_of(&harness);
     assert!(moved > 300.0, "deretan bergeser {moved} titik");
     // Geserannya sebanyak kartu utuh.
-    let stride = harness.get_by_label("Malam Panjang, Album \u{2022} Rana \u{2022} 2023").rect().left() - left_of(&harness);
+    let stride =
+        harness.get_by_label("Malam Panjang, Album \u{2022} Rana \u{2022} 2023").rect().left() - left_of(&harness);
     assert!((moved / stride - (moved / stride).round()).abs() < 0.01, "geser {moved}, lebar kartu {stride}");
 
     press(&mut harness, "Geser Album baru ke kiri");
@@ -834,7 +832,8 @@ fn smallest_window_keeps_every_control() {
     let mut harness = harness_sized(with_player(playing(2)), SMALLEST);
     harness.run();
     let window = Rect::from_min_size(Pos2::ZERO, SMALLEST);
-    let buttons = ["Kembali", "Beranda", "Cari", "Antrean", "Lagu sebelumnya", "Jeda", "Lagu berikutnya", "Buka antrean"];
+    let buttons =
+        ["Kembali", "Beranda", "Cari", "Antrean", "Lagu sebelumnya", "Jeda", "Lagu berikutnya", "Buka antrean"];
     let mut rects: Vec<(&str, Rect)> =
         buttons.iter().map(|label| (*label, harness.get_by_role_and_label(Role::Button, label).rect())).collect();
     for label in ["Posisi lagu", "Volume", "0:42", "3:17"] {
@@ -961,7 +960,8 @@ fn potret() {
     let folder = PathBuf::from(std::env::var("BFTX_MUSIK_POTRET").expect("isi BFTX_MUSIK_POTRET dengan folder tujuan"));
     std::fs::create_dir_all(&folder).expect("folder tujuan bisa dibuat");
     let icon = theme::icon();
-    let picture = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba).expect("ukuran ikon cocok dengan isinya");
+    let picture =
+        image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba).expect("ukuran ikon cocok dengan isinya");
     picture.save(folder.join("ikon.png")).expect("PNG bisa disimpan");
     let fetch: Fetcher = Arc::new(|url: &str| Ok(painted(url)));
     let base = || Setup { home: Load::Ready(shelves()), queue: songs(), fetch: Arc::clone(&fetch), ..Setup::default() };
@@ -974,8 +974,7 @@ fn potret() {
     cut.status = Status::Idle;
     cut.position = Duration::from_secs(40);
     cut.downloaded = 0.2;
-    cut.trouble =
-        Some(Trouble { kind: TroubleKind::Cut, detail: "server menjawab 403 untuk berkas audio".to_owned() });
+    cut.trouble = Some(Trouble { kind: TroubleKind::Cut, detail: "server menjawab 403 untuk berkas audio".to_owned() });
     let mut paused_long = playing(2);
     paused_long.status = Status::Paused;
     paused_long.position = Duration::from_secs(3723);

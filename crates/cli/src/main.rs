@@ -198,18 +198,14 @@ fn find_song(engine: &Engine, query: &str) -> Outcome<(String, Option<Song>)> {
     if is_video_id(query) {
         return Ok((query.to_owned(), None));
     }
-    let song = engine
-        .search_songs(query)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("tidak ada lagu untuk \"{query}\""))?;
+    let song =
+        engine.search_songs(query)?.into_iter().next().ok_or_else(|| format!("tidak ada lagu untuk \"{query}\""))?;
     Ok((song.video_id.clone(), Some(song)))
 }
 
 fn resolve(engine: &Engine, video_id: &str, options: &Options) -> Outcome<(Resolved, Duration)> {
     let started = Instant::now();
-    let resolved =
-        if options.ytdlp { engine.resolve_with_ytdlp(video_id)? } else { engine.resolve(video_id)? };
+    let resolved = if options.ytdlp { engine.resolve_with_ytdlp(video_id)? } else { engine.resolve(video_id)? };
     Ok((resolved, started.elapsed()))
 }
 
@@ -241,7 +237,12 @@ fn search(options: &Options) -> Outcome {
         println!("{:>2}. {}", index + 1, link.title);
         println!("    {}", link_details(link));
     }
-    println!("\n{} {noun} dalam {} ms. {}.", links.len(), took.as_millis(), image_summary(links.iter().map(|link| link.thumbnail.as_deref())));
+    println!(
+        "\n{} {noun} dalam {} ms. {}.",
+        links.len(),
+        took.as_millis(),
+        image_summary(links.iter().map(|link| link.thumbnail.as_deref()))
+    );
     Ok(())
 }
 
@@ -351,11 +352,7 @@ fn check(options: &Options) -> Outcome {
         if !options.json {
             print_resolved(&resolved, resolve_took);
             println!("Suara siap  : {} ms setelah alamat didapat", ready.as_millis());
-            println!(
-                "Terunduh    : {} dari {} byte",
-                progress.downloaded_bytes(),
-                progress.total_bytes()
-            );
+            println!("Terunduh    : {} dari {} byte", progress.downloaded_bytes(), progress.total_bytes());
         }
         (report, took)
     };
@@ -647,15 +644,11 @@ fn print_resolved(resolved: &Resolved, took: Duration) {
 }
 
 fn print_report(report: &DecodeReport, took: Duration) {
-    println!(
-        "Bentuk      : {} Hz, {} kanal, {} bingkai",
-        report.sample_rate, report.channels, report.frames
-    );
+    println!("Bentuk      : {} Hz, {} kanal, {} bingkai", report.sample_rate, report.channels, report.frames);
     match report.stated_seconds {
-        Some(stated) => println!(
-            "Panjang     : {:.2} detik terdekode, {:.2} detik menurut berkas",
-            report.seconds, stated
-        ),
+        Some(stated) => {
+            println!("Panjang     : {:.2} detik terdekode, {:.2} detik menurut berkas", report.seconds, stated)
+        }
         None => println!("Panjang     : {:.2} detik terdekode", report.seconds),
     }
     println!("Kekerasan   : puncak {:.3}, rata-rata {:.3}", report.peak, report.rms);
@@ -669,11 +662,7 @@ fn print_report(report: &DecodeReport, took: Duration) {
 /// Detik menjadi `m:dd` atau `j:mm:dd`.
 fn clock(seconds: u64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
 }
 
 #[cfg(test)]
@@ -750,7 +739,10 @@ mod tests {
         let target = |line: &str| page_target(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
         assert_eq!(target("MPREb_HqjvbBKX781").ok(), Some(Target::Album("MPREb_HqjvbBKX781".to_owned())));
         assert_eq!(target("VLPL1234-abc_").ok(), Some(Target::Playlist("VLPL1234-abc_".to_owned())));
-        assert_eq!(target("UCzhVLh7xVyH3MpqO_KY6SYg").ok(), Some(Target::Artist("UCzhVLh7xVyH3MpqO_KY6SYg".to_owned())));
+        assert_eq!(
+            target("UCzhVLh7xVyH3MpqO_KY6SYg").ok(),
+            Some(Target::Artist("UCzhVLh7xVyH3MpqO_KY6SYg".to_owned()))
+        );
 
         // ID lagu, kata kunci, lebih dari satu ID, dan tanpa ID.
         for line in ["_BJpBN9ZReQ", "hindia", "MPREb_a MPREb_b", ""] {
@@ -759,7 +751,12 @@ mod tests {
     }
 
     fn link(target: Target, subtitle: &str, thumbnail: Option<&str>) -> Link {
-        Link { target, title: "Judul".to_owned(), subtitle: subtitle.to_owned(), thumbnail: thumbnail.map(str::to_owned) }
+        Link {
+            target,
+            title: "Judul".to_owned(),
+            subtitle: subtitle.to_owned(),
+            thumbnail: thumbnail.map(str::to_owned),
+        }
     }
 
     #[test]
@@ -776,7 +773,9 @@ mod tests {
         assert_eq!(image_note(cover), "yt3.googleusercontent.com =w544-h544-l90-rj");
         assert_eq!(image_note("https://yt3.ggpht.com/caXxCVt5zhzO=s576"), "yt3.ggpht.com =s576");
         assert_eq!(
-            image_note("https://i.ytimg.com/vi/HtWjEHbl0Q4/hq720.jpg?sqp=-oaymwEXCNUGEOADIAQqCwjVARCqCBh4INgESFo&rs=AMzJL3n"),
+            image_note(
+                "https://i.ytimg.com/vi/HtWjEHbl0Q4/hq720.jpg?sqp=-oaymwEXCNUGEOADIAQqCwjVARCqCBh4INgESFo&rs=AMzJL3n"
+            ),
             "i.ytimg.com hq720.jpg"
         );
         assert_eq!(image_note("https://lh3.googleusercontent.com/tanpa-ukuran"), "lh3.googleusercontent.com");

@@ -227,10 +227,7 @@ impl Client {
         let mut answer = self.player_request(video_id, known.as_deref())?;
 
         if playability_status(&answer) == Some("LOGIN_REQUIRED") {
-            let fresh = answer
-                .pointer("/responseContext/visitorData")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let fresh = answer.pointer("/responseContext/visitorData").and_then(Value::as_str).map(str::to_owned);
             if let Some(fresh) = fresh
                 && known.as_deref() != Some(fresh.as_str())
             {
@@ -274,13 +271,7 @@ impl Client {
         self.post(&url, &headers, &body, "alamat audio")
     }
 
-    fn post(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-        body: &Value,
-        what: &'static str,
-    ) -> Result<Value> {
+    fn post(&self, url: &str, headers: &[(&str, &str)], body: &Value, what: &'static str) -> Result<Value> {
         let mut request = self.agent.post(url);
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -327,8 +318,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let shifted_month = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;

@@ -431,10 +431,7 @@ mod tests {
         assert_eq!(clip.artists[0].browse_id.as_deref(), Some("UCJ-F8qaH1d5TXJP9E-UHhWw"));
         assert_eq!((clip.album.as_ref(), clip.duration_secs), (None, None));
         assert!(clip.thumbnail.as_deref().unwrap().starts_with("https://i.ytimg.com/vi/3nl2UN2iuLY/"));
-        assert_eq!(
-            song(&shelves[2].cards[1]).artist_line(),
-            "MC Jacaré, Mc Lele JP, DJ Japa NK, Mc Negão Original"
-        );
+        assert_eq!(song(&shelves[2].cards[1]).artist_line(), "MC Jacaré, Mc Lele JP, DJ Japa NK, Mc Negão Original");
     }
 
     #[test]
@@ -479,7 +476,10 @@ mod tests {
         assert_eq!(page.songs[2].duration_secs, Some(3 * 60 + 15));
         for song in &page.songs {
             let album = song.album.as_ref().unwrap();
-            assert_eq!((album.name.as_str(), album.browse_id.as_deref()), ("Menari Dengan Bayangan", Some("MPREb_TwQKomxWcNC")));
+            assert_eq!(
+                (album.name.as_str(), album.browse_id.as_deref()),
+                ("Menari Dengan Bayangan", Some("MPREb_TwQKomxWcNC"))
+            );
             assert_eq!(song.thumbnail.as_deref(), Some(cover));
         }
 
@@ -499,7 +499,10 @@ mod tests {
 
         let only = &page.songs[0];
         assert_eq!(only.video_id, "cWrSjCZ5AeE");
-        assert_eq!(only.artists, [Named { name: "Hindia".to_owned(), browse_id: Some("UCzhVLh7xVyH3MpqO_KY6SYg".to_owned()) }]);
+        assert_eq!(
+            only.artists,
+            [Named { name: "Hindia".to_owned(), browse_id: Some("UCzhVLh7xVyH3MpqO_KY6SYg".to_owned()) }]
+        );
         assert_eq!(only.duration_secs, Some(3 * 60 + 17));
         assert_eq!(only.album.as_ref().unwrap().browse_id.as_deref(), Some("MPREb_HqjvbBKX781"));
         assert_eq!(only.thumbnail, page.thumbnail);
@@ -521,7 +524,10 @@ mod tests {
         assert_eq!((first.video_id.as_str(), first.title.as_str()), ("xTQvdE1oOaw", "Rumah Ke Rumah"));
         assert_eq!(first.artist_line(), "Hindia");
         let album = first.album.as_ref().unwrap();
-        assert_eq!((album.name.as_str(), album.browse_id.as_deref()), ("Menari Dengan Bayangan", Some("MPREb_TwQKomxWcNC")));
+        assert_eq!(
+            (album.name.as_str(), album.browse_id.as_deref()),
+            ("Menari Dengan Bayangan", Some("MPREb_TwQKomxWcNC"))
+        );
         assert_eq!(first.duration_secs, Some(4 * 60 + 38));
         // Tiap lagu membawa sampulnya sendiri, bukan sampul playlist.
         assert!(first.thumbnail.as_deref().unwrap().ends_with("=w120-h120-l90-rj"));
@@ -550,7 +556,10 @@ mod tests {
         assert_eq!(page.songs.len(), 2);
         let first = &page.songs[0];
         assert_eq!((first.video_id.as_str(), first.title.as_str()), ("j6t2xk_Qemg", "Salah (Remastered 2023)"));
-        assert_eq!(first.artists, [Named { name: "POTRET".to_owned(), browse_id: Some("UCc9PLpKyALZlsRe86DrLAEA".to_owned()) }]);
+        assert_eq!(
+            first.artists,
+            [Named { name: "POTRET".to_owned(), browse_id: Some("UCc9PLpKyALZlsRe86DrLAEA".to_owned()) }]
+        );
         assert_eq!(first.duration_secs, Some(3 * 60 + 41));
         assert_eq!(first.album, None);
         assert!(first.thumbnail.as_deref().unwrap().starts_with("https://i.ytimg.com/vi/j6t2xk_Qemg/hqdefault.jpg"));
@@ -574,7 +583,10 @@ mod tests {
         assert_eq!((first.video_id.as_str(), first.title.as_str()), ("Zq1Jg0H5fzc", "everything u are"));
         assert_eq!(first.artist_line(), "Hindia");
         let album = first.album.as_ref().unwrap();
-        assert_eq!((album.name.as_str(), album.browse_id.as_deref()), ("Doves, '25 on Blank Canvas", Some("MPREb_jqcy01HQhw5")));
+        assert_eq!(
+            (album.name.as_str(), album.browse_id.as_deref()),
+            ("Doves, '25 on Blank Canvas", Some("MPREb_jqcy01HQhw5"))
+        );
         assert_eq!(first.duration_secs, None);
         assert!(first.thumbnail.as_deref().unwrap().ends_with("=w120-h120-l90-rj"));
 
@@ -721,7 +733,8 @@ mod tests {
 
     #[test]
     fn artist_of_a_video_card() {
-        let artist = |name: &str, id: &str| json!({ "text": name, "navigationEndpoint": browse("MUSIC_PAGE_TYPE_ARTIST", id) });
+        let artist =
+            |name: &str, id: &str| json!({ "text": name, "navigationEndpoint": browse("MUSIC_PAGE_TYPE_ARTIST", id) });
 
         // Bagian pertama yang bertaut, walaupun didahului keterangan jenis.
         let labelled = video_tile(json!([
@@ -744,7 +757,8 @@ mod tests {
         assert_eq!(tile_song(&json!({ "title": runs("Judul") })), None);
 
         let mut explicit = video_tile(json!([]));
-        explicit["subtitleBadges"] = json!([{ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } } }]);
+        explicit["subtitleBadges"] =
+            json!([{ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } } }]);
         assert!(tile_song(&explicit).unwrap().explicit);
     }
 

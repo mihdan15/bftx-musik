@@ -97,9 +97,9 @@ impl AudioSource {
         let track_id = track.id;
         let time_base = track.time_base;
         let total = match (track.time_base, track.duration) {
-            (Some(base), Some(ticks)) => base
-                .calc_duration(ticks)
-                .map(|time| Duration::from_secs_f64(time.as_secs_f64().max(0.0))),
+            (Some(base), Some(ticks)) => {
+                base.calc_duration(ticks).map(|time| Duration::from_secs_f64(time.as_secs_f64().max(0.0)))
+            }
             _ => None,
         };
         let sample_rate = params.sample_rate.and_then(NonZero::new).unwrap_or(RATE_44K);
@@ -232,11 +232,9 @@ impl Iterator for AudioSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.cursor >= self.samples.len() {
-            if self.ended || !self.refill() {
-                self.ended = true;
-                return None;
-            }
+        if self.cursor >= self.samples.len() && (self.ended || !self.refill()) {
+            self.ended = true;
+            return None;
         }
         let sample = self.samples[self.cursor];
         self.cursor += 1;
@@ -273,8 +271,8 @@ impl Source for AudioSource {
             self.ended = true;
             return Ok(());
         }
-        let time = Time::try_from_secs_f64(position.as_secs_f64())
-            .ok_or_else(|| seek_error("posisi di luar jangkauan"))?;
+        let time =
+            Time::try_from_secs_f64(position.as_secs_f64()).ok_or_else(|| seek_error("posisi di luar jangkauan"))?;
 
         // Lompatan bisa diminta di tengah satu bingkai. Kanal yang sedang
         // giliran dicatat supaya urutan kanal tidak tertukar sesudahnya.

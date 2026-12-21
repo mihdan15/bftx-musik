@@ -31,17 +31,17 @@ const PRINT: &str = "%(.{id,title,uploader,duration,format_id,ext,acodec,abr,asr
 /// Mencari yt-dlp. Urutannya: variabel `BFTX_MUSIK_YTDLP`, di sebelah program
 /// ini, folder `tools` di folder kerja atau induk-induknya, lalu `PATH`.
 pub fn find() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(ENV_PATH).map(PathBuf::from) {
-        if path.is_file() {
-            return Some(path);
-        }
+    if let Some(path) = std::env::var_os(ENV_PATH).map(PathBuf::from)
+        && path.is_file()
+    {
+        return Some(path);
     }
-    if let Ok(program) = std::env::current_exe() {
-        if let Some(folder) = program.parent() {
-            let beside = folder.join(BINARY);
-            if beside.is_file() {
-                return Some(beside);
-            }
+    if let Ok(program) = std::env::current_exe()
+        && let Some(folder) = program.parent()
+    {
+        let beside = folder.join(BINARY);
+        if beside.is_file() {
+            return Some(beside);
         }
     }
     if let Ok(working) = std::env::current_dir() {
@@ -72,9 +72,8 @@ pub fn resolve(binary: &Path, video_id: &str) -> Result<Resolved> {
         .stderr(Stdio::piped());
     hide_console(&mut command);
 
-    let output = command
-        .output()
-        .map_err(|err| Error::YtDlp(format!("tidak bisa dijalankan ({}): {err}", binary.display())))?;
+    let output =
+        command.output().map_err(|err| Error::YtDlp(format!("tidak bisa dijalankan ({}): {err}", binary.display())))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -125,8 +124,7 @@ pub fn parse_output(info: &Value, video_id: &str, now: u64) -> Result<Resolved> 
 
     let expires_in_secs =
         query_value(&format.url, "expire").and_then(|at| at.parse::<u64>().ok()).map(|at| at.saturating_sub(now));
-    let user_agent =
-        info.pointer("/http_headers/User-Agent").and_then(Value::as_str).unwrap_or(UA_WEB).to_owned();
+    let user_agent = info.pointer("/http_headers/User-Agent").and_then(Value::as_str).unwrap_or(UA_WEB).to_owned();
 
     Ok(Resolved {
         video_id: text("id").unwrap_or(video_id).to_owned(),

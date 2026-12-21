@@ -72,7 +72,8 @@ fn search(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, search: Option<&S
         || links.iter().any(|(_, load)| load.ready().is_some_and(|links| !links.is_empty()));
     if !found {
         // Belum ada yang bisa ditampilkan: masih mencari, gagal, atau kosong.
-        let failed = [songs.failure(), albums.failure(), artists.failure(), playlists.failure()].into_iter().flatten().next();
+        let failed =
+            [songs.failure(), albums.failure(), artists.failure(), playlists.failure()].into_iter().flatten().next();
         return match (loading > 0, failed) {
             (true, _) => parts::notice(ui, &format!("Mencari \"{query}\""), None, true),
             (false, Some((offline, detail))) => parts::failure(ui, cx, "Pencarian gagal.", offline, detail),

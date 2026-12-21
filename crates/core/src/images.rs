@@ -46,7 +46,8 @@ pub fn covering(url: &str, pixels: u32) -> String {
     if shorter == 0 || width == height {
         return sized(url, pixels);
     }
-    let scale = |value: u32| (u64::from(value) * u64::from(pixels) / u64::from(shorter)).clamp(1, u64::from(MAX_SIDE)) as u32;
+    let scale =
+        |value: u32| (u64::from(value) * u64::from(pixels) / u64::from(shorter)).clamp(1, u64::from(MAX_SIDE)) as u32;
     rewrite(url, |side, value| if side == "s" { pixels } else { scale(value) })
 }
 
@@ -67,7 +68,8 @@ fn rewrite(url: &str, mut size_for: impl FnMut(&str, u32) -> u32) -> String {
         .split('-')
         .map(|option| {
             let side = option.get(..1).filter(|side| matches!(*side, "w" | "h" | "s"));
-            let value = option.get(1..).filter(|digits| digits.len() <= 5).and_then(|digits| digits.parse::<u32>().ok());
+            let value =
+                option.get(1..).filter(|digits| digits.len() <= 5).and_then(|digits| digits.parse::<u32>().ok());
             match (side, value) {
                 (Some(side), Some(value)) => {
                     changed = true;
@@ -112,7 +114,8 @@ fn is_image_host(url: &str) -> bool {
 fn host_of(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("https://")?;
     let host = rest.split(['/', '?', '#']).next()?;
-    let plain = !host.is_empty() && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'));
+    let plain =
+        !host.is_empty() && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'));
     plain.then_some(host)
 }
 
@@ -167,7 +170,10 @@ mod tests {
             "https://lh3.googleusercontent.com/abc=w2048-h2048"
         );
         assert_eq!(covering("https://yt3.ggpht.com/abc=s88-c-k", 176), "https://yt3.ggpht.com/abc=s176-c-k");
-        assert_eq!(covering("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg", 176), "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg");
+        assert_eq!(
+            covering("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg", 176),
+            "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"
+        );
     }
 
     #[test]

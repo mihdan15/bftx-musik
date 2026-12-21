@@ -123,9 +123,8 @@ fn fonts() -> FontDefinitions {
     // Huruf bawaan egui tetap dipakai sebagai cadangan untuk karakter yang
     // tidak ada di huruf kita.
     let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let with_fallback = |first: &str| -> Vec<String> {
-        std::iter::once(first.to_owned()).chain(fallback.iter().cloned()).collect()
-    };
+    let with_fallback =
+        |first: &str| -> Vec<String> { std::iter::once(first.to_owned()).chain(fallback.iter().cloned()).collect() };
     fonts.families.insert(FontFamily::Proportional, with_fallback(REGULAR));
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), with_fallback(SEMIBOLD));
     fonts.families.insert(FontFamily::Name(BOLD.into()), with_fallback(BOLD));
