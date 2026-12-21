@@ -15,6 +15,7 @@ use eframe::egui::{
 
 use crate::images::Images;
 use crate::paint::{self, Side};
+use crate::store::Library;
 use crate::theme;
 use crate::view::{Action, Route, clock};
 use crate::widgets::{self, ButtonLook, CoverShape, Icon, PillLook};
@@ -23,6 +24,8 @@ use crate::widgets::{self, ButtonLook, CoverShape, Icon, PillLook};
 pub struct Cx<'a> {
     pub images: &'a mut Images,
     pub player: &'a Snapshot,
+    /// Untuk menandai lagu yang disukai dan halaman yang tersimpan.
+    pub library: &'a Library,
     pub actions: &'a mut Vec<Action>,
 }
 
@@ -178,6 +181,7 @@ pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, index: usize, song: &Song, lead: L
     let lead_width = if lead == Lead::Number { 36.0 } else { ROW_COVER + 16.0 };
     let (lead_rect, rest) = inner.split_left_right_at_x(inner.left() + lead_width);
     let (rest, length) = rest.split_left_right_at_x(rest.right() - 58.0);
+    let (rest, heart_column) = rest.split_left_right_at_x(rest.right() - 40.0);
     // Di halaman album semua lagunya dari album itu, jadi namanya tidak
     // diulang di tiap baris.
     let named = song.album.as_ref().filter(|_| lead == Lead::Cover);
@@ -243,6 +247,17 @@ pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, index: usize, song: &Song, lead: L
     if let Some(seconds) = song.duration_secs {
         let text = RichText::new(clock(u64::from(seconds))).font(theme::mono(12.5)).color(quiet);
         text_in(ui, length, Align::Max, text);
+    }
+
+    // Tanda hati: selalu tampil untuk lagu yang disukai, dan muncul saat
+    // barisnya ditunjuk untuk lagu lain.
+    let liked = cx.library.is_liked(&song.video_id);
+    if liked || response.contains_pointer() || response.has_focus() {
+        let heart = Rect::from_center_size(heart_column.center(), Vec2::splat(32.0));
+        let label = if liked { format!("Batal menyukai {}", song.title) } else { format!("Sukai {}", song.title) };
+        if widgets::heart_button(ui, heart, response.id.with("suka"), liked, current, &label).clicked() {
+            cx.actions.push(Action::ToggleLike(song.clone()));
+        }
     }
 
     response.on_hover_cursor(CursorIcon::PointingHand)

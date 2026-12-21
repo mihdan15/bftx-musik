@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_core::decode::{AudioSource, DecodeReport};
+use bftx_musik_core::lyrics::Lyrics;
 use bftx_musik_core::model::{Card, Link, Page, ResolveSource, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 use bftx_musik_core::output::Output;
 use bftx_musik_core::{Engine, Error};
@@ -23,6 +24,7 @@ Perintah:
   alamat <lagu>               Tampilkan format audio yang dipilih untuk sebuah lagu
   periksa <lagu atau berkas>  Dekode seluruh lagu tanpa suara dan tampilkan hasil ukurnya
   putar <lagu>                Putar lagu
+  lirik <kata kunci>          Cari lirik lagu di LRCLIB
 
 <lagu> adalah ID video 11 karakter atau kata kunci. Kata kunci memakai hasil
 pencarian pertama.
@@ -36,6 +38,7 @@ Pilihan:
   --ytdlp           Cari alamat audio lewat yt-dlp, bukan langsung ke YouTube
   --volume <0-100>  Volume awal untuk putar. Bawaan 60
   --mulai <detik>   Mulai memutar dari detik ini
+  --teks            Tampilkan isi lirik (lirik). Tanpa ini hanya ringkasannya
 
 Saat memutar, ketik lalu tekan Enter:
   j           jeda atau lanjut
@@ -97,6 +100,8 @@ struct Options {
     /// Volume awal, 0 sampai 100.
     volume: u8,
     start: Option<Duration>,
+    /// Isi lirik ikut ditampilkan, bukan hanya ringkasannya.
+    text: bool,
     /// Kata-kata setelah perintah: kata kunci, ID lagu, ID halaman, atau
     /// letak berkas.
     words: Vec<String>,
@@ -121,6 +126,7 @@ fn run() -> Outcome {
         "alamat" => address(&options),
         "periksa" => check(&options),
         "putar" => play(&options),
+        "lirik" => lyrics(&options),
         "bantuan" => {
             print!("{HELP}");
             Ok(())
@@ -131,14 +137,22 @@ fn run() -> Outcome {
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Outcome<(String, Options)> {
     let mut command = None;
-    let mut options =
-        Options { json: false, ytdlp: false, wanted: Wanted::Songs, volume: 60, start: None, words: Vec::new() };
+    let mut options = Options {
+        json: false,
+        ytdlp: false,
+        wanted: Wanted::Songs,
+        volume: 60,
+        start: None,
+        text: false,
+        words: Vec::new(),
+    };
 
     while let Some(arg) = args.next() {
         if let Some(flag) = arg.strip_prefix("--") {
             match flag {
                 "json" => options.json = true,
                 "ytdlp" => options.ytdlp = true,
+                "teks" => options.text = true,
                 "help" => command = Some("bantuan".to_owned()),
                 "jenis" => {
                     let value = args.next().unwrap_or_default();
@@ -323,6 +337,48 @@ fn address(options: &Options) -> Outcome {
         println!("{}", serde_json::to_string_pretty(&resolved)?);
     } else {
         print_resolved(&resolved, took);
+    }
+    Ok(())
+}
+
+/// Lirik lagu dari LRCLIB. Tanpa --teks hanya ringkasannya yang ditampilkan.
+fn lyrics(options: &Options) -> Outcome {
+    let query = query(options)?;
+    let engine = Engine::new();
+    let (_, song) = find_song(&engine, &query)?;
+    let song = song.ok_or("lirik butuh kata kunci, bukan ID video, supaya judul dan penyanyinya diketahui")?;
+    let started = Instant::now();
+    let found = engine.lyrics(&song, None)?;
+    let took = started.elapsed().as_millis();
+
+    println!("Lagu  : {} | {}", song.title, song_details(&song));
+    match found {
+        None => println!("Lirik : LRCLIB tidak punya liriknya ({took} ms)."),
+        Some(Lyrics::Instrumental) => println!("Lirik : instrumental menurut LRCLIB ({took} ms)."),
+        Some(Lyrics::Synced(lines)) => {
+            let sung = lines.iter().filter(|line| !line.text.is_empty()).count();
+            let first = lines.first().map_or(0, |line| line.at.as_secs());
+            let last = lines.last().map_or(0, |line| line.at.as_secs());
+            println!(
+                "Lirik : tersinkron, {} baris ({sung} berisi), dari {} sampai {} ({took} ms).",
+                lines.len(),
+                clock(first),
+                clock(last)
+            );
+            if options.text {
+                for line in &lines {
+                    println!("[{}] {}", clock(line.at.as_secs()), line.text);
+                }
+            }
+        }
+        Some(Lyrics::Plain(lines)) => {
+            println!("Lirik : tanpa waktu, {} baris ({took} ms).", lines.len());
+            if options.text {
+                for line in &lines {
+                    println!("{line}");
+                }
+            }
+        }
     }
     Ok(())
 }

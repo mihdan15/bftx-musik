@@ -6,7 +6,8 @@
 //! tombol di bilah tugas. Berandanya diambil dari YouTube Music, jadi butuh
 //! internet. Setelah beranda dan sampul yang terlihat selesai dimuat, ia
 //! menyimpan potret jendelanya ke `jendela-nyata.png`, lalu menutup sendiri.
-//! Tidak ada lagu yang diputar.
+//! Tidak ada lagu yang diputar. Pengaturan dan koleksi pengguna tidak dibaca
+//! dan tidak ditulis: jendelanya memakai ukuran awal dan koleksi kosong.
 //!
 //! ```text
 //! cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret>
@@ -23,6 +24,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use bftx_musik_app::store::Store;
 use bftx_musik_app::view::Load;
 use bftx_musik_app::{App, NAME, theme};
 use eframe::egui::{self, Align2, Rect, pos2};
@@ -69,7 +71,7 @@ impl Probe {
     fn new(ctx: &egui::Context, target: PathBuf, samples: bool, outcome: Sender<Result<String, String>>) -> Probe {
         let (for_shots, shots) = mpsc::channel();
         Probe {
-            app: App::new(ctx),
+            app: App::with_store(ctx, Store::nowhere()),
             target,
             samples,
             started: Instant::now(),
@@ -109,10 +111,11 @@ impl Probe {
         };
         let (covers, bytes) = self.app.images().usage();
         Ok(format!(
-            "Kartu grafis : {}\nBeranda      : {home}\nSampul       : {covers} gambar, {:.1} MB di memori, {} masih ditunggu\nPotret       : {width} x {height} piksel, skala layar {scale}, {} bingkai dalam {} ms\nBerkas       : {}",
+            "Kartu grafis : {}\nBeranda      : {home}\nSampul       : {covers} gambar, {:.1} MB di memori, {} masih ditunggu\nKontrol media: {}\nPotret       : {width} x {height} piksel, skala layar {scale}, {} bingkai dalam {} ms\nBerkas       : {}",
             self.adapter.as_deref().unwrap_or("tidak diketahui"),
             bytes as f64 / (1024.0 * 1024.0),
             self.app.images().waiting(),
+            if self.app.media_attached() { "terdaftar di Windows" } else { "tidak terdaftar" },
             self.frames,
             self.started.elapsed().as_millis(),
             file.display(),
@@ -165,9 +168,10 @@ impl eframe::App for Probe {
         ctx.request_repaint_after(Duration::from_millis(50));
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frames += 1;
-        self.app.frame(ui);
+        // Sama seperti aplikasinya, termasuk mendaftar ke kontrol media.
+        eframe::App::ui(&mut self.app, ui, frame);
         if !self.samples {
             return;
         }
@@ -193,7 +197,7 @@ fn main() -> ExitCode {
     };
     let samples = arguments.next().is_some_and(|word| word == "aksara");
 
-    let mut options = bftx_musik_app::options();
+    let mut options = bftx_musik_app::options_for(&Store::nowhere());
     // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
     options.viewport = options.viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
 

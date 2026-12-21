@@ -427,6 +427,10 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "image",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

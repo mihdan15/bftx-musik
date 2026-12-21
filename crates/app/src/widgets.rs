@@ -2,6 +2,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use eframe::egui::epaint::Mesh;
 use eframe::egui::{
     Align2, Color32, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
@@ -23,6 +24,16 @@ pub enum Icon {
     Search,
     /// Piringan hitam, untuk halaman lagu yang sedang diputar.
     Disc,
+    /// Deretan buku, untuk halaman Koleksi.
+    Library,
+    /// Hati bergaris, untuk lagu yang belum disukai.
+    Heart,
+    /// Hati penuh, untuk lagu yang disukai.
+    HeartFilled,
+    /// Tanda centang, untuk halaman yang sudah tersimpan.
+    Check,
+    /// Tanda tambah, untuk menyimpan halaman.
+    Plus,
     /// Siku ke kiri dan ke kanan: kembali, maju, dan menggeser deretan kartu.
     Left,
     Right,
@@ -188,6 +199,34 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
                 .collect();
             painter.add(Shape::line(groove, Stroke::new(stroke.width * 0.8, color)));
         }
+        Icon::Library => {
+            painter.line_segment([at(0.22, 0.18), at(0.22, 0.84)], stroke);
+            painter.line_segment([at(0.45, 0.18), at(0.45, 0.84)], stroke);
+            painter.line_segment([at(0.62, 0.22), at(0.84, 0.82)], stroke);
+        }
+        Icon::Heart => heart_outline(painter, &heart_points(area), stroke),
+        Icon::HeartFilled => {
+            // Kipas segitiga dari tengah hati, lalu garis tepinya supaya halus.
+            let points = heart_points(area);
+            let mut mesh = Mesh::default();
+            mesh.colored_vertex(at(0.5, 0.52), color);
+            for point in &points {
+                mesh.colored_vertex(*point, color);
+            }
+            let count = points.len() as u32;
+            for index in 0..count {
+                mesh.add_triangle(0, 1 + index, 1 + (index + 1) % count);
+            }
+            painter.add(Shape::mesh(mesh));
+            heart_outline(painter, &points, Stroke::new(1.0, color));
+        }
+        Icon::Check => {
+            painter.add(Shape::line(vec![at(0.18, 0.52), at(0.42, 0.76), at(0.84, 0.28)], stroke));
+        }
+        Icon::Plus => {
+            painter.line_segment([at(0.5, 0.18), at(0.5, 0.82)], stroke);
+            painter.line_segment([at(0.18, 0.5), at(0.82, 0.5)], stroke);
+        }
         Icon::Left => {
             painter.add(Shape::line(vec![at(0.60, 0.22), at(0.34, 0.50), at(0.60, 0.78)], stroke));
         }
@@ -228,6 +267,60 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.line_segment([at(1.0, 0.0), at(0.0, 1.0)], thin);
         }
     }
+}
+
+/// Titik-titik tepi hati di dalam `area`, dari rumus hati yang biasa.
+fn heart_points(area: Rect) -> Vec<Pos2> {
+    const STEPS: usize = 48;
+    (0..STEPS)
+        .map(|step| {
+            let angle = step as f32 / STEPS as f32 * TAU;
+            let x = 16.0 * angle.sin().powi(3);
+            let y = 13.0 * angle.cos() - 5.0 * (2.0 * angle).cos() - 2.0 * (3.0 * angle).cos() - (4.0 * angle).cos();
+            // x dari -16 sampai 16, y dari -17 sampai sekitar 12.
+            let left = 0.5 + x / 16.0 * 0.42;
+            let top = 0.13 + (12.0 - y) / 29.0 * 0.76;
+            pos2(area.left() + left * area.width(), area.top() + top * area.height())
+        })
+        .collect()
+}
+
+/// Garis tepi hati, digambar sebagai dua belahan dari lekuk atas ke ujung
+/// bawah. Satu garis tertutup akan memberi taji panjang di lekuk dan ujungnya.
+fn heart_outline(painter: &Painter, points: &[Pos2], stroke: Stroke) {
+    let half = points.len() / 2;
+    painter.add(Shape::line(points[..=half].to_vec(), stroke));
+    let mut left = points[half..].to_vec();
+    left.push(points[0]);
+    painter.add(Shape::line(left, stroke));
+}
+
+/// Tombol hati untuk menyukai lagu. Penuh dan coral kalau lagunya disukai,
+/// atau putih kalau digambar di atas gradasi aksen (`on_accent`).
+pub fn heart_button(ui: &mut Ui, rect: Rect, id: Id, liked: bool, on_accent: bool, label: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let painter = ui.painter();
+    let lit = response.hovered() || response.has_focus();
+    if lit {
+        painter.circle_filled(rect.center(), rect.width().min(rect.height()) / 2.0, Color32::from_white_alpha(18));
+    }
+    if response.has_focus() {
+        painter.circle_stroke(
+            rect.center(),
+            rect.width().min(rect.height()) / 2.0 + 1.5,
+            Stroke::new(1.5, theme::WHITE),
+        );
+    }
+    let area = Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height()) * 0.52));
+    let (icon, color) = match (liked, lit) {
+        (true, _) if on_accent => (Icon::HeartFilled, theme::WHITE),
+        (true, _) => (Icon::HeartFilled, theme::CORAL),
+        (false, true) => (Icon::Heart, theme::WHITE),
+        (false, false) => (Icon::Heart, theme::MUTED),
+    };
+    paint_icon(painter, area, icon, color);
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
 }
 
 /// Tiga perempat lingkaran yang berputar. `turn` dalam putaran penuh.

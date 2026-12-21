@@ -1,9 +1,9 @@
 //! Bentuk data yang dipakai di seluruh mesin.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Nama yang punya halaman sendiri di YouTube Music: penyanyi atau album.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
     pub name: String,
     /// ID halaman. Kosong kalau YouTube tidak menautkannya.
@@ -11,7 +11,7 @@ pub struct Named {
 }
 
 /// Satu lagu dari hasil pencarian.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Song {
     pub video_id: String,
     pub title: String,
@@ -31,7 +31,7 @@ impl Song {
 }
 
 /// Halaman yang bisa dibuka dari sebuah kartu.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Target {
     /// Album. ID halamannya berawalan `MPREb_`.
     Album(String),
@@ -71,7 +71,7 @@ impl Target {
 }
 
 /// Tautan ke sebuah halaman, dengan gambar dan dua baris teksnya.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub target: Target,
     pub title: String,

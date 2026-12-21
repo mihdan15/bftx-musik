@@ -1,7 +1,11 @@
 //! Uji alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda,
-//! lompat, lagu berikutnya, lalu halaman album, halaman penyanyi, dan halaman
-//! Sedang diputar.
-//! Semuanya memakai YouTube Music yang sebenarnya.
+//! lompat, lagu berikutnya, lalu halaman album (disimpan ke Koleksi), halaman
+//! penyanyi, halaman Sedang diputar dengan lirik dari LRCLIB, menyukai lagu,
+//! dan halaman Koleksi. Semuanya memakai YouTube Music dan LRCLIB yang
+//! sebenarnya. Dari liriknya hanya jumlah baris yang dicetak.
+//!
+//! Pengaturan dan koleksinya disimpan di folder sementara yang dihapus di akhir
+//! uji. Koleksi pengguna tidak tersentuh.
 //!
 //! Butuh internet dan perangkat suara, jadi tidak ikut `cargo test` biasa:
 //!
@@ -18,7 +22,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_app::App;
+use bftx_musik_app::store::{Settings, Store};
 use bftx_musik_app::view::{Load, Route, SearchResults};
+use bftx_musik_core::lyrics::Lyrics;
 use bftx_musik_core::model::{Link, Page, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
 use eframe::egui::{Key, Role, Vec2, vec2};
@@ -147,6 +153,45 @@ fn portrait(harness: &mut Harness<'_, App>, folder: Option<&Path>, name: &str, s
     harness.step();
 }
 
+/// Folder data sementara. Dihapus saat uji selesai, juga kalau ujinya gagal.
+struct DataFolder(PathBuf);
+
+impl DataFolder {
+    fn new() -> DataFolder {
+        let path = std::env::temp_dir().join(format!("bftx-musik-alur-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        DataFolder(path)
+    }
+
+    fn store(&self) -> Store {
+        Store::at(self.0.clone())
+    }
+}
+
+impl Drop for DataFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Ringkasan lirik tanpa isinya.
+fn lyrics_summary(lyrics: &Load<Option<Lyrics>>) -> String {
+    match lyrics {
+        Load::Loading => "masih dimuat".to_owned(),
+        Load::Ready(None) => "LRCLIB belum punya lirik lagu ini".to_owned(),
+        Load::Ready(Some(Lyrics::Instrumental)) => "instrumental".to_owned(),
+        Load::Ready(Some(Lyrics::Plain(lines))) => format!("tanpa waktu, {} baris", lines.len()),
+        Load::Ready(Some(Lyrics::Synced(lines))) => format!("tersinkron, {} baris", lines.len()),
+        Load::Failed { offline, .. } => {
+            if *offline {
+                "gagal, LRCLIB tidak terjangkau".to_owned()
+            } else {
+                "gagal dimuat".to_owned()
+            }
+        }
+    }
+}
+
 /// Membuka halaman `link` dengan mengeklik kartunya, dan menunggu isinya.
 fn open_page(harness: &mut Harness<'_, App>, link: &Link) -> (Page, Duration) {
     click(harness, &card_label(link));
@@ -174,7 +219,13 @@ fn browse_search_play_and_open_pages() {
     if folder.is_some() {
         builder = builder.wgpu();
     }
-    let mut harness = builder.build_eframe(|creation| App::new(&creation.egui_ctx));
+    // Volume 0 sudah tercatat di pengaturan sebelum aplikasinya dibuat.
+    let data = DataFolder::new();
+    data.store()
+        .save_settings(&Settings { volume: 0.0, ..Settings::default() })
+        .expect("folder data sementara bisa ditulis");
+    let store = data.store();
+    let mut harness = builder.build_eframe(move |creation| App::with_store(&creation.egui_ctx, store));
 
     // Senyap dulu, sebelum ada lagu.
     harness.state().player().set_volume(0.0);
@@ -339,6 +390,12 @@ fn browse_search_play_and_open_pages() {
     );
     assert!(!page.songs.is_empty(), "album tanpa lagu");
     portrait(&mut harness, folder, "alur-3-album", WINDOW);
+    press(&mut harness, &format!("Simpan {} ke Koleksi", page.title));
+    harness.step();
+    harness.step();
+    assert!(harness.state().library().is_saved(&page.target), "album tersimpan ke Koleksi");
+    harness.get_by_role_and_label(Role::Button, &format!("Keluarkan {} dari Koleksi", page.title));
+    let saved_album = page.title.clone();
     press(&mut harness, &format!("Putar {}", page.title));
     let opener = page.songs[0].video_id.clone();
     let took = pump(&mut harness, "memutar album", Duration::from_secs(40), |app| {
@@ -371,20 +428,63 @@ fn browse_search_play_and_open_pages() {
     portrait(&mut harness, folder, "alur-4-penyanyi", WINDOW);
     portrait(&mut harness, folder, "alur-4-penyanyi-seluruhnya", WHOLE_PAGE);
 
-    // Halaman Sedang diputar dibuka dari bilah pemutar, dan antreannya berisi
-    // lagu-lagu album tadi.
+    // Halaman Sedang diputar dibuka dari bilah pemutar. Lirik lagunya dicari
+    // di LRCLIB. Potretnya diambil di tab Antrean, tanpa lirik.
     press(&mut harness, "Buka Sedang diputar");
     harness.step();
     harness.step();
     assert_eq!(harness.state().route(), &Route::Playing);
-    assert_eq!(harness.query_all_by_label("Antrean").count(), 1, "daftar antrean tidak tampil");
+    let playing_id = snapshot(&harness).song.expect("ada lagu yang diputar").video_id;
+    let took = pump(&mut harness, "mencari lirik", Duration::from_secs(30), |app| {
+        app.lyrics(&playing_id).is_some_and(|lyrics| !lyrics.is_loading())
+    });
+    let lyrics = harness.state().lyrics(&playing_id).expect("lirik diminta");
+    println!("Lirik       : {} dalam {} ms", lyrics_summary(lyrics), took.as_millis());
+    if let Load::Failed { detail, .. } = lyrics {
+        println!("              {detail}");
+    }
+    press(&mut harness, "Antrean");
+    harness.step();
+    harness.step();
     harness.get_all_by_label(&row_label(&album_opener)).next().expect("lagu pertama album ada di antrean");
     portrait(&mut harness, folder, "alur-5-sedang-diputar", WINDOW);
+
+    // Menyukai lagu yang sedang diputar dari bilah pemutar.
+    press(&mut harness, "Sukai lagu yang sedang diputar");
+    harness.step();
+    harness.step();
+    let liked = snapshot(&harness).song.expect("ada lagu yang diputar");
+    assert!(harness.state().library().is_liked(&liked.video_id), "lagu yang sedang diputar disukai");
+    harness.get_by_role_and_label(Role::Button, "Batal menyukai lagu yang sedang diputar");
 
     // Halaman yang tadi dibuka tercatat di sisi kiri, yang terbaru dulu.
     let recent: Vec<String> = harness.state().recent().iter().map(|link| link.title.clone()).collect();
     println!("Baru dibuka : {}", recent.join(", "));
     assert_eq!(recent.len(), 2, "album dan penyanyi tercatat");
+
+    // Halaman Koleksi: lagu yang disukai, album yang disimpan, riwayat putar.
+    press(&mut harness, "Koleksi");
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().route(), &Route::Library);
+    let library = harness.state().library().clone();
+    println!(
+        "Koleksi     : {} lagu disukai, {} tersimpan ({saved_album}), {} lagu di riwayat putar",
+        library.liked.len(),
+        library.saved.len(),
+        library.history.len()
+    );
+    assert_eq!(library.liked.first().map(|song| song.video_id.as_str()), Some(liked.video_id.as_str()));
+    assert_eq!(library.saved.len(), 1, "satu album tersimpan");
+    assert!(library.history.len() >= 3, "lagu pertama, kedua, dan lagu album tercatat");
+    assert_eq!(library.history.first().map(|song| song.video_id.as_str()), Some(album_opener.video_id.as_str()));
+    harness.get_all_by_label(&row_label(&liked)).next().expect("lagu yang disukai tampil di Koleksi");
+    settle_covers(&mut harness);
+    portrait(&mut harness, folder, "alur-6-koleksi", WINDOW);
+
+    // Yang tersimpan di folder data sama dengan yang ada di aplikasi.
+    assert_eq!(&data.store().load_library(), harness.state().library(), "koleksi.json sama dengan isi aplikasi");
+    println!("Simpanan    : koleksi.json di folder data sementara sama dengan isi aplikasi");
 
     let (covers, bytes) = harness.state().images().usage();
     println!("Gambar      : {covers} tersimpan di akhir uji, {:.1} MB di memori", megabytes(bytes));

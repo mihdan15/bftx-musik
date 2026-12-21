@@ -17,8 +17,10 @@ use std::thread;
 use std::time::Duration;
 
 use bftx_musik_app::images::{Fetcher, Images};
+use bftx_musik_app::store::Library;
 use bftx_musik_app::theme;
 use bftx_musik_app::view::{self, Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
+use bftx_musik_core::lyrics::{Line, Lyrics};
 use bftx_musik_core::model::{Card, Link, Named, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, Trouble, TroubleKind};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, Vec2, pos2, vec2};
@@ -43,6 +45,8 @@ struct Setup {
     search: Option<SearchResults>,
     page: Option<Load<Page>>,
     queue: Vec<Song>,
+    library: Library,
+    lyrics: Option<Load<Option<Lyrics>>>,
     player: Snapshot,
     fetch: Fetcher,
 }
@@ -58,6 +62,10 @@ impl Default for Setup {
             search: None,
             page: None,
             queue: Vec::new(),
+            library: Library::default(),
+            // Lirik yang sudah dicari dan tidak ada, supaya halaman Sedang
+            // diputar tidak terus memintanya.
+            lyrics: Some(Load::Ready(None)),
             player: Snapshot::default(),
             fetch: Arc::new(|_: &str| Err("uji ini tidak memuat gambar".to_owned())),
         }
@@ -87,6 +95,8 @@ impl eframe::App for Scene {
             page: setup.page.as_ref(),
             queue: &setup.queue,
             recent: &setup.recent,
+            library: &setup.library,
+            lyrics: setup.lyrics.as_ref(),
             player: &setup.player,
         };
         let actions = view::draw(ui, &mut self.state, &mut self.images, &content);
@@ -445,8 +455,9 @@ fn sidebar_and_history_buttons_navigate() {
     assert_eq!(taken(&mut harness), []);
 
     press(&mut harness, "Sedang diputar");
+    press(&mut harness, "Koleksi");
     press(&mut harness, "Beranda");
-    assert_eq!(taken(&mut harness), [Action::Go(Route::Playing), Action::Go(Route::Home)]);
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Playing), Action::Go(Route::Library), Action::Go(Route::Home)]);
 
     // Membuka Cari menyiapkan kolom carinya untuk diketik.
     harness.key_press(Key::Escape);
@@ -724,7 +735,15 @@ fn album_page_lists_numbered_tracks() {
 
     press(&mut harness, "Putar Rumah Kayu");
     press(&mut harness, "Jalan Pulang, Senja Kala");
-    assert_eq!(taken(&mut harness), [play(&page.songs, 0), play(&page.songs, 1)]);
+    press(&mut harness, "Simpan Rumah Kayu ke Koleksi");
+    assert_eq!(taken(&mut harness), [play(&page.songs, 0), play(&page.songs, 1), Action::ToggleSave(link_of(&page))]);
+
+    // Halaman yang sudah tersimpan bisa dikeluarkan lagi.
+    harness.state_mut().setup.library.toggle_save(&link_of(&page));
+    harness.run();
+    assert!(harness.query_by_label("Simpan Rumah Kayu ke Koleksi").is_none());
+    press(&mut harness, "Keluarkan Rumah Kayu dari Koleksi");
+    assert_eq!(taken(&mut harness), [Action::ToggleSave(link_of(&page))]);
 
     // Lagu yang sedang diputar ditandai, jadi nomornya tidak ditampilkan.
     harness.state_mut().setup.player = playing(1);
@@ -789,7 +808,9 @@ fn playing_page_shows_the_song_and_the_queue() {
     let setup = Setup { route: Route::Playing, queue: songs(), player: playing(4), ..Setup::default() };
     let mut harness = harness_sized(setup, TALL);
     harness.run();
-    harness.get_by_label("Antrean");
+    // Lirik tampil lebih dulu, antrean di tab sebelahnya.
+    harness.get_by_label("LRCLIB belum punya lirik lagu ini.");
+    press(&mut harness, "Antrean");
     // Di samping sampul besar daftarnya sempit, jadi nama album turun ke
     // baris kedua, di belakang nama penyanyi.
     harness.get_by_label("Rana \u{00B7} Malam Panjang");
@@ -1000,7 +1021,9 @@ fn smallest_window_keeps_every_control() {
         "Tutup",
         "Beranda",
         "Cari",
+        "Koleksi",
         "Sedang diputar",
+        "Sukai lagu yang sedang diputar",
         "Lagu sebelumnya",
         "Jeda",
         "Lagu berikutnya",
@@ -1016,6 +1039,146 @@ fn smallest_window_keeps_every_control() {
         assert!(window.contains_rect(rect), "{label} keluar dari jendela: {rect:?}");
         assert!(rect.width() >= 20.0, "{label} terlalu sempit: {rect:?}");
     }
+}
+
+/// Kartu kecil untuk halaman `page`, seperti yang disimpan ke Koleksi.
+fn link_of(page: &Page) -> Link {
+    Link {
+        target: page.target.clone(),
+        title: page.title.clone(),
+        subtitle: page.subtitle.clone(),
+        thumbnail: page.thumbnail.clone(),
+    }
+}
+
+#[test]
+fn songs_are_liked_from_rows_and_the_player_bar() {
+    let all = songs();
+    let mut library = Library::default();
+    library.toggle_like(&all[3]);
+    let setup = Setup { library, player: playing(1), queue: all.clone(), ..on_search(found(9)) };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+
+    // Lagu yang disukai selalu bertanda hati penuh.
+    press(&mut harness, "Batal menyukai Sebentar");
+    // Lagu lain bertanda hati saat barisnya ditunjuk.
+    assert!(harness.query_by_label("Sukai Jalan Pulang").is_none());
+    hover(&mut harness, "Jalan Pulang, Senja Kala");
+    press(&mut harness, "Sukai Jalan Pulang");
+    // Lagu yang sedang diputar, dari bilah pemutar.
+    press(&mut harness, "Sukai lagu yang sedang diputar");
+    let like = |song: &Song| Action::ToggleLike(song.clone());
+    assert_eq!(taken(&mut harness), [like(&all[3]), like(&all[1]), like(&all[1])]);
+
+    harness.state_mut().setup.library.toggle_like(&all[1]);
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Batal menyukai lagu yang sedang diputar");
+}
+
+#[test]
+fn library_page_lists_likes_saves_and_history() {
+    let mut empty = harness(Setup { route: Route::Library, ..Setup::default() });
+    empty.run();
+    empty.get_by_label(
+        "Koleksi masih kosong. Tekan tanda hati di baris lagu, atau Simpan di halaman album, playlist, dan penyanyi.",
+    );
+
+    let all = songs();
+    let mut library = Library::default();
+    for song in all[..3].iter().rev() {
+        library.toggle_like(song);
+    }
+    for link in [playlists()[1].clone(), artists()[3].clone(), albums()[0].clone()] {
+        library.toggle_save(&link);
+    }
+    for song in all[4..6].iter().rev() {
+        library.played(song);
+    }
+    let setup = Setup { route: Route::Library, library: library.clone(), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    for title in ["Lagu disukai", "Album dan playlist", "Penyanyi", "Baru diputar"] {
+        harness.get_by_label(title);
+    }
+    harness.get_by_label("3 lagu disukai, 2 album dan playlist, 1 penyanyi");
+
+    press(&mut harness, "Putar lagu disukai");
+    press(&mut harness, "Jalan Pulang, Senja Kala");
+    press(&mut harness, "Titik Temu, Dua Arah");
+    press(&mut harness, "Rumah Kayu, Album \u{2022} Senja Kala \u{2022} 2021");
+    press(&mut harness, "Mira Santika, 2,4 jt pendengar bulanan");
+    press(&mut harness, "Hapus riwayat putar");
+    assert_eq!(
+        taken(&mut harness),
+        [
+            play(&library.liked, 0),
+            play(&library.liked, 1),
+            play(&library.history, 1),
+            open(&albums()[0]),
+            open(&artists()[3]),
+            Action::ClearHistory,
+        ]
+    );
+}
+
+/// Lirik karangan untuk uji, bukan lirik lagu sungguhan.
+fn made_up_lyrics() -> Lyrics {
+    let line = |seconds: u64, text: &str| Line { at: Duration::from_secs(seconds), text: text.to_owned() };
+    Lyrics::Synced(vec![
+        line(10, "Lampu kota menyala satu per satu"),
+        line(20, "Aku menunggu di ujung jalan itu"),
+        line(30, ""),
+        line(40, "Angin sore membawa kabar baru"),
+        line(50, "Langkah kita pelan menuju pulang"),
+        line(60, "Esok pagi kita mulai lagi"),
+    ])
+}
+
+#[test]
+fn lyrics_follow_the_song() {
+    let all = songs();
+    let lyrics = Some(Load::Ready(Some(made_up_lyrics())));
+    let setup = Setup { route: Route::Playing, queue: all.clone(), player: playing(4), lyrics, ..Setup::default() };
+    let mut harness = harness(setup);
+    harness.run();
+    harness.get_by_label("Angin sore membawa kabar baru");
+    harness.get_by_label("Lirik dari LRCLIB");
+    // Mengeklik sebuah baris melompat ke sana.
+    harness.get_by_label("Langkah kita pelan menuju pulang").click();
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Seek(Duration::from_secs(50))]);
+
+    // Tab Antrean dan kembali ke Lirik.
+    press(&mut harness, "Antrean");
+    harness.get_by_label("Hari Ketujuh, Kebun Bunyi");
+    assert!(harness.query_by_label("Angin sore membawa kabar baru").is_none());
+    press(&mut harness, "Lirik");
+    harness.get_by_label("Angin sore membawa kabar baru");
+
+    // Lirik yang belum ada diminta, dengan panjang lagu dari pemutar.
+    harness.state_mut().setup.lyrics = None;
+    harness.step();
+    harness.get_by_label("Mencari lirik");
+    let wanted = Action::NeedLyrics { song: all[4].clone(), length: Some(Duration::from_millis(196_560)) };
+    assert!(taken(&mut harness).contains(&wanted));
+
+    let cases = [
+        (Load::Ready(None), "LRCLIB belum punya lirik lagu ini."),
+        (Load::Ready(Some(Lyrics::Instrumental)), "Lagu ini instrumental, tanpa lirik."),
+        (Load::Ready(Some(Lyrics::Plain(vec!["Baris tanpa waktu".to_owned()]))), "Baris tanpa waktu"),
+        (
+            Load::Failed { offline: true, detail: "jaringan gagal".to_owned() },
+            "Tidak bisa terhubung ke LRCLIB. Periksa sambungan internet, lalu coba lagi.",
+        ),
+    ];
+    for (lyrics, text) in cases {
+        harness.state_mut().setup.lyrics = Some(lyrics);
+        harness.run();
+        harness.get_by_label(text);
+    }
+    press(&mut harness, "Coba lagi");
+    assert_eq!(taken(&mut harness), [Action::Retry]);
 }
 
 /// Alamat sampul karangan untuk kartu atau lagu bernama `name`.
@@ -1053,6 +1216,8 @@ fn with_covers(mut setup: Setup) -> Setup {
         shelf_covers(&mut page.shelves);
     }
     setup.recent.iter_mut().for_each(link_cover);
+    setup.library.liked.iter_mut().chain(&mut setup.library.history).for_each(song_cover);
+    setup.library.saved.iter_mut().for_each(link_cover);
     setup.queue.iter_mut().for_each(song_cover);
     if let Some(song) = &mut setup.player.song {
         song_cover(song);
@@ -1160,6 +1325,16 @@ fn potret() {
     let artist = artist_page();
     let partial = SearchResults { albums: Load::Loading, artists: Load::Ready(Vec::new()), ..found(2) };
     let recent = vec![albums()[0].clone(), artists()[3].clone(), playlists()[2].clone(), albums()[4].clone()];
+    let mut library = Library::default();
+    for song in songs()[..6].iter().rev() {
+        library.toggle_like(song);
+    }
+    for link in [albums()[1].clone(), playlists()[0].clone(), artists()[0].clone(), artists()[2].clone()] {
+        library.toggle_save(&link);
+    }
+    for song in songs()[6..].iter().rev() {
+        library.played(song);
+    }
 
     let scenes: Vec<(&str, Vec2, Setup)> = vec![
         ("01-beranda", WINDOW, base()),
@@ -1195,7 +1370,16 @@ fn potret() {
                 ..base()
             },
         ),
-        ("09-sedang-diputar", WINDOW, Setup { route: Route::Playing, player: playing(4), ..base() }),
+        (
+            "09-sedang-diputar",
+            WINDOW,
+            Setup {
+                route: Route::Playing,
+                player: playing(4),
+                lyrics: Some(Load::Ready(Some(made_up_lyrics()))),
+                ..base()
+            },
+        ),
         ("10-terkecil-beranda", SMALLEST, Setup { player: paused_long.clone(), ..base() }),
         (
             "11-terkecil-album",
@@ -1208,7 +1392,8 @@ fn potret() {
                 ..base()
             },
         ),
-        ("12-terkecil-sedang-diputar", SMALLEST, Setup { route: Route::Playing, player: playing(9), ..base() }),
+        ("12-terkecil-sedang-diputar-antrean", SMALLEST, Setup { route: Route::Playing, player: playing(9), ..base() }),
+        ("14-koleksi", WINDOW, Setup { route: Route::Library, library: library.clone(), player: playing(1), ..base() }),
         ("13-beranda-seluruhnya", TALL, Setup { player: playing(1), recent: recent.clone(), ..base() }),
     ];
     for (name, size, setup) in scenes {
@@ -1223,6 +1408,10 @@ fn potret() {
             // Kartu yang ditunjuk: latarnya terang, sampulnya bercahaya, dan
             // tombol putarnya muncul.
             "13-beranda-seluruhnya" => hover(&mut harness, "Persimpangan, Album \u{2022} Dua Arah \u{2022} 2019"),
+            "12-terkecil-sedang-diputar-antrean" => {
+                press(&mut harness, "Antrean");
+                harness.remove_cursor();
+            }
             _ => harness.remove_cursor(),
         }
         harness.run_steps(3);

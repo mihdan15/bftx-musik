@@ -6,9 +6,11 @@
 //! pemutar di mesin.
 
 pub mod images;
+pub mod media;
 mod pages;
 mod paint;
 mod parts;
+pub mod store;
 pub mod theme;
 pub mod view;
 mod widgets;
@@ -17,7 +19,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
+use bftx_musik_core::lyrics::Lyrics;
 use bftx_musik_core::model::{Link, Page, SearchKind, Shelf, Song, Target};
 use bftx_musik_core::player::{Player, Snapshot};
 use bftx_musik_core::{Engine, Error};
@@ -26,18 +30,32 @@ use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
 
 use crate::images::{Fetcher, Images};
+use crate::media::{Command, MediaControls};
+use crate::store::{Library, Settings, Store};
 use crate::view::{Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
 
 /// Nama aplikasi, dipakai untuk judul jendela.
 pub const NAME: &str = "BFTX Musik";
 
-/// Pengaturan jendela aplikasi.
+/// Ukuran jendela saat pertama kali dibuka, dan yang paling kecil.
+const WINDOW: [f32; 2] = [1180.0, 760.0];
+const SMALLEST: [f32; 2] = [900.0, 600.0];
+
+/// Pengaturan jendela aplikasi. Ukurannya mengikuti jendela terakhir.
 pub fn options() -> eframe::NativeOptions {
+    options_for(&Store::locate())
+}
+
+/// Pengaturan jendela dengan ukuran jendela terakhir yang diingat `store`.
+pub fn options_for(store: &Store) -> eframe::NativeOptions {
+    let settings = store.load_settings();
+    let size = settings.window.map_or(WINDOW, |[width, height]| [width.max(SMALLEST[0]), height.max(SMALLEST[1])]);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([900.0, 600.0])
+            .with_inner_size(size)
+            .with_maximized(settings.maximized)
+            .with_min_inner_size(SMALLEST)
             // Bilah judul Windows diganti bilah atas aplikasi sendiri.
             .with_decorations(false)
             .with_icon(Arc::new(theme::icon())),
@@ -83,8 +101,10 @@ pub fn run() -> eframe::Result {
 const PAGES_KEPT: usize = 24;
 /// Panjang riwayat untuk tombol kembali.
 const HISTORY_KEPT: usize = 60;
-/// Halaman yang baru dibuka yang diingat untuk sisi kiri.
-const RECENT_KEPT: usize = 12;
+/// Lirik yang diingat, untuk lagu-lagu terakhir.
+const LYRICS_KEPT: usize = 40;
+/// Pengaturan yang berubah disimpan setelah tidak berubah selama ini.
+const SETTINGS_SETTLE: Duration = Duration::from_secs(2);
 
 /// Yang diminta ke mesin. Dijalankan di utas tersendiri.
 #[derive(Clone)]
@@ -93,6 +113,7 @@ enum Request {
     Songs { search: u64, query: String },
     Links { search: u64, kind: SearchKind, query: String },
     Page(Target),
+    Lyrics { song: Song, length: Option<Duration> },
 }
 
 /// Jawaban sebuah [`Request`].
@@ -101,6 +122,7 @@ enum Arrival {
     Songs { search: u64, songs: Load<Vec<Song>> },
     Links { search: u64, kind: SearchKind, links: Load<Vec<Link>> },
     Page { target: Target, page: Load<Page> },
+    Lyrics { video_id: String, lyrics: Load<Option<Lyrics>> },
 }
 
 impl Request {
@@ -116,6 +138,10 @@ impl Request {
                 let page = loaded(engine.open(&target));
                 Arrival::Page { target, page }
             }
+            Request::Lyrics { song, length } => {
+                let lyrics = loaded(engine.lyrics(&song, length));
+                Arrival::Lyrics { video_id: song.video_id, lyrics }
+            }
         }
     }
 
@@ -126,6 +152,7 @@ impl Request {
             Request::Songs { search, .. } => Arrival::Songs { search, songs: failed(detail) },
             Request::Links { search, kind, .. } => Arrival::Links { search, kind, links: failed(detail) },
             Request::Page(target) => Arrival::Page { target, page: failed(detail) },
+            Request::Lyrics { song, .. } => Arrival::Lyrics { video_id: song.video_id, lyrics: failed(detail) },
         }
     }
 }
@@ -142,7 +169,7 @@ fn failed<T>(detail: &str) -> Load<T> {
 }
 
 /// Kartu kecil untuk sebuah halaman yang sudah dimuat.
-fn link_to(page: &Page) -> Link {
+pub(crate) fn link_to(page: &Page) -> Link {
     Link {
         target: page.target.clone(),
         title: page.title.clone(),
@@ -174,9 +201,23 @@ pub struct App {
     history: Vec<Route>,
     /// Halaman yang ditinggalkan dengan tombol kembali, untuk tombol maju.
     forward: Vec<Route>,
-    /// Halaman album, playlist, dan penyanyi yang baru dibuka, yang terbaru
-    /// lebih dulu.
-    recent: Vec<Link>,
+    /// Tempat pengaturan dan koleksi disimpan.
+    store: Store,
+    settings: Settings,
+    /// Saat pengaturan terakhir berubah, selama belum disimpan.
+    settings_changed: Option<Instant>,
+    /// Lagu disukai, halaman tersimpan, riwayat putar, dan halaman yang baru
+    /// dibuka.
+    library: Library,
+    /// Lagu terakhir yang dicatat di riwayat putar.
+    last_played: Option<String>,
+    /// Lirik per ID lagu.
+    lyrics: HashMap<String, Load<Option<Lyrics>>>,
+    /// Kontrol media Windows. Kosong sebelum jendelanya ada, dan kalau
+    /// Windows menolak.
+    media: Option<MediaControls>,
+    /// Sudah dicoba mendaftar ke kontrol media Windows.
+    media_tried: bool,
     /// Halaman yang lagunya diputar begitu halamannya selesai dimuat.
     play_when_loaded: Option<Target>,
     home: Load<Vec<Shelf>>,
@@ -194,7 +235,13 @@ pub struct App {
 }
 
 impl App {
+    /// Aplikasi dengan pengaturan dan koleksi dari folder data biasa.
     pub fn new(ctx: &egui::Context) -> App {
+        App::with_store(ctx, Store::locate())
+    }
+
+    /// Aplikasi dengan pengaturan dan koleksi dari `store`.
+    pub fn with_store(ctx: &egui::Context, store: Store) -> App {
         theme::install(ctx);
         let engine = Arc::new(Engine::new());
         let repaint = ctx.clone();
@@ -202,6 +249,9 @@ impl App {
         let for_images = Arc::clone(&engine);
         let fetch: Fetcher = Arc::new(move |url: &str| for_images.fetch_image(url).map_err(|err| err.to_string()));
         let (for_arrivals, arrivals) = mpsc::channel();
+        let settings = store.load_settings();
+        let library = store.load_library();
+        player.set_volume(settings.volume);
         let mut app = App {
             engine,
             player,
@@ -210,7 +260,14 @@ impl App {
             route: Route::Home,
             history: Vec::new(),
             forward: Vec::new(),
-            recent: Vec::new(),
+            store,
+            settings,
+            settings_changed: None,
+            library,
+            last_played: None,
+            lyrics: HashMap::new(),
+            media: None,
+            media_tried: false,
             play_when_loaded: None,
             home: Load::Loading,
             search: None,
@@ -255,11 +312,29 @@ impl App {
 
     /// Halaman yang baru dibuka, yang terbaru lebih dulu.
     pub fn recent(&self) -> &[Link] {
-        &self.recent
+        &self.library.recent
+    }
+
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Lirik lagu `video_id`, kalau pernah diminta.
+    pub fn lyrics(&self, video_id: &str) -> Option<&Load<Option<Lyrics>>> {
+        self.lyrics.get(video_id)
     }
 
     pub fn images(&self) -> &Images {
         &self.images
+    }
+
+    /// Jendelanya sudah terdaftar di kontrol media Windows.
+    pub fn media_attached(&self) -> bool {
+        self.media.is_some()
     }
 
     /// Menggambar satu bingkai dan menjalankan apa yang diminta pengguna.
@@ -275,6 +350,18 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }
+        self.record_play(&snapshot);
+        self.follow_window(ui.ctx());
+        let commands = self.media.as_ref().map(MediaControls::commands).unwrap_or_default();
+        for command in commands {
+            self.media_command(command, &snapshot);
+        }
+        if let Some(media) = &mut self.media {
+            media.update(&snapshot);
+        }
+        if self.settings_changed.is_some_and(|changed| changed.elapsed() >= SETTINGS_SETTLE) {
+            self.save_settings();
+        }
         let content = Content {
             route: &self.route,
             can_go_back: !self.history.is_empty(),
@@ -286,7 +373,9 @@ impl App {
                 _ => None,
             },
             queue: &self.queue,
-            recent: &self.recent,
+            recent: &self.library.recent,
+            library: &self.library,
+            lyrics: snapshot.song.as_ref().and_then(|song| self.lyrics.get(&song.video_id)),
             player: &snapshot,
         };
         for action in view::draw(ui, &mut self.view, &mut self.images, &content) {
@@ -339,7 +428,32 @@ impl App {
             Action::Next => self.player.next(),
             Action::Previous => self.player.previous(),
             Action::Seek(position) => self.player.seek(position),
-            Action::SetVolume(volume) => self.player.set_volume(volume),
+            Action::SetVolume(volume) => {
+                self.player.set_volume(volume);
+                self.settings.volume = volume;
+                self.settings_changed = Some(Instant::now());
+            }
+            Action::ToggleLike(song) => {
+                self.library.toggle_like(&song);
+                self.save_library();
+            }
+            Action::ToggleSave(link) => {
+                self.library.toggle_save(&link);
+                self.save_library();
+            }
+            Action::ClearHistory => {
+                self.library.clear_history();
+                self.save_library();
+            }
+            Action::NeedLyrics { song, length } => {
+                if !self.lyrics.contains_key(&song.video_id) {
+                    if self.lyrics.len() >= LYRICS_KEPT {
+                        self.lyrics.clear();
+                    }
+                    self.lyrics.insert(song.video_id.clone(), Load::Loading);
+                    self.send(Request::Lyrics { song, length });
+                }
+            }
             Action::Retry => match self.route.clone() {
                 Route::Home => {
                     self.home = Load::Loading;
@@ -351,7 +465,13 @@ impl App {
                     }
                 }
                 Route::Page(target) => self.load_page(target),
-                Route::Playing => {}
+                // Lirik yang gagal dimuat diminta lagi oleh halamannya.
+                Route::Playing => {
+                    if let Some(song) = self.player.snapshot().song {
+                        self.lyrics.remove(&song.video_id);
+                    }
+                }
+                Route::Library => {}
             },
             Action::Window(action) => {
                 let command = match action {
@@ -399,9 +519,74 @@ impl App {
 
     /// Mencatat halaman yang dibuka untuk daftar Baru dibuka.
     fn remember(&mut self, link: Link) {
-        self.recent.retain(|kept| kept.target != link.target);
-        self.recent.insert(0, link);
-        self.recent.truncate(RECENT_KEPT);
+        self.library.opened(link);
+        self.save_library();
+    }
+
+    /// Tombol dari kontrol media Windows.
+    fn media_command(&mut self, command: Command, snapshot: &Snapshot) {
+        use bftx_musik_core::player::Status;
+        match command {
+            Command::Play if matches!(snapshot.status, Status::Paused | Status::Idle) => self.player.toggle_pause(),
+            Command::Pause if snapshot.status == Status::Playing => self.player.toggle_pause(),
+            Command::Play | Command::Pause => {}
+            Command::Next => self.player.next(),
+            Command::Previous => self.player.previous(),
+            Command::Seek(position) => self.player.seek(position),
+        }
+    }
+
+    /// Mendaftarkan jendela ke kontrol media Windows, sekali saja.
+    fn attach_media(&mut self, frame: &eframe::Frame) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if self.media_tried {
+            return;
+        }
+        self.media_tried = true;
+        let handle = frame.window_handle().ok().map(|handle| handle.as_raw());
+        let Some(RawWindowHandle::Win32(handle)) = handle else { return };
+        let repaint = self.ctx.clone();
+        self.media = MediaControls::attach(handle.hwnd.get(), move || repaint.request_repaint()).ok();
+    }
+
+    /// Mencatat lagu yang mulai berjalan di riwayat putar.
+    fn record_play(&mut self, snapshot: &Snapshot) {
+        let Some(song) = snapshot.song.as_ref().filter(|_| snapshot.status == bftx_musik_core::player::Status::Playing)
+        else {
+            return;
+        };
+        if self.last_played.as_deref() != Some(song.video_id.as_str()) {
+            self.last_played = Some(song.video_id.clone());
+            self.library.played(song);
+            self.save_library();
+        }
+    }
+
+    /// Mencatat ukuran jendela dan dibesarkan atau tidaknya, untuk dibuka
+    /// dengan ukuran yang sama lain kali.
+    fn follow_window(&mut self, ctx: &egui::Context) {
+        let (inner, maximized) = ctx.input(|input| (input.viewport().inner_rect, input.viewport().maximized));
+        let Some(maximized) = maximized else { return };
+        let mut changed = maximized != self.settings.maximized;
+        self.settings.maximized = maximized;
+        if let Some(inner) = inner.filter(|_| !maximized) {
+            let size = [inner.width().round(), inner.height().round()];
+            changed |= self.settings.window != Some(size);
+            self.settings.window = Some(size);
+        }
+        if changed {
+            self.settings_changed = Some(Instant::now());
+        }
+    }
+
+    fn save_settings(&mut self) {
+        self.settings_changed = None;
+        // Kalau gagal, pengaturan hanya tidak diingat. Aplikasi tetap jalan.
+        let _ = self.store.save_settings(&self.settings);
+    }
+
+    fn save_library(&self) {
+        let _ = self.store.save_library(&self.library);
     }
 
     fn load_page(&mut self, target: Target) {
@@ -470,6 +655,11 @@ impl App {
                     }
                 }
             }
+            Arrival::Lyrics { video_id, lyrics } => {
+                if let Some(slot) = self.lyrics.get_mut(&video_id) {
+                    *slot = lyrics;
+                }
+            }
             Arrival::Page { target, page } => {
                 let Some(slot) = self.pages.get_mut(&target) else { return };
                 *slot = page;
@@ -496,8 +686,15 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.attach_media(frame);
         self.frame(ui);
+    }
+
+    fn on_exit(&mut self) {
+        if self.settings_changed.is_some() {
+            self.save_settings();
+        }
     }
 }
 

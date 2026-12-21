@@ -1,0 +1,304 @@
+//! Simpanan di komputer pengguna: pengaturan dan koleksi.
+//!
+//! Keduanya berkas JSON di folder data, ditulis lewat berkas sementara lalu
+//! diganti namanya, supaya berkas lama tidak rusak kalau penulisan terputus.
+//! Folder datanya:
+//!
+//! - isi variabel lingkungan `BFTX_MUSIK_DATA`, kalau diisi;
+//! - folder `data` di sebelah program, kalau di sana ada berkas `portabel.txt`;
+//! - selain itu `%APPDATA%\BFTX Musik`.
+//!
+//! Berkas yang tidak terbaca tidak ditimpa diam-diam: namanya diganti dengan
+//! akhiran `.rusak`, lalu aplikasi mulai dari kosong.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use bftx_musik_core::model::{Link, Song, Target};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// Nama folder data di `%APPDATA%`.
+const FOLDER: &str = "BFTX Musik";
+const SETTINGS: &str = "pengaturan.json";
+const LIBRARY: &str = "koleksi.json";
+/// Penanda mode portabel di sebelah program.
+const PORTABLE_MARK: &str = "portabel.txt";
+/// Lagu yang diingat di riwayat putar.
+const HISTORY_KEPT: usize = 200;
+/// Halaman yang diingat di daftar Baru dibuka.
+const RECENT_KEPT: usize = 12;
+
+/// Pengaturan yang diingat antar sesi.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Volume, 0 sampai 1.
+    pub volume: f32,
+    /// Ukuran jendela terakhir saat tidak dibesarkan, dalam titik.
+    pub window: Option<[f32; 2]>,
+    /// Jendela terakhir ditutup dalam keadaan dibesarkan.
+    pub maximized: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { volume: 0.7, window: None, maximized: false }
+    }
+}
+
+/// Koleksi pengguna. Semua daftarnya urut dari yang terbaru.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    /// Lagu yang disukai.
+    pub liked: Vec<Song>,
+    /// Album, playlist, dan penyanyi yang disimpan.
+    pub saved: Vec<Link>,
+    /// Lagu yang pernah diputar, tanpa kembar.
+    pub history: Vec<Song>,
+    /// Halaman album, playlist, dan penyanyi yang baru dibuka.
+    pub recent: Vec<Link>,
+}
+
+impl Library {
+    pub fn is_liked(&self, video_id: &str) -> bool {
+        self.liked.iter().any(|song| song.video_id == video_id)
+    }
+
+    /// Menyukai lagu yang belum disukai, atau sebaliknya. Mengembalikan benar
+    /// kalau lagunya sekarang disukai.
+    pub fn toggle_like(&mut self, song: &Song) -> bool {
+        let before = self.liked.len();
+        self.liked.retain(|liked| liked.video_id != song.video_id);
+        if self.liked.len() < before {
+            return false;
+        }
+        self.liked.insert(0, song.clone());
+        true
+    }
+
+    pub fn is_saved(&self, target: &Target) -> bool {
+        self.saved.iter().any(|link| link.target == *target)
+    }
+
+    /// Menyimpan halaman yang belum disimpan, atau sebaliknya. Mengembalikan
+    /// benar kalau halamannya sekarang tersimpan.
+    pub fn toggle_save(&mut self, link: &Link) -> bool {
+        let before = self.saved.len();
+        self.saved.retain(|saved| saved.target != link.target);
+        if self.saved.len() < before {
+            return false;
+        }
+        self.saved.insert(0, link.clone());
+        true
+    }
+
+    /// Mencatat lagu yang mulai diputar di urutan teratas riwayat.
+    pub fn played(&mut self, song: &Song) {
+        self.history.retain(|played| played.video_id != song.video_id);
+        self.history.insert(0, song.clone());
+        self.history.truncate(HISTORY_KEPT);
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// Mencatat halaman yang baru dibuka di urutan teratas.
+    pub fn opened(&mut self, link: Link) {
+        self.recent.retain(|kept| kept.target != link.target);
+        self.recent.insert(0, link);
+        self.recent.truncate(RECENT_KEPT);
+    }
+
+    /// Lagu-lagunya bisa ditampilkan di halaman Koleksi.
+    pub fn is_empty(&self) -> bool {
+        self.liked.is_empty() && self.saved.is_empty() && self.history.is_empty()
+    }
+}
+
+/// Tempat pengaturan dan koleksi disimpan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Store {
+    /// Kosong kalau tidak ada folder yang bisa dipakai. Tidak ada yang
+    /// disimpan dalam keadaan itu.
+    folder: Option<PathBuf>,
+}
+
+impl Store {
+    /// Folder data menurut aturan di atas berkas ini.
+    pub fn locate() -> Store {
+        if let Some(folder) = std::env::var_os("BFTX_MUSIK_DATA").filter(|folder| !folder.is_empty()) {
+            return Store::at(PathBuf::from(folder));
+        }
+        let beside = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
+        if let Some(beside) = beside.filter(|folder| folder.join(PORTABLE_MARK).is_file()) {
+            return Store::at(beside.join("data"));
+        }
+        Store { folder: std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(FOLDER)) }
+    }
+
+    pub fn at(folder: PathBuf) -> Store {
+        Store { folder: Some(folder) }
+    }
+
+    /// Simpanan yang tidak menyimpan apa-apa.
+    pub fn nowhere() -> Store {
+        Store { folder: None }
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    pub fn load_settings(&self) -> Settings {
+        self.load(SETTINGS)
+    }
+
+    pub fn load_library(&self) -> Library {
+        self.load(LIBRARY)
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
+        self.save(SETTINGS, settings)
+    }
+
+    pub fn save_library(&self, library: &Library) -> Result<(), String> {
+        self.save(LIBRARY, library)
+    }
+
+    fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        let Some(folder) = &self.folder else { return T::default() };
+        let path = folder.join(name);
+        let Ok(bytes) = fs::read(&path) else { return T::default() };
+        match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(_) => {
+                // Disisihkan supaya tidak tertimpa berkas kosong.
+                let _ = fs::rename(&path, folder.join(format!("{name}.rusak")));
+                T::default()
+            }
+        }
+    }
+
+    fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
+        let Some(folder) = &self.folder else { return Ok(()) };
+        fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
+        let bytes = serde_json::to_vec_pretty(value).map_err(|err| err.to_string())?;
+        let path = folder.join(name);
+        let temporary = folder.join(format!("{name}.tmp"));
+        fs::write(&temporary, bytes).map_err(|err| format!("{}: {err}", temporary.display()))?;
+        fs::rename(&temporary, &path).map_err(|err| format!("{}: {err}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bftx_musik_core::model::Named;
+
+    use super::*;
+
+    fn song(id: &str) -> Song {
+        Song {
+            video_id: id.to_owned(),
+            title: format!("Lagu {id}"),
+            artists: vec![Named { name: "Penyanyi".to_owned(), browse_id: Some("UCx".to_owned()) }],
+            album: Some(Named { name: "Album".to_owned(), browse_id: None }),
+            duration_secs: Some(200),
+            thumbnail: Some("https://lh3.googleusercontent.com/a=w120-h120".to_owned()),
+            explicit: false,
+        }
+    }
+
+    fn link(id: &str) -> Link {
+        Link {
+            target: Target::Album(format!("MPREb_{id}")),
+            title: format!("Album {id}"),
+            subtitle: "Album".to_owned(),
+            thumbnail: None,
+        }
+    }
+
+    /// Folder kosong baru di folder sementara sistem.
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("bftx-musik-uji-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        folder
+    }
+
+    #[test]
+    fn likes_saves_and_history() {
+        let mut library = Library::default();
+        assert!(library.toggle_like(&song("a")));
+        assert!(library.toggle_like(&song("b")));
+        assert!(library.is_liked("a") && library.is_liked("b"));
+        assert_eq!(library.liked[0].video_id, "b", "yang terbaru di atas");
+        assert!(!library.toggle_like(&song("a")));
+        assert!(!library.is_liked("a"));
+
+        assert!(library.toggle_save(&link("x")));
+        assert!(library.is_saved(&link("x").target));
+        assert!(!library.toggle_save(&link("x")));
+        assert!(library.saved.is_empty());
+
+        for id in ["a", "b", "a"] {
+            library.played(&song(id));
+        }
+        let ids: Vec<&str> = library.history.iter().map(|song| song.video_id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"], "lagu yang diputar lagi pindah ke atas, tanpa kembar");
+        for number in 0..HISTORY_KEPT + 10 {
+            library.played(&song(&number.to_string()));
+        }
+        assert_eq!(library.history.len(), HISTORY_KEPT);
+        library.clear_history();
+        assert!(library.history.is_empty());
+
+        for number in 0..RECENT_KEPT + 3 {
+            library.opened(link(&number.to_string()));
+        }
+        library.opened(link("5"));
+        assert_eq!(library.recent.len(), RECENT_KEPT);
+        assert_eq!(library.recent[0].title, "Album 5");
+    }
+
+    #[test]
+    fn saves_and_loads_from_a_folder() {
+        let folder = scratch("simpan");
+        let store = Store::at(folder.clone());
+        // Belum ada berkas: nilai bawaan.
+        assert_eq!(store.load_settings(), Settings::default());
+        assert_eq!(store.load_library(), Library::default());
+
+        let settings = Settings { volume: 0.25, window: Some([1000.0, 700.0]), maximized: true };
+        let mut library = Library::default();
+        library.toggle_like(&song("a"));
+        library.toggle_save(&link("x"));
+        library.played(&song("b"));
+        store.save_settings(&settings).unwrap();
+        store.save_library(&library).unwrap();
+        assert_eq!(store.load_settings(), settings);
+        assert_eq!(store.load_library(), library);
+        assert!(!folder.join("koleksi.json.tmp").exists(), "berkas sementara sudah diganti namanya");
+
+        // Isian yang hilang memakai nilai bawaan, isian yang tidak dikenal dilewati.
+        fs::write(folder.join(SETTINGS), r#"{"volume": 0.4, "tema": "gelap"}"#).unwrap();
+        assert_eq!(store.load_settings(), Settings { volume: 0.4, ..Settings::default() });
+
+        // Berkas rusak disisihkan, tidak ditimpa.
+        fs::write(folder.join(LIBRARY), "{ bukan json").unwrap();
+        assert_eq!(store.load_library(), Library::default());
+        assert!(folder.join("koleksi.json.rusak").exists());
+        assert!(!folder.join(LIBRARY).exists());
+
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn nowhere_keeps_nothing() {
+        let store = Store::nowhere();
+        store.save_settings(&Settings { volume: 0.1, ..Settings::default() }).unwrap();
+        assert_eq!(store.load_settings(), Settings::default());
+        assert_eq!(store.folder(), None);
+    }
+}

@@ -7,6 +7,7 @@ pub mod error;
 pub mod http;
 pub mod images;
 pub mod innertube;
+pub mod lyrics;
 pub mod model;
 pub mod output;
 pub mod player;
@@ -14,6 +15,7 @@ pub mod stream;
 pub mod ytdlp;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ureq::Agent;
 
@@ -66,6 +68,12 @@ impl Engine {
     /// berupa berkas JPEG, PNG, atau WebP.
     pub fn fetch_image(&self, url: &str) -> Result<Vec<u8>> {
         images::fetch(&self.agent, url)
+    }
+
+    /// Lirik sebuah lagu dari LRCLIB. `length` panjang lagu dari berkas
+    /// audionya, kalau sudah diketahui. `None` kalau liriknya tidak ada.
+    pub fn lyrics(&self, song: &Song, length: Option<Duration>) -> Result<Option<lyrics::Lyrics>> {
+        lyrics::find(&self.agent, song, length)
     }
 
     /// Mencari alamat audio sebuah lagu.

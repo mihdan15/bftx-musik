@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use bftx_musik_core::lyrics::Lyrics;
 use bftx_musik_core::model::{Link, Page, Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status, TroubleKind};
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -20,6 +21,7 @@ use eframe::egui::{
 use crate::images::Images;
 use crate::paint::{self, Side};
 use crate::parts::{self, Cx};
+use crate::store::Library;
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
 use crate::{pages, theme};
 
@@ -28,7 +30,9 @@ use crate::{pages, theme};
 pub enum Route {
     Home,
     Search,
-    /// Lagu yang sedang diputar dan antreannya.
+    /// Lagu yang disukai, halaman yang disimpan, dan riwayat putar.
+    Library,
+    /// Lagu yang sedang diputar, liriknya, dan antreannya.
     Playing,
     /// Halaman album, playlist, atau penyanyi.
     Page(Target),
@@ -109,6 +113,10 @@ pub struct Content<'a> {
     /// Halaman album, playlist, dan penyanyi yang baru dibuka, yang terbaru
     /// lebih dulu.
     pub recent: &'a [Link],
+    /// Lagu disukai, halaman tersimpan, dan riwayat putar.
+    pub library: &'a Library,
+    /// Lirik lagu yang sedang diputar, kalau sudah diminta.
+    pub lyrics: Option<&'a Load<Option<Lyrics>>>,
     pub player: &'a Snapshot,
 }
 
@@ -132,6 +140,18 @@ pub enum Action {
     Previous,
     Seek(Duration),
     SetVolume(f32),
+    /// Sukai lagu yang belum disukai, atau sebaliknya.
+    ToggleLike(Song),
+    /// Simpan halaman ke Koleksi, atau keluarkan dari sana.
+    ToggleSave(Link),
+    /// Kosongkan riwayat putar.
+    ClearHistory,
+    /// Minta lirik lagu yang sedang diputar. `length` panjang lagu dari
+    /// pemutar, kalau sudah diketahui.
+    NeedLyrics {
+        song: Song,
+        length: Option<Duration>,
+    },
     /// Muat ulang isi halaman yang sedang dibuka.
     Retry,
     Window(WindowAction),
@@ -166,6 +186,13 @@ pub struct ViewState {
     pub(crate) all_songs_for: Option<u64>,
     /// Kartu yang sedang tampil di spanduk beranda.
     pub(crate) banner: pages::Banner,
+    /// Yang tampil di samping sampul di halaman Sedang diputar.
+    pub(crate) beside: pages::Beside,
+    /// Lagu disukai dan riwayat putar di halaman Koleksi tampil seluruhnya.
+    pub(crate) all_liked: bool,
+    pub(crate) all_history: bool,
+    /// Baris lirik yang terakhir digulung ke tengah: ID lagu dan urutannya.
+    pub(crate) lyrics_line: Option<(String, usize)>,
 }
 
 impl Default for ViewState {
@@ -177,6 +204,10 @@ impl Default for ViewState {
             volume_sent: None,
             all_songs_for: None,
             banner: pages::Banner::default(),
+            beside: pages::Beside::default(),
+            all_liked: false,
+            all_history: false,
+            lyrics_line: None,
         }
     }
 }
@@ -242,7 +273,7 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
 
         let mut page = ui.new_child(UiBuilder::new().max_rect(sheet).layout(Layout::top_down(Align::Min)));
         page.set_clip_rect(sheet);
-        let mut cx = Cx { images, player: content.player, actions: &mut actions };
+        let mut cx = Cx { images, player: content.player, library: content.library, actions: &mut actions };
         pages::show(&mut page, state, &mut cx, content);
     });
 
@@ -397,6 +428,7 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
     let places = [
         (Icon::Home, "Beranda", Route::Home),
         (Icon::Search, "Cari", Route::Search),
+        (Icon::Library, "Koleksi", Route::Library),
         (Icon::Disc, "Sedang diputar", Route::Playing),
     ];
     for (icon, label, route) in places {
@@ -560,7 +592,13 @@ fn player_bar(
         (None, Status::Loading) => ("Memuat lagu".to_owned(), theme::MUTED, None),
         (None, _) => (song.artist_line(), theme::MUTED, None),
     };
-    let texts = Rect::from_min_max(pos2(cover.right() + 14.0, left.top()), left.max);
+    let heart = Rect::from_center_size(pos2(left.right() - 16.0, left.center().y), Vec2::splat(32.0));
+    let texts = Rect::from_min_max(pos2(cover.right() + 14.0, left.top()), pos2(heart.left() - 6.0, left.bottom()));
+    let liked = content.library.is_liked(&song.video_id);
+    let label = if liked { "Batal menyukai lagu yang sedang diputar" } else { "Sukai lagu yang sedang diputar" };
+    if widgets::heart_button(ui, heart, Id::unique("suka-pemutar"), liked, false, label).clicked() {
+        actions.push(Action::ToggleLike(song.clone()));
+    }
     let mut lines = parts::column(ui, Rect::from_center_size(texts.center(), vec2(texts.width(), 46.0)), Align::Min);
     lines.spacing_mut().item_spacing.y = 2.0;
     lines.add(parts::plain_label(RichText::new(&song.title).font(theme::semibold(15.0)).color(theme::WHITE)));
