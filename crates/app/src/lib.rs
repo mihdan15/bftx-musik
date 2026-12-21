@@ -21,6 +21,8 @@ use bftx_musik_core::model::{Link, Page, SearchKind, Shelf, Song, Target};
 use bftx_musik_core::player::{Player, Snapshot};
 use bftx_musik_core::{Engine, Error};
 use eframe::egui;
+use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+use eframe::wgpu;
 
 use crate::images::{Fetcher, Images};
 use crate::view::{Action, Content, Load, Route, SearchResults, ViewState};
@@ -30,14 +32,43 @@ pub const NAME: &str = "BFTX Musik";
 
 /// Pengaturan jendela aplikasi.
 pub fn options() -> eframe::NativeOptions {
-    eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([900.0, 600.0])
             .with_icon(Arc::new(theme::icon())),
         ..Default::default()
+    };
+    options.wgpu_options.wgpu_setup = graphics();
+    options
+}
+
+/// Pengaturan kartu grafis.
+///
+/// Bawaan eframe cocok untuk gim: semua penggambar dinyalakan, kartu grafis
+/// tercepat yang dipilih, dan blok memori besar dipesan di muka. Di laptop
+/// pengembang, jendela ini memakai 334 MB dengan bawaan itu dan sekitar 200 MB
+/// dengan pengaturan di bawah.
+///
+/// Tiap penggambar yang dinyalakan memuat pengandar kartu grafisnya sendiri,
+/// walaupun akhirnya tidak dipakai menggambar. Jadi di Windows hanya DX12 yang
+/// dinyalakan. Windows 10 ke atas selalu punya DX12, dengan penggambar
+/// perangkat lunak kalau kartu grafisnya tidak mendukung. Variabel lingkungan
+/// `WGPU_BACKEND` (misalnya `vulkan` atau `gl`) dan `WGPU_POWER_PREF`
+/// (`high` untuk kartu grafis tercepat) mengganti pilihan ini.
+fn graphics() -> WgpuSetup {
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    if cfg!(windows) && wgpu::Backends::from_env().is_none() {
+        setup.instance_descriptor.backends = wgpu::Backends::DX12;
     }
+    setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    let usual = Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..usual(adapter)
+    });
+    WgpuSetup::CreateNew(setup)
 }
 
 /// Membuka jendela dan menjalankan aplikasi sampai jendelanya ditutup.
