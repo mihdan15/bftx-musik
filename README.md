@@ -8,10 +8,10 @@ Status per 21 Desember 2026, versi 0.1.0: jendelanya gelap dengan satu warna aks
 
 Exe untuk Windows 10 dan 11 64-bit ada di halaman [Releases](https://github.com/mihdan15/bftx-musik/releases). Ada dua pilihan:
 
-- `bftx-musik-0.1.0-windows-x64.exe`: satu berkas, langsung dijalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
-- `bftx-musik-0.1.0-windows-x64-portabel.zip`: folder berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
+- `bftx-musik-0.1.0-windows-x64.zip`: berisi satu berkas, `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
+- `bftx-musik-0.1.0-windows-x64-portabel.zip`: folder `BFTX Musik` berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
 
-Tidak perlu dipasang, dan tidak butuh Visual C++ Redistributable. Exe-nya belum ditandatangani dengan sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka, dan Smart App Control yang menyala bisa menolaknya. `SHA256SUMS.txt` di halaman rilis berisi sidik SHA-256 tiap berkas untuk memastikan unduhannya utuh.
+Tidak perlu dipasang, dan tidak butuh Visual C++ Redistributable. Exe-nya belum ditandatangani dengan sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka, dan Smart App Control yang menyala bisa menolaknya. `SHA256SUMS.txt` di halaman rilis berisi sidik SHA-256 kedua zip dan `bftx-musik.exe` di dalamnya, untuk memastikan unduhannya utuh.
 
 Ada satu masalah besar yang belum punya jalan keluar: pada sebagian sesi, YouTube hanya melayani kira-kira satu menit pertama tiap lagu. Rinciannya ada di bagian Batasan.
 
