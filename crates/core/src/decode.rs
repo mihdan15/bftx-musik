@@ -7,7 +7,7 @@
 //! terunduh dulu. symphonia 0.6 mulai memutar begitu kepala berkas terbaca.
 
 use std::num::NonZero;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rodio::source::SeekError;
@@ -25,6 +25,33 @@ use crate::error::{Error, Result};
 
 const STEREO: ChannelCount = NonZero::new(2).unwrap();
 const RATE_44K: SampleRate = NonZero::new(44_100).unwrap();
+/// Paket rusak berturut-turut sebanyak ini (sekitar 4,6 detik audio) berarti
+/// alirannya memang tidak bisa didekode, bukan sekadar cacat sesaat.
+const MAX_BAD_PACKETS: u32 = 200;
+
+/// Tempat galat dekode dicatat. Salinannya bisa dipegang utas lain, supaya
+/// galat tetap terbaca setelah sumber audio diserahkan ke pemutar.
+#[derive(Clone, Default)]
+pub struct FailureSlot(Arc<Mutex<Option<String>>>);
+
+impl FailureSlot {
+    /// Galat yang menghentikan dekode sebelum akhir lagu, kalau ada.
+    pub fn get(&self) -> Option<String> {
+        self.lock().clone()
+    }
+
+    fn set(&self, message: String) {
+        *self.lock() = Some(message);
+    }
+
+    fn take(&self) -> Option<String> {
+        self.lock().take()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
 
 /// Satu lagu yang sedang didekode. Menghasilkan sampel `f32` berselang-seling
 /// antar kanal.
@@ -42,7 +69,7 @@ pub struct AudioSource {
     cursor: usize,
     ended: bool,
     /// Galat yang menghentikan dekode sebelum akhir lagu.
-    failure: Option<String>,
+    failure: FailureSlot,
 }
 
 impl AudioSource {
@@ -94,7 +121,7 @@ impl AudioSource {
             samples: Vec::new(),
             cursor: 0,
             ended: false,
-            failure: None,
+            failure: FailureSlot::default(),
         };
 
         // Paket pertama didekode sekarang supaya jumlah kanal dan laju sampel
@@ -112,8 +139,13 @@ impl AudioSource {
     }
 
     /// Galat yang menghentikan dekode sebelum akhir lagu, kalau ada.
-    pub fn failure(&self) -> Option<&str> {
-        self.failure.as_deref()
+    pub fn failure(&self) -> Option<String> {
+        self.failure.get()
+    }
+
+    /// Pegangan ke catatan galat. Ambil sebelum sumber diserahkan ke pemutar.
+    pub fn failure_slot(&self) -> FailureSlot {
+        self.failure.clone()
     }
 
     /// Mendekode sampai habis dan menghitung hasilnya. Tidak ada suara yang
@@ -141,7 +173,7 @@ impl AudioSource {
             stated_seconds,
             peak,
             rms: if count == 0 { 0.0 } else { (squares / count as f64).sqrt() as f32 },
-            failure: self.failure,
+            failure: self.failure.get(),
         }
     }
 
@@ -150,12 +182,13 @@ impl AudioSource {
     fn refill(&mut self) -> bool {
         self.samples.clear();
         self.cursor = 0;
+        let mut bad_packets = 0;
         loop {
             let packet = match self.format.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => return false,
                 Err(err) => {
-                    self.failure = Some(err.to_string());
+                    self.failure.set(err.to_string());
                     return false;
                 }
             };
@@ -179,9 +212,15 @@ impl AudioSource {
                     return true;
                 }
                 // Paket rusak dilewati; lagu lanjut dari paket berikutnya.
-                Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => continue,
+                Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => {
+                    bad_packets += 1;
+                    if bad_packets >= MAX_BAD_PACKETS {
+                        self.failure.set("terlalu banyak paket audio rusak berturut-turut".to_owned());
+                        return false;
+                    }
+                }
                 Err(err) => {
-                    self.failure = Some(err.to_string());
+                    self.failure.set(err.to_string());
                     return false;
                 }
             }
@@ -225,11 +264,16 @@ impl Source for AudioSource {
     }
 
     fn try_seek(&mut self, position: Duration) -> std::result::Result<(), SeekError> {
-        let target = match self.total {
-            Some(total) if position > total => total,
-            _ => position,
-        };
-        let time = Time::try_from_secs_f64(target.as_secs_f64())
+        // Lompat ke akhir lagu atau lebih jauh berarti lagunya selesai. Demuxer
+        // tidak ditanya: lompatan yang gagal di sana membuatnya tidak bisa
+        // dipakai lagi.
+        if self.total.is_some_and(|total| position >= total) {
+            self.samples.clear();
+            self.cursor = 0;
+            self.ended = true;
+            return Ok(());
+        }
+        let time = Time::try_from_secs_f64(position.as_secs_f64())
             .ok_or_else(|| seek_error("posisi di luar jangkauan"))?;
 
         // Lompatan bisa diminta di tengah satu bingkai. Kanal yang sedang
@@ -245,7 +289,7 @@ impl Source for AudioSource {
         self.samples.clear();
         self.cursor = 0;
         self.ended = false;
-        self.failure = None;
+        self.failure.take();
 
         // Demuxer mendarat di awal paket sebelum posisi yang diminta. Sampel
         // di antaranya dibuang supaya pemutaran mulai tepat di posisi itu.

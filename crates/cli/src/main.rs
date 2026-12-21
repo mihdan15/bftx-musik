@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -264,22 +264,41 @@ fn play(options: &Options) -> Outcome {
 
     let opened = Instant::now();
     let (source, progress) = engine.open_audio(&resolved)?;
-    let total = source.duration().map(|total| total.as_secs());
+    // Dibulatkan, supaya sama dengan durasi yang ditampilkan YouTube.
+    let total = source.duration().map(|total| total.as_secs_f64().round() as u64);
     let output = Output::open()?;
     output.set_volume(f32::from(options.volume) / 100.0);
     output.play(source);
     println!("Suara siap  : {} ms setelah alamat didapat", opened.elapsed().as_millis());
     if let Some(start) = options.start {
+        let sought = Instant::now();
         output.seek(start)?;
+        println!("Lompat      : ke {} dalam {} ms", clock(start.as_secs()), sought.elapsed().as_millis());
     }
     println!("Ketik j (jeda atau lanjut), s <detik>, v <0-100>, atau q, lalu tekan Enter.");
 
     let lines = read_lines();
+    let mut stopped = false;
     'playing: while !output.is_finished() {
-        while let Ok(line) = lines.try_recv() {
-            if let Action::Quit = handle_line(&output, &line) {
-                output.stop();
-                break 'playing;
+        loop {
+            match lines.try_recv() {
+                Ok(line) => {
+                    if let Action::Quit = handle_line(&output, &line) {
+                        stopped = true;
+                        break 'playing;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                // Masukan sudah tertutup. Lagu yang sedang berjalan diteruskan
+                // sampai habis. Lagu yang dijeda tidak akan pernah dilanjutkan,
+                // jadi pemutaran berhenti di sini.
+                Err(TryRecvError::Disconnected) => {
+                    if output.is_paused() {
+                        stopped = true;
+                        break 'playing;
+                    }
+                    break;
+                }
             }
         }
 
@@ -294,9 +313,17 @@ fn play(options: &Options) -> Outcome {
     }
     println!();
 
-    match progress.error() {
-        Some(message) => Err(format!("unduhan audio berhenti: {message}").into()),
-        None => Ok(()),
+    // Galat dekode hanya dilaporkan kalau lagu berhenti sendiri. Unduhan
+    // dibatalkan sebelum pemutaran dihentikan, supaya utas suara yang sedang
+    // menunggu data langsung terbebas.
+    let failure = if stopped { None } else { output.failure() };
+    progress.cancel();
+    output.stop();
+
+    match (progress.error(), failure) {
+        (Some(message), _) => Err(format!("unduhan audio berhenti: {message}").into()),
+        (None, Some(message)) => Err(format!("lagu berhenti sebelum selesai: {message}").into()),
+        (None, None) => Ok(()),
     }
 }
 

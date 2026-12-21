@@ -16,6 +16,11 @@ pub const UA_WEB: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 /// status, karena artinya berbeda untuk tiap permintaan (403 pada alamat audio
 /// berarti alamatnya kedaluwarsa, misalnya).
 pub fn new_agent() -> Agent {
+    // rustls menandai penyedia ring usang sejak 0.23.48 karena tidak punya
+    // pertukaran kunci pasca-kuantum. Penyedia ini masih berfungsi, dan
+    // penggantinya (aws-lc-rs) butuh NASM untuk dibangun di Windows. Ditinjau
+    // lagi saat menyiapkan rilis publik.
+    #[allow(deprecated)]
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)

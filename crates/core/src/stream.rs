@@ -28,9 +28,18 @@ const CHUNK: u64 = 512 * 1024;
 /// 5 MB) terunduh seluruhnya; rekaman panjang diunduh bertahap.
 const READ_AHEAD: u64 = 8 * 1024 * 1024;
 /// Batas menunggu data sebelum pembacaan dianggap gagal.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Berapa kali satu potongan dicoba sebelum menyerah.
-const ATTEMPTS: u32 = 3;
+const READ_TIMEOUT: Duration = Duration::from_secs(40);
+/// Batas waktu satu permintaan potongan. Lebih pendek daripada `READ_TIMEOUT`
+/// supaya koneksi yang macet sempat dicoba ulang sebelum pembaca menyerah.
+const CHUNK_RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
+const CHUNK_BODY_TIMEOUT: Duration = Duration::from_secs(12);
+/// Jeda sebelum mencoba lagi setelah satu potongan gagal diambil. Jeda berlipat
+/// dua tiap gagal, sampai `RETRY_MAX`.
+const RETRY_FIRST: Duration = Duration::from_millis(400);
+const RETRY_MAX: Duration = Duration::from_secs(5);
+/// Berkas yang lebih besar dari ini ditolak, karena seluruhnya ditampung di
+/// memori.
+const MAX_LENGTH: u64 = 1024 * 1024 * 1024;
 
 /// Rentang byte yang sudah terunduh: terurut, tidak tumpang tindih, dan tidak
 /// bersentuhan. Tiap rentang berbentuk `[awal, akhir)`.
@@ -102,9 +111,13 @@ struct State {
     have: Ranges,
     /// Posisi yang sedang atau terakhir dibaca. Pengunduh bekerja dari sini.
     demand: u64,
-    /// Pesan galat pengunduh. Sekali terisi, pengunduh sudah berhenti.
+    /// Galat yang tidak bisa diatasi dengan mencoba lagi, misalnya alamat
+    /// ditolak server. Sekali terisi, pengunduh sudah berhenti.
     error: Option<String>,
-    /// Pembaca sudah dilepas; pengunduh harus berhenti.
+    /// Gangguan terakhir yang masih dicoba ulang, misalnya jaringan putus.
+    /// Kosong lagi begitu satu potongan berhasil diambil.
+    trouble: Option<String>,
+    /// Pembaca sudah dilepas atau unduhan dibatalkan; pengunduh harus berhenti.
     closed: bool,
 }
 
@@ -139,6 +152,9 @@ impl RangeReader {
         let (first, total) = fetcher.fetch(0, FIRST_CHUNK)?;
         let length = total
             .ok_or_else(|| Error::Parse("server tidak menyebut ukuran berkas audio".to_owned()))?;
+        if length > MAX_LENGTH {
+            return Err(Error::Decode("berkas audio terlalu besar untuk ditampung di memori".to_owned()));
+        }
         let size = usize::try_from(length)
             .map_err(|_| Error::Decode("berkas audio terlalu besar".to_owned()))?;
         if size == 0 || first.is_empty() {
@@ -153,7 +169,7 @@ impl RangeReader {
 
         let shared = Arc::new(Shared {
             length,
-            state: Mutex::new(State { data, have, demand: 0, error: None, closed: false }),
+            state: Mutex::new(State { data, have, demand: 0, error: None, trouble: None, closed: false }),
             wake: Condvar::new(),
         });
 
@@ -201,9 +217,16 @@ impl Read for RangeReader {
             if let Some(message) = &state.error {
                 return Err(io::Error::other(message.clone()));
             }
+            if state.closed {
+                return Err(io::Error::other("unduhan audio dibatalkan"));
+            }
             let now = Instant::now();
             if now >= deadline {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "data audio tidak kunjung datang"));
+                let message = match &state.trouble {
+                    Some(trouble) => format!("data audio tidak kunjung datang: {trouble}"),
+                    None => "data audio tidak kunjung datang".to_owned(),
+                };
+                return Err(io::Error::new(io::ErrorKind::TimedOut, message));
             }
             // Bangunkan pengunduh supaya pindah ke posisi ini, lalu tunggu.
             shared.wake.notify_all();
@@ -273,6 +296,14 @@ impl Progress {
     pub fn error(&self) -> Option<String> {
         self.0.lock().error.clone()
     }
+
+    /// Menghentikan unduhan. Pembacaan yang sedang menunggu data langsung
+    /// gagal, sehingga utas suara tidak tertahan saat pemutaran dihentikan.
+    /// Data yang sudah terunduh tetap bisa dibaca.
+    pub fn cancel(&self) {
+        self.0.lock().closed = true;
+        self.0.wake.notify_all();
+    }
 }
 
 struct Fetcher {
@@ -284,11 +315,19 @@ struct Fetcher {
 impl Fetcher {
     /// Mengambil byte `[start, end)`. Mengembalikan isinya dan ukuran berkas
     /// seluruhnya menurut server.
+    ///
+    /// Isi yang terputus di tengah jalan tetap dikembalikan: byte yang sudah
+    /// datang sah, dan sisanya diminta lagi pada giliran berikutnya. Dengan
+    /// begitu koneksi lambat tetap maju walau tiap permintaan kena batas waktu.
     fn fetch(&self, start: u64, end: u64) -> Result<(Vec<u8>, Option<u64>)> {
         let range = format!("bytes={}-{}", start, end - 1);
         let mut response = self
             .agent
             .get(self.url.as_str())
+            .config()
+            .timeout_recv_response(Some(CHUNK_RESPONSE_TIMEOUT))
+            .timeout_recv_body(Some(CHUNK_BODY_TIMEOUT))
+            .build()
             .header("Range", range.as_str())
             .header("User-Agent", self.user_agent.as_str())
             .header("Accept-Encoding", "identity")
@@ -298,48 +337,91 @@ impl Fetcher {
         if code != 206 {
             return Err(Error::Status { code, what: "berkas audio" });
         }
-        let total = response
+        let stated = response
             .headers()
             .get("content-range")
             .and_then(|value| value.to_str().ok())
-            .and_then(total_from_content_range);
+            .and_then(parse_content_range);
+        let total = match stated {
+            Some((from, total)) if from == start => total,
+            Some(_) => return Err(Error::Parse("server mengirim bagian berkas yang tidak diminta".to_owned())),
+            None => None,
+        };
 
         let wanted = end - start;
         let mut bytes = Vec::with_capacity(wanted as usize);
-        response.body_mut().as_reader().take(wanted).read_to_end(&mut bytes)?;
-        Ok((bytes, total))
+        match response.body_mut().as_reader().take(wanted).read_to_end(&mut bytes) {
+            Err(err) if bytes.is_empty() => Err(err.into()),
+            _ => Ok((bytes, total)),
+        }
     }
 }
 
-/// Ukuran berkas dari header seperti `bytes 0-1023/3184040`.
-fn total_from_content_range(value: &str) -> Option<u64> {
-    let (_, total) = value.rsplit_once('/')?;
-    total.trim().parse().ok()
+/// Awal rentang dan ukuran berkas dari header seperti
+/// `bytes 0-1023/3184040`. Ukuran `*` berarti server tidak menyebutnya.
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let (range, total) = value.trim().strip_prefix("bytes")?.trim_start().split_once('/')?;
+    let (start, _) = range.split_once('-')?;
+    Some((start.trim().parse().ok()?, total.trim().parse().ok()))
 }
 
 fn download_loop(shared: &Shared, fetcher: &Fetcher) {
+    let mut wait = RETRY_FIRST;
     while let Some((start, end)) = next_job(shared) {
-        let outcome = fetch_with_retry(shared, fetcher, start, end);
-        let mut state = shared.lock();
-        let failed = match outcome {
-            Ok(bytes) => {
+        let message = match fetcher.fetch(start, end) {
+            Ok((bytes, _)) if !bytes.is_empty() => {
+                wait = RETRY_FIRST;
+                let mut state = shared.lock();
                 let room = (shared.length - start) as usize;
                 let count = bytes.len().min(room);
                 let from = start as usize;
                 state.data[from..from + count].copy_from_slice(&bytes[..count]);
                 state.have.insert(start, start + count as u64);
-                false
+                state.trouble = None;
+                drop(state);
+                shared.wake.notify_all();
+                continue;
             }
-            Err(err) => {
-                state.error = Some(err.to_string());
-                true
+            // Mengulang tidak menolong untuk 4xx: alamat kedaluwarsa atau
+            // ditolak. Pengunduh berhenti di sini.
+            Err(err @ Error::Status { code: 400..=499, .. }) => {
+                shared.lock().error = Some(err.to_string());
+                shared.wake.notify_all();
+                return;
             }
+            Ok(_) => "server mengirim potongan kosong".to_owned(),
+            Err(err) => err.to_string(),
         };
-        drop(state);
-        shared.wake.notify_all();
-        if failed {
+
+        // Gangguan lain (jaringan putus, server sibuk) dicoba lagi terus
+        // selama pembaca masih ada. Pembaca yang memutuskan kapan menyerah,
+        // lewat batas tunggunya sendiri.
+        shared.lock().trouble = Some(message);
+        if !pause(shared, wait) {
             return;
         }
+        wait = (wait * 2).min(RETRY_MAX);
+    }
+}
+
+/// Menunggu selama `duration`, atau sampai pembaca dilepas. `false` berarti
+/// pembaca sudah dilepas.
+fn pause(shared: &Shared, duration: Duration) -> bool {
+    let deadline = Instant::now() + duration;
+    let mut state = shared.lock();
+    loop {
+        if state.closed {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        let (guard, _) = shared
+            .wake
+            .wait_timeout(state, deadline - now)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state = guard;
     }
 }
 
@@ -360,26 +442,6 @@ fn next_job(shared: &Shared) -> Option<(u64, u64)> {
         // Semua data di depan posisi baca sudah ada, atau sudah cukup jauh di
         // depan. Tunggu pembaca maju, melompat, atau dilepas.
         state = shared.wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
-    }
-}
-
-fn fetch_with_retry(shared: &Shared, fetcher: &Fetcher, start: u64, end: u64) -> Result<Vec<u8>> {
-    let mut attempt = 1;
-    loop {
-        match fetcher.fetch(start, end) {
-            Ok((bytes, _)) if !bytes.is_empty() => return Ok(bytes),
-            Ok(_) => return Err(Error::Parse("server mengirim potongan kosong".to_owned())),
-            // Mengulang tidak menolong untuk 4xx: alamat kedaluwarsa atau ditolak.
-            Err(err @ Error::Status { code: 400..=499, .. }) => return Err(err),
-            Err(err) if attempt >= ATTEMPTS => return Err(err),
-            Err(_) => {
-                if shared.lock().closed {
-                    return Err(Error::Network("unduhan dibatalkan".to_owned()));
-                }
-                thread::sleep(Duration::from_millis(400 * u64::from(attempt)));
-                attempt += 1;
-            }
-        }
     }
 }
 
@@ -438,10 +500,12 @@ mod tests {
     }
 
     #[test]
-    fn content_range_total() {
-        assert_eq!(total_from_content_range("bytes 0-1023/3184040"), Some(3_184_040));
-        assert_eq!(total_from_content_range("bytes 0-1023/*"), None);
-        assert_eq!(total_from_content_range("ngawur"), None);
+    fn content_range_start_and_total() {
+        assert_eq!(parse_content_range("bytes 0-1023/3184040"), Some((0, Some(3_184_040))));
+        assert_eq!(parse_content_range("bytes 131072-655359/3184040"), Some((131_072, Some(3_184_040))));
+        assert_eq!(parse_content_range("bytes 0-1023/*"), Some((0, None)));
+        assert_eq!(parse_content_range("bytes */3184040"), None);
+        assert_eq!(parse_content_range("ngawur"), None);
     }
 
     #[test]
@@ -454,6 +518,7 @@ mod tests {
                 have: ranges(&[(0, 1000)]),
                 demand: 0,
                 error: None,
+                trouble: None,
                 closed: false,
             }),
             wake: Condvar::new(),
@@ -480,6 +545,7 @@ mod tests {
                 have: ranges(&[(0, 50)]),
                 demand: 0,
                 error: Some("server menjawab 403 untuk berkas audio".to_owned()),
+                trouble: None,
                 closed: false,
             }),
             wake: Condvar::new(),
@@ -489,5 +555,52 @@ mod tests {
         assert_eq!(reader.read(&mut buffer).unwrap(), 50, "data yang sudah ada tetap terbaca");
         let err = reader.read(&mut buffer).unwrap_err();
         assert!(err.to_string().contains("403"));
+    }
+
+    #[test]
+    fn cancel_fails_a_read_that_needs_missing_data() {
+        let shared = Arc::new(Shared {
+            length: 100,
+            state: Mutex::new(State {
+                data: vec![1; 100],
+                have: ranges(&[(0, 50)]),
+                demand: 0,
+                error: None,
+                trouble: None,
+                closed: false,
+            }),
+            wake: Condvar::new(),
+        });
+        let mut reader = RangeReader { shared, position: 0 };
+        reader.progress().cancel();
+
+        let mut buffer = [0u8; 80];
+        assert_eq!(reader.read(&mut buffer).unwrap(), 50, "data yang sudah ada tetap terbaca");
+        let started = Instant::now();
+        let err = reader.read(&mut buffer).unwrap_err();
+        assert!(err.to_string().contains("dibatalkan"));
+        assert!(started.elapsed() < Duration::from_secs(5), "tidak menunggu batas waktu baca");
+    }
+
+    #[test]
+    fn pause_ends_early_when_closed() {
+        let shared = Shared {
+            length: 10,
+            state: Mutex::new(State {
+                data: vec![0; 10],
+                have: Ranges::default(),
+                demand: 0,
+                error: None,
+                trouble: None,
+                closed: true,
+            }),
+            wake: Condvar::new(),
+        };
+        let started = Instant::now();
+        assert!(!pause(&shared, Duration::from_secs(30)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        shared.lock().closed = false;
+        assert!(pause(&shared, Duration::from_millis(10)));
     }
 }
