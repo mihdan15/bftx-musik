@@ -17,7 +17,7 @@ use ureq::Agent;
 
 use crate::error::{Error, Result};
 use crate::http::UA_WEB;
-use crate::model::{Resolved, Song, is_video_id};
+use crate::model::{Link, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 
 pub use player::{parse_formats, parse_player};
 pub use search::parse_search_songs;
@@ -76,6 +76,21 @@ impl Client {
         let url = format!("{MUSIC_API}/search?prettyPrint=false");
         let answer = self.post(&url, &headers, &body, "pencarian")?;
         Ok(parse_search_songs(&answer))
+    }
+
+    /// Mencari album, penyanyi, atau playlist di YouTube Music.
+    pub fn search_links(&self, _query: &str, _kind: SearchKind) -> Result<Vec<Link>> {
+        Err(Error::Parse("pencarian album, penyanyi, dan playlist belum dibuat".to_owned()))
+    }
+
+    /// Rak-rak beranda YouTube Music untuk pengunjung tanpa akun.
+    pub fn home(&self) -> Result<Vec<Shelf>> {
+        Err(Error::Parse("beranda belum dibuat".to_owned()))
+    }
+
+    /// Membuka halaman album, playlist, atau penyanyi.
+    pub fn open(&self, _target: &Target) -> Result<Page> {
+        Err(Error::Parse("halaman album, playlist, dan penyanyi belum dibuat".to_owned()))
     }
 
     /// Meminta alamat audio sebuah lagu.

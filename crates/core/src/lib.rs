@@ -5,6 +5,7 @@
 pub mod decode;
 pub mod error;
 pub mod http;
+pub mod images;
 pub mod innertube;
 pub mod model;
 pub mod output;
@@ -19,7 +20,7 @@ use ureq::Agent;
 pub use crate::error::{Error, Result};
 
 use crate::decode::AudioSource;
-use crate::model::{Resolved, Song};
+use crate::model::{Link, Page, Resolved, SearchKind, Shelf, Song, Target};
 use crate::stream::{Progress, RangeReader};
 
 /// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
@@ -44,6 +45,27 @@ impl Engine {
     /// Mencari lagu di YouTube Music.
     pub fn search_songs(&self, query: &str) -> Result<Vec<Song>> {
         self.innertube.search_songs(query)
+    }
+
+    /// Mencari album, penyanyi, atau playlist di YouTube Music.
+    pub fn search_links(&self, query: &str, kind: SearchKind) -> Result<Vec<Link>> {
+        self.innertube.search_links(query, kind)
+    }
+
+    /// Rak-rak beranda YouTube Music untuk pengunjung tanpa akun.
+    pub fn home(&self) -> Result<Vec<Shelf>> {
+        self.innertube.home()
+    }
+
+    /// Membuka halaman album, playlist, atau penyanyi.
+    pub fn open(&self, target: &Target) -> Result<Page> {
+        self.innertube.open(target)
+    }
+
+    /// Mengunduh sampul atau foto dari server gambar YouTube. Isinya masih
+    /// berupa berkas JPEG, PNG, atau WebP.
+    pub fn fetch_image(&self, url: &str) -> Result<Vec<u8>> {
+        images::fetch(&self.agent, url)
     }
 
     /// Mencari alamat audio sebuah lagu.

@@ -30,6 +30,121 @@ impl Song {
     }
 }
 
+/// Halaman yang bisa dibuka dari sebuah kartu.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum Target {
+    /// Album. ID halamannya berawalan `MPREb_`.
+    Album(String),
+    /// Playlist. ID halamannya berawalan `VL`.
+    Playlist(String),
+    /// Penyanyi. ID halamannya berawalan `UC`.
+    Artist(String),
+}
+
+impl Target {
+    /// ID halaman (`browseId`) yang dikirim ke YouTube.
+    pub fn browse_id(&self) -> &str {
+        match self {
+            Target::Album(id) | Target::Playlist(id) | Target::Artist(id) => id,
+        }
+    }
+
+    /// Mengenali jenis halaman dari awalan ID-nya. ID yang awalannya tidak
+    /// dikenal, atau yang memuat huruf di luar yang dipakai YouTube, ditolak.
+    pub fn from_browse_id(id: &str) -> Option<Target> {
+        let plain = id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+        if !plain {
+            return None;
+        }
+        let id = id.to_owned();
+        if id.starts_with("MPREb_") {
+            Some(Target::Album(id))
+        } else if id.starts_with("VL") && id.len() > 2 {
+            Some(Target::Playlist(id))
+        } else if id.starts_with("UC") && id.len() > 2 {
+            Some(Target::Artist(id))
+        } else {
+            None
+        }
+    }
+}
+
+/// Tautan ke sebuah halaman, dengan gambar dan dua baris teksnya.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Link {
+    pub target: Target,
+    pub title: String,
+    /// Baris kedua seperti yang dikirim YouTube, misalnya
+    /// "Album • Hindia • 2019". Boleh kosong.
+    pub subtitle: String,
+    /// Alamat gambar ukuran terbesar yang dikirim server.
+    pub thumbnail: Option<String>,
+}
+
+/// Satu kartu bergambar: lagu yang langsung bisa diputar, atau tautan ke
+/// halaman album, playlist, atau penyanyi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum Card {
+    Song(Song),
+    Link(Link),
+}
+
+impl Card {
+    pub fn title(&self) -> &str {
+        match self {
+            Card::Song(song) => &song.title,
+            Card::Link(link) => &link.title,
+        }
+    }
+
+    /// Baris kedua kartu: penyanyi untuk lagu, keterangan untuk tautan.
+    pub fn subtitle(&self) -> String {
+        match self {
+            Card::Song(song) => song.artist_line(),
+            Card::Link(link) => link.subtitle.clone(),
+        }
+    }
+
+    pub fn thumbnail(&self) -> Option<&str> {
+        match self {
+            Card::Song(song) => song.thumbnail.as_deref(),
+            Card::Link(link) => link.thumbnail.as_deref(),
+        }
+    }
+}
+
+/// Satu rak: judul dan deretan kartunya, misalnya "Rilis baru".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shelf {
+    pub title: String,
+    pub cards: Vec<Card>,
+}
+
+/// Isi halaman album, playlist, atau penyanyi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Page {
+    pub target: Target,
+    pub title: String,
+    /// Keterangan di bawah judul, misalnya "Album • 2019 • 12 lagu". Boleh
+    /// kosong.
+    pub subtitle: String,
+    /// Sampul album atau playlist, atau foto penyanyi.
+    pub thumbnail: Option<String>,
+    /// Lagu yang bisa diputar dari halaman ini, berurutan. Untuk penyanyi,
+    /// ini lagu-lagu teratasnya.
+    pub songs: Vec<Song>,
+    /// Rak tambahan, misalnya album dan singel di halaman penyanyi.
+    pub shelves: Vec<Shelf>,
+}
+
+/// Jenis hasil pencarian selain lagu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub enum SearchKind {
+    Albums,
+    Artists,
+    Playlists,
+}
+
 /// Satu format audio yang ditawarkan server untuk sebuah lagu.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AudioFormat {
@@ -157,5 +272,49 @@ mod tests {
     fn nothing_to_pick_without_aac_lc() {
         let formats = [format(139, "mp4a.40.5", 48_000), format(251, "opus", 133_000)];
         assert_eq!(pick_format(&formats), None);
+    }
+
+    #[test]
+    fn page_kind_from_id() {
+        assert_eq!(Target::from_browse_id("MPREb_HqjvbBKX781"), Some(Target::Album("MPREb_HqjvbBKX781".to_owned())));
+        assert_eq!(Target::from_browse_id("VLPL1234-abc_"), Some(Target::Playlist("VLPL1234-abc_".to_owned())));
+        assert_eq!(
+            Target::from_browse_id("UCzhVLh7xVyH3MpqO_KY6SYg"),
+            Some(Target::Artist("UCzhVLh7xVyH3MpqO_KY6SYg".to_owned()))
+        );
+        assert_eq!(Target::from_browse_id("UCzhVLh7xVyH3MpqO_KY6SYg").unwrap().browse_id(), "UCzhVLh7xVyH3MpqO_KY6SYg");
+
+        for id in ["", "UC", "VL", "FEmusic_home", "MPREb", "UC abc", "UCabc/../x", "MPREb_\u{e9}"] {
+            assert_eq!(Target::from_browse_id(id), None, "{id:?}");
+        }
+        assert_eq!(Target::from_browse_id(&format!("UC{}", "a".repeat(200))), None);
+    }
+
+    #[test]
+    fn card_texts() {
+        let song = Song {
+            video_id: "abcdefghijk".to_owned(),
+            title: "Judul".to_owned(),
+            artists: vec![
+                Named { name: "Satu".to_owned(), browse_id: None },
+                Named { name: "Dua".to_owned(), browse_id: None },
+            ],
+            album: None,
+            duration_secs: None,
+            thumbnail: Some("https://lh3.googleusercontent.com/a=w60-h60".to_owned()),
+            explicit: false,
+        };
+        let card = Card::Song(song);
+        assert_eq!((card.title(), card.subtitle().as_str()), ("Judul", "Satu, Dua"));
+        assert_eq!(card.thumbnail(), Some("https://lh3.googleusercontent.com/a=w60-h60"));
+
+        let link = Card::Link(Link {
+            target: Target::Album("MPREb_x".to_owned()),
+            title: "Album".to_owned(),
+            subtitle: "Album \u{2022} Satu \u{2022} 2019".to_owned(),
+            thumbnail: None,
+        });
+        assert_eq!((link.title(), link.subtitle().as_str()), ("Album", "Album \u{2022} Satu \u{2022} 2019"));
+        assert_eq!(link.thumbnail(), None);
     }
 }
