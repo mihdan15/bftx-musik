@@ -1,0 +1,569 @@
+//! Pengendali pemutar. Menerima perintah dari antarmuka, memuat lagu di utas
+//! lain, menjalankan antrean, dan menyiarkan keadaannya.
+//!
+//! Antarmuka tidak pernah menunggu jaringan atau perangkat suara. Ia mengirim
+//! perintah lewat [`Player`] dan membaca [`Snapshot`].
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
+
+use crate::decode::AudioSource;
+use crate::error::Result;
+use crate::model::Song;
+use crate::output::{Output, PendingSeek};
+use crate::stream::Progress;
+use crate::Engine;
+
+/// Jarak antar pemeriksaan saat ada yang berjalan: posisi putar, akhir lagu,
+/// kemajuan unduhan, hasil lompatan.
+const TICK: Duration = Duration::from_millis(100);
+/// Tombol "sebelumnya" mengulang lagu dari awal kalau lagu sudah berjalan
+/// lebih lama dari ini.
+const RESTART_AFTER: Duration = Duration::from_secs(3);
+/// Volume saat aplikasi pertama dibuka.
+pub const DEFAULT_VOLUME: f32 = 0.7;
+
+/// Lagu yang sudah siap diputar.
+pub struct Loaded {
+    pub source: AudioSource,
+    /// Kemajuan unduhan. Kosong untuk berkas yang sudah ada di komputer.
+    pub progress: Option<Progress>,
+}
+
+/// Cara mengubah sebuah lagu menjadi audio yang siap diputar. Dijalankan di
+/// utas tersendiri, jadi boleh menunggu jaringan.
+pub type Loader = Arc<dyn Fn(&Song) -> Result<Loaded> + Send + Sync>;
+
+/// Apa yang sedang dikerjakan pemutar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Belum ada lagu, atau lagu terakhir sudah selesai atau gagal.
+    Idle,
+    /// Alamat dan awal berkas lagu sedang diambil.
+    Loading,
+    Playing,
+    Paused,
+}
+
+/// Bagian mana yang gagal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TroubleKind {
+    /// Lagu tidak bisa dimuat.
+    Load,
+    /// Lagu berhenti sebelum selesai.
+    Cut,
+    /// Perangkat suara tidak bisa dibuka.
+    Device,
+}
+
+/// Kenapa lagu terakhir tidak diputar sampai selesai.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    pub kind: TroubleKind,
+    /// Pesan dari mesin, untuk yang ingin tahu sebab persisnya.
+    pub detail: String,
+}
+
+/// Keadaan pemutar pada satu saat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    pub status: Status,
+    /// Lagu yang sedang dimuat, diputar, atau dijeda. Saat pemutar diam, ini
+    /// lagu yang terakhir diputar.
+    pub song: Option<Song>,
+    /// Urutan lagu itu di antrean, dihitung dari 0.
+    pub index: usize,
+    /// Jumlah lagu di antrean.
+    pub queue_len: usize,
+    pub position: Duration,
+    pub duration: Option<Duration>,
+    /// Bagian berkas yang sudah terunduh, 0.0 sampai 1.0.
+    pub downloaded: f32,
+    /// Volume, 0.0 (senyap) sampai 1.0 (penuh).
+    pub volume: f32,
+    pub trouble: Option<Trouble>,
+}
+
+impl Default for Snapshot {
+    /// Pemutar yang baru dinyalakan: diam, tanpa lagu.
+    fn default() -> Snapshot {
+        Snapshot {
+            status: Status::Idle,
+            song: None,
+            index: 0,
+            queue_len: 0,
+            position: Duration::ZERO,
+            duration: None,
+            downloaded: 0.0,
+            volume: DEFAULT_VOLUME,
+            trouble: None,
+        }
+    }
+}
+
+impl Snapshot {
+    pub fn has_next(&self) -> bool {
+        self.index + 1 < self.queue_len
+    }
+
+    pub fn has_previous(&self) -> bool {
+        self.index > 0
+    }
+}
+
+enum Command {
+    Play { queue: Vec<Song>, index: usize },
+    TogglePause,
+    Seek(Duration),
+    SetVolume(f32),
+    Next,
+    Previous,
+    Shutdown,
+}
+
+enum Message {
+    Command(Command),
+    /// Hasil kerja utas pemuat. `generation` menandai permintaan mana yang
+    /// dijawabnya.
+    Loaded { generation: u64, outcome: Result<Loaded> },
+}
+
+/// Pegangan ke pemutar. Semua fungsinya langsung kembali; pekerjaannya
+/// dijalankan utas pengendali.
+pub struct Player {
+    messages: Sender<Message>,
+    shared: Arc<Mutex<Snapshot>>,
+}
+
+impl Player {
+    /// Menyalakan pemutar yang mengambil lagu dari YouTube lewat `engine`.
+    pub fn for_engine(engine: Arc<Engine>, on_change: impl Fn() + Send + 'static) -> Player {
+        let loader: Loader = Arc::new(move |song: &Song| {
+            let resolved = engine.resolve(&song.video_id)?;
+            let (source, progress) = engine.open_audio(&resolved)?;
+            Ok(Loaded { source, progress: Some(progress) })
+        });
+        Player::start(loader, on_change)
+    }
+
+    /// Menyalakan pemutar. `on_change` dipanggil dari utas pengendali setiap
+    /// keadaannya berubah, misalnya untuk meminta jendela digambar ulang.
+    pub fn start(loader: Loader, on_change: impl Fn() + Send + 'static) -> Player {
+        let (messages, inbox) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(Snapshot::default()));
+
+        // Pengendali dibuat di dalam utasnya sendiri, karena perangkat suara
+        // tidak boleh berpindah utas. Kalau utasnya gagal dibuat, perintah
+        // tidak dijalankan dan keadaannya tetap diam. Itu hanya terjadi saat
+        // sistem kehabisan sumber daya.
+        let (for_loaders, for_snapshots) = (messages.clone(), Arc::clone(&shared));
+        let _ = thread::Builder::new().name("bftx-musik-pemutar".to_owned()).spawn(move || {
+            Controller {
+                loader,
+                inbox,
+                messages: for_loaders,
+                shared: for_snapshots,
+                on_change: Box::new(on_change),
+                generation: 0,
+                output: None,
+                queue: Vec::new(),
+                index: 0,
+                status: Status::Idle,
+                progress: None,
+                seek: None,
+                queued_seek: None,
+                abandoned: Vec::new(),
+                ended_at: None,
+                volume: DEFAULT_VOLUME,
+                trouble: None,
+            }
+            .run();
+        });
+
+        Player { messages, shared }
+    }
+
+    /// Keadaan pemutar saat ini.
+    pub fn snapshot(&self) -> Snapshot {
+        lock(&self.shared).clone()
+    }
+
+    /// Mengganti antrean dengan `queue` dan memutar lagu ke-`index`. Lagu
+    /// sesudahnya menyusul otomatis.
+    pub fn play(&self, queue: Vec<Song>, index: usize) {
+        self.send(Command::Play { queue, index });
+    }
+
+    /// Menjeda atau melanjutkan. Saat pemutar diam, lagu terakhir diputar
+    /// lagi dari awal.
+    pub fn toggle_pause(&self) {
+        self.send(Command::TogglePause);
+    }
+
+    pub fn seek(&self, position: Duration) {
+        self.send(Command::Seek(position));
+    }
+
+    /// Mengatur volume, 0.0 sampai 1.0.
+    pub fn set_volume(&self, volume: f32) {
+        self.send(Command::SetVolume(volume));
+    }
+
+    pub fn next(&self) {
+        self.send(Command::Next);
+    }
+
+    /// Kembali ke lagu sebelumnya. Kalau lagu sudah berjalan lebih dari tiga
+    /// detik, lagu itu yang diulang dari awal.
+    pub fn previous(&self) {
+        self.send(Command::Previous);
+    }
+
+    fn send(&self, command: Command) {
+        let _ = self.messages.send(Message::Command(command));
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.send(Command::Shutdown);
+    }
+}
+
+fn lock(shared: &Mutex<Snapshot>) -> MutexGuard<'_, Snapshot> {
+    shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Kekuatan sinyal untuk posisi penggeser volume. Telinga mendengar kekerasan
+/// secara logaritmik, jadi penggeser yang lurus terasa hampir tidak berubah di
+/// separuh atasnya. Kuadrat membuat tiap geseran terasa setara.
+fn gain(volume: f32) -> f32 {
+    let volume = volume.clamp(0.0, 1.0);
+    volume * volume
+}
+
+/// Keadaan di utas pengendali.
+struct Controller {
+    loader: Loader,
+    inbox: Receiver<Message>,
+    /// Untuk utas pemuat mengirim hasilnya.
+    messages: Sender<Message>,
+    shared: Arc<Mutex<Snapshot>>,
+    on_change: Box<dyn Fn() + Send>,
+    /// Nomor permintaan muat terakhir. Hasil dengan nomor lain sudah basi.
+    generation: u64,
+    /// Perangkat suara. Dibuka saat lagu pertama siap, dan tidak pernah
+    /// berpindah utas.
+    output: Option<Output>,
+    queue: Vec<Song>,
+    index: usize,
+    status: Status,
+    /// Unduhan lagu yang sedang diputar.
+    progress: Option<Progress>,
+    /// Lompatan yang sedang berjalan.
+    seek: Option<PendingSeek>,
+    /// Lompatan yang diminta saat lompatan lain masih berjalan. Hanya yang
+    /// terakhir yang dijalankan.
+    queued_seek: Option<Duration>,
+    /// Lompatan pada lagu yang sudah ditinggalkan. Tetap diperiksa sampai
+    /// selesai, supaya utas pembantunya tidak tertinggal.
+    abandoned: Vec<PendingSeek>,
+    /// Posisi akhir lagu yang selesai atau terputus, untuk ditampilkan selagi
+    /// pemutar diam.
+    ended_at: Option<Duration>,
+    volume: f32,
+    trouble: Option<Trouble>,
+}
+
+impl Controller {
+    fn run(mut self) {
+        loop {
+            let message = if self.needs_tick() {
+                match self.inbox.recv_timeout(TICK) {
+                    Ok(message) => Some(message),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match self.inbox.recv() {
+                    Ok(message) => Some(message),
+                    Err(_) => break,
+                }
+            };
+
+            match message {
+                Some(Message::Command(Command::Shutdown)) => break,
+                Some(Message::Command(command)) => self.handle(command),
+                Some(Message::Loaded { generation, outcome }) => self.loaded(generation, outcome),
+                None => {}
+            }
+            self.tick();
+            self.publish();
+        }
+        self.halt();
+    }
+
+    /// Benar kalau ada yang perlu diperiksa berkala.
+    fn needs_tick(&self) -> bool {
+        let downloading = self.progress.as_ref().is_some_and(|progress| {
+            progress.downloaded_bytes() < progress.total_bytes() && progress.error().is_none()
+        });
+        self.status == Status::Playing || self.seek.is_some() || !self.abandoned.is_empty() || downloading
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Play { queue, index } => {
+                if index < queue.len() {
+                    self.queue = queue;
+                    self.index = index;
+                    self.start_current();
+                }
+            }
+            Command::TogglePause => match self.status {
+                Status::Playing => {
+                    if let Some(output) = &self.output {
+                        output.pause();
+                        self.status = Status::Paused;
+                    }
+                }
+                Status::Paused => {
+                    if let Some(output) = &self.output {
+                        output.resume();
+                        self.status = Status::Playing;
+                    }
+                }
+                Status::Idle => {
+                    if !self.queue.is_empty() {
+                        self.start_current();
+                    }
+                }
+                Status::Loading => {}
+            },
+            Command::Seek(position) => self.seek_to(position),
+            Command::SetVolume(volume) => {
+                self.volume = volume.clamp(0.0, 1.0);
+                if let Some(output) = &mut self.output {
+                    output.set_volume(gain(self.volume));
+                }
+            }
+            Command::Next => {
+                if self.index + 1 < self.queue.len() {
+                    self.index += 1;
+                    self.start_current();
+                }
+            }
+            Command::Previous => {
+                let playing = matches!(self.status, Status::Playing | Status::Paused);
+                if playing && (self.index == 0 || self.position() > RESTART_AFTER) {
+                    self.seek_to(Duration::ZERO);
+                } else if self.index > 0 {
+                    self.index -= 1;
+                    self.start_current();
+                } else if !self.queue.is_empty() && self.status == Status::Idle {
+                    self.start_current();
+                }
+            }
+            Command::Shutdown => {}
+        }
+    }
+
+    /// Menghentikan lagu yang sedang berjalan dan mulai memuat lagu di
+    /// `self.index`.
+    fn start_current(&mut self) {
+        self.halt();
+        let Some(song) = self.queue.get(self.index).cloned() else {
+            self.status = Status::Idle;
+            return;
+        };
+        self.status = Status::Loading;
+        self.trouble = None;
+        self.ended_at = None;
+
+        self.generation += 1;
+        let generation = self.generation;
+        let loader = Arc::clone(&self.loader);
+        let messages = self.messages.clone();
+        let spawned = thread::Builder::new().name("bftx-musik-muat".to_owned()).spawn(move || {
+            let outcome = loader(&song);
+            let _ = messages.send(Message::Loaded { generation, outcome });
+        });
+        if let Err(err) = spawned {
+            self.fail(TroubleKind::Load, err.to_string());
+        }
+    }
+
+    fn loaded(&mut self, generation: u64, outcome: Result<Loaded>) {
+        // Pengguna sudah memilih lagu lain. Hasil ini dibuang; unduhannya
+        // berhenti sendiri saat sumbernya dilepas.
+        if generation != self.generation || self.status != Status::Loading {
+            return;
+        }
+        let loaded = match outcome {
+            Ok(loaded) => loaded,
+            Err(err) => return self.fail(TroubleKind::Load, err.to_string()),
+        };
+        if self.output.is_none() {
+            match Output::open() {
+                Ok(mut output) => {
+                    output.set_volume(gain(self.volume));
+                    self.output = Some(output);
+                }
+                Err(err) => return self.fail(TroubleKind::Device, err.to_string()),
+            }
+        }
+        if let Some(output) = &mut self.output {
+            output.play(loaded.source);
+            self.progress = loaded.progress;
+            self.status = Status::Playing;
+        }
+    }
+
+    fn seek_to(&mut self, position: Duration) {
+        if !matches!(self.status, Status::Playing | Status::Paused) {
+            return;
+        }
+        if self.seek.is_some() {
+            self.queued_seek = Some(position);
+            return;
+        }
+        // Gagal di sini berarti lagunya baru saja berakhir. Pemeriksaan
+        // berkala yang menanganinya.
+        if let Some(output) = &self.output {
+            self.seek = output.begin_seek(position).ok();
+        }
+    }
+
+    /// Pemeriksaan berkala: hasil lompatan dan akhir lagu.
+    fn tick(&mut self) {
+        self.abandoned.retain_mut(|seek| seek.poll(Duration::ZERO).is_none());
+
+        if let Some(seek) = &mut self.seek {
+            // Lompatan yang gagal tidak dilaporkan sendiri. Kalau lagunya ikut
+            // mati, sebabnya terbaca di bawah saat lagu berakhir.
+            if seek.poll(Duration::ZERO).is_some() {
+                self.seek = None;
+                if let Some(position) = self.queued_seek.take() {
+                    self.seek_to(position);
+                }
+            }
+        }
+
+        let finished = self.status == Status::Playing
+            && self.seek.is_none()
+            && self.output.as_ref().is_some_and(Output::is_finished);
+        if !finished {
+            return;
+        }
+
+        let download_error = self.progress.as_ref().and_then(Progress::error);
+        let decode_error = self.output.as_ref().and_then(Output::failure);
+        match download_error.or(decode_error) {
+            Some(detail) => self.fail(TroubleKind::Cut, detail),
+            None if self.index + 1 < self.queue.len() => {
+                self.index += 1;
+                self.start_current();
+            }
+            None => {
+                self.ended_at = self.output.as_ref().and_then(Output::duration);
+                self.halt();
+                self.status = Status::Idle;
+            }
+        }
+    }
+
+    /// Menghentikan lagu dan mencatat sebabnya.
+    fn fail(&mut self, kind: TroubleKind, detail: String) {
+        self.ended_at = Some(self.position());
+        self.halt();
+        self.status = Status::Idle;
+        self.trouble = Some(Trouble { kind, detail });
+    }
+
+    /// Menghentikan lagu yang sedang berjalan, kalau ada.
+    fn halt(&mut self) {
+        // Unduhan dibatalkan sebelum pemutaran dihentikan, supaya utas suara
+        // yang sedang menunggu data langsung terbebas.
+        if let Some(progress) = self.progress.take() {
+            progress.cancel();
+        }
+        if let Some(output) = &self.output {
+            output.stop();
+        }
+        if let Some(seek) = self.seek.take() {
+            self.abandoned.push(seek);
+        }
+        self.queued_seek = None;
+    }
+
+    fn position(&self) -> Duration {
+        match (&self.seek, &self.output, self.status) {
+            // Selagi lompatan berjalan, posisi yang dituju yang ditampilkan.
+            (Some(seek), _, _) => self.queued_seek.unwrap_or(seek.position()),
+            (None, Some(output), Status::Playing | Status::Paused) => output.position(),
+            _ => self.ended_at.unwrap_or(Duration::ZERO),
+        }
+    }
+
+    fn publish(&self) {
+        let song = self.queue.get(self.index).cloned();
+        let playing = matches!(self.status, Status::Playing | Status::Paused);
+        let stated = song.as_ref().and_then(|song| song.duration_secs).map(|secs| Duration::from_secs(u64::from(secs)));
+        let duration = match (&self.output, playing) {
+            (Some(output), true) => output.duration().or(stated),
+            _ => stated,
+        };
+        let downloaded = match (&self.progress, playing) {
+            (Some(progress), _) => {
+                (progress.downloaded_bytes() as f64 / progress.total_bytes().max(1) as f64) as f32
+            }
+            // Berkas di komputer sudah lengkap sejak awal.
+            (None, true) => 1.0,
+            (None, false) => 0.0,
+        };
+        let snapshot = Snapshot {
+            status: self.status,
+            song,
+            index: self.index,
+            queue_len: self.queue.len(),
+            position: self.position(),
+            duration,
+            downloaded,
+            volume: self.volume,
+            trouble: self.trouble.clone(),
+        };
+
+        let mut shared = lock(&self.shared);
+        if *shared != snapshot {
+            *shared = snapshot;
+            drop(shared);
+            (self.on_change)();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_curve() {
+        assert_eq!(gain(0.0), 0.0);
+        assert_eq!(gain(1.0), 1.0);
+        assert_eq!(gain(0.5), 0.25);
+        assert_eq!(gain(-1.0), 0.0);
+        assert_eq!(gain(7.0), 1.0);
+    }
+
+    #[test]
+    fn neighbours_in_queue() {
+        let mut snapshot = Snapshot::default();
+        assert!(!snapshot.has_next() && !snapshot.has_previous());
+        snapshot.queue_len = 3;
+        assert!(snapshot.has_next() && !snapshot.has_previous());
+        snapshot.index = 2;
+        assert!(!snapshot.has_next() && snapshot.has_previous());
+    }
+}

@@ -266,7 +266,7 @@ fn play(options: &Options) -> Outcome {
     let (source, progress) = engine.open_audio(&resolved)?;
     // Dibulatkan, supaya sama dengan durasi yang ditampilkan YouTube.
     let total = source.duration().map(|total| total.as_secs_f64().round() as u64);
-    let output = Output::open()?;
+    let mut output = Output::open()?;
     output.set_volume(f32::from(options.volume) / 100.0);
     output.play(source);
     println!("Suara siap  : {} ms setelah alamat didapat", opened.elapsed().as_millis());
@@ -283,7 +283,7 @@ fn play(options: &Options) -> Outcome {
         loop {
             match lines.try_recv() {
                 Ok(line) => {
-                    if let Action::Quit = handle_line(&output, &line) {
+                    if let Action::Quit = handle_line(&mut output, &line) {
                         stopped = true;
                         break 'playing;
                     }
@@ -333,7 +333,7 @@ enum Action {
 }
 
 /// Menjalankan satu baris perintah yang diketik saat lagu diputar.
-fn handle_line(output: &Output, line: &str) -> Action {
+fn handle_line(output: &mut Output, line: &str) -> Action {
     let mut words = line.split_whitespace();
     match (words.next(), words.next()) {
         (None, _) => {}

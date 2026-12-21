@@ -1,0 +1,192 @@
+//! Uji pengendali pemutar dengan berkas audio di komputer.
+//!
+//! Butuh perangkat suara dan sebuah berkas M4A berisi AAC yang panjangnya
+//! lebih dari dua menit, jadi tidak ikut `cargo test` biasa:
+//!
+//! ```text
+//! BFTX_MUSIK_UJI_AUDIO=/letak/lagu.m4a cargo test -p bftx-musik-core --test pemutar -- --ignored
+//! ```
+//!
+//! Volumenya nol sejak sebelum lagu pertama. Tidak ada suara yang keluar.
+
+use std::fs::File;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use bftx_musik_core::Error;
+use bftx_musik_core::decode::AudioSource;
+use bftx_musik_core::model::Song;
+use bftx_musik_core::player::{Loaded, Loader, Player, Snapshot, Status, TroubleKind};
+
+const ENV_AUDIO: &str = "BFTX_MUSIK_UJI_AUDIO";
+/// ID lagu yang sengaja gagal dimuat.
+const BROKEN: &str = "rusak";
+
+fn song(id: &str) -> Song {
+    Song {
+        video_id: id.to_owned(),
+        title: format!("Lagu {id}"),
+        artists: Vec::new(),
+        album: None,
+        duration_secs: None,
+        thumbnail: None,
+        explicit: false,
+    }
+}
+
+fn loader(path: PathBuf) -> Loader {
+    Arc::new(move |song: &Song| {
+        if song.video_id == BROKEN {
+            return Err(Error::NoAudioFormat);
+        }
+        let source = AudioSource::open(Box::new(File::open(&path)?))?;
+        Ok(Loaded { source, progress: None })
+    })
+}
+
+/// Menunggu sampai keadaan pemutar memenuhi `wanted`.
+fn wait_for(player: &Player, what: &str, wanted: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let started = Instant::now();
+    loop {
+        let snapshot = player.snapshot();
+        if wanted(&snapshot) {
+            return snapshot;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "tidak kunjung {what}: {snapshot:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn playing(index: usize) -> impl Fn(&Snapshot) -> bool {
+    move |snapshot| snapshot.status == Status::Playing && snapshot.index == index
+}
+
+#[test]
+#[ignore = "butuh perangkat suara dan berkas audio, lihat keterangan di atas berkas ini"]
+fn plays_a_queue_from_local_files() {
+    let path = PathBuf::from(std::env::var(ENV_AUDIO).expect("isi BFTX_MUSIK_UJI_AUDIO dengan letak berkas M4A"));
+    let changes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&changes);
+    let player = Player::start(loader(path), move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let queue = vec![song("satu"), song("dua")];
+
+    // Senyap dulu, baru putar.
+    player.set_volume(0.0);
+    wait_for(&player, "senyap", |snapshot| snapshot.volume == 0.0);
+    player.play(queue.clone(), 0);
+    let started = wait_for(&player, "memutar lagu pertama", playing(0));
+    let total = started.duration.expect("panjang lagu terbaca dari berkas");
+    assert!(total > Duration::from_secs(120), "berkas uji terlalu pendek: {total:?}");
+    assert_eq!(started.song.as_ref().map(|song| song.video_id.as_str()), Some("satu"));
+    assert_eq!((started.queue_len, started.downloaded, started.trouble.clone()), (2, 1.0, None));
+    assert!(started.has_next() && !started.has_previous());
+
+    // Posisi berjalan mengikuti waktu.
+    thread::sleep(Duration::from_millis(600));
+    let position = player.snapshot().position;
+    assert!(position > Duration::from_millis(300) && position < Duration::from_millis(1500), "posisi {position:?}");
+
+    // Jeda menahan posisi, lanjut menjalankannya lagi.
+    player.toggle_pause();
+    let paused = wait_for(&player, "terjeda", |snapshot| snapshot.status == Status::Paused);
+    thread::sleep(Duration::from_millis(400));
+    let still = player.snapshot().position;
+    assert!(still.abs_diff(paused.position) < Duration::from_millis(60), "bergerak saat jeda: {still:?}");
+    player.seek(Duration::from_secs(60));
+    wait_for(&player, "lompat saat jeda", |snapshot| snapshot.position.as_secs() == 60);
+    assert_eq!(player.snapshot().status, Status::Paused);
+    player.toggle_pause();
+    wait_for(&player, "lanjut", |snapshot| snapshot.status == Status::Playing && snapshot.position.as_secs() >= 60);
+
+    // Lompat maju, lalu beberapa lompatan beruntun: yang terakhir yang berlaku.
+    player.seek(Duration::from_secs(100));
+    wait_for(&player, "lompat ke 1:40", |snapshot| snapshot.position.as_secs() == 100);
+    for seconds in [10, 20, 30, 40, 90] {
+        player.seek(Duration::from_secs(seconds));
+    }
+    wait_for(&player, "lompat beruntun", |snapshot| snapshot.position.as_secs() == 90);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(player.snapshot().position.as_secs(), 90, "lompatan lama tidak boleh menimpa yang terakhir");
+
+    // Sebelumnya, saat lagu sudah berjalan lama, mengulang lagu itu.
+    player.previous();
+    let restarted = wait_for(&player, "mengulang dari awal", |snapshot| snapshot.position < Duration::from_secs(2));
+    assert_eq!((restarted.index, restarted.status), (0, Status::Playing));
+
+    // Berikutnya dan sebelumnya berpindah lagu.
+    player.next();
+    let second = wait_for(&player, "memutar lagu kedua", playing(1));
+    assert_eq!(second.song.as_ref().map(|song| song.video_id.as_str()), Some("dua"));
+    assert!(!second.has_next() && second.has_previous());
+    player.next();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(player.snapshot().index, 1, "tidak ada lagu sesudah yang terakhir");
+    player.previous();
+    wait_for(&player, "kembali ke lagu pertama", playing(0));
+
+    // Lagu yang habis disusul lagu berikutnya.
+    player.seek(total - Duration::from_millis(700));
+    let followed = wait_for(&player, "pindah sendiri ke lagu kedua", playing(1));
+    assert!(followed.position < Duration::from_secs(2));
+
+    // Lagu terakhir yang habis membuat pemutar diam di akhir lagu, tanpa galat.
+    player.seek(total - Duration::from_millis(700));
+    let ended = wait_for(&player, "diam setelah lagu terakhir", |snapshot| snapshot.status == Status::Idle);
+    assert_eq!((ended.index, ended.trouble.clone()), (1, None));
+    assert!(ended.position.abs_diff(total) < Duration::from_millis(50), "posisi akhir {:?}", ended.position);
+    assert!(ended.song.is_some(), "lagu terakhir tetap ditampilkan");
+
+    // Tombol putar saat diam mengulang lagu terakhir.
+    player.toggle_pause();
+    let replayed = wait_for(&player, "mengulang lagu terakhir", playing(1));
+    assert!(replayed.position < Duration::from_secs(2));
+
+    // Lompat melewati akhir lagu mengakhiri lagunya.
+    player.seek(total + Duration::from_secs(500));
+    wait_for(&player, "diam setelah lompat melewati akhir", |snapshot| snapshot.status == Status::Idle);
+
+    // Memilih lagu berkali-kali dengan cepat: yang terakhir yang diputar.
+    for index in [0, 1, 0, 1, 0] {
+        player.play(queue.clone(), index);
+    }
+    wait_for(&player, "memutar pilihan terakhir", playing(0));
+    thread::sleep(Duration::from_millis(500));
+    let settled = player.snapshot();
+    assert_eq!((settled.index, settled.status), (0, Status::Playing));
+    assert!(settled.position < Duration::from_secs(2));
+
+    // Lagu yang gagal dimuat menghentikan pemutar dan sebabnya tercatat.
+    player.play(vec![song(BROKEN), song("satu")], 0);
+    let failed = wait_for(&player, "melaporkan gagal muat", |snapshot| snapshot.trouble.is_some());
+    assert_eq!(failed.status, Status::Idle);
+    assert_eq!(failed.trouble.as_ref().map(|trouble| trouble.kind), Some(TroubleKind::Load));
+    assert_eq!(failed.position, Duration::ZERO);
+
+    // Lagu sesudahnya tetap bisa diputar, dan galatnya hilang.
+    player.next();
+    let recovered = wait_for(&player, "memutar setelah gagal", playing(1));
+    assert_eq!(recovered.trouble, None);
+
+    // Volume tercatat dan tetap nol untuk lagu baru.
+    assert_eq!(recovered.volume, 0.0);
+    assert!(changes.load(Ordering::Relaxed) > 20, "perubahan keadaan harus dikabarkan");
+
+    // Menutup pemutar menghentikan utasnya.
+    let token = Arc::new(());
+    let held = Arc::clone(&token);
+    let short_lived = Player::start(loader(PathBuf::new()), move || {
+        let _ = &held;
+    });
+    drop(short_lived);
+    let started = Instant::now();
+    while Arc::strong_count(&token) > 1 {
+        assert!(started.elapsed() < Duration::from_secs(5), "utas pengendali tidak berhenti");
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(player);
+}

@@ -1,5 +1,5 @@
-//! Mesin BFTX Musik: pencarian, alamat audio, aliran, dekode, dan keluaran
-//! suara. Antarmuka apa pun (baris perintah sekarang, jendela nanti) hanya
+//! Mesin BFTX Musik: pencarian, alamat audio, aliran, dekode, keluaran suara,
+//! dan pengendali pemutar. Antarmuka apa pun (baris perintah, jendela) hanya
 //! memanggil apa yang ada di sini.
 
 pub mod decode;
@@ -8,6 +8,7 @@ pub mod http;
 pub mod innertube;
 pub mod model;
 pub mod output;
+pub mod player;
 pub mod stream;
 pub mod ytdlp;
 
