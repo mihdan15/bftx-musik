@@ -1,0 +1,232 @@
+//! Klien InnerTube, API yang dipakai situs dan aplikasi YouTube sendiri.
+//!
+//! Dua klien dipakai. Pencarian memakai klien web YouTube Music (`WEB_REMIX`)
+//! karena hanya klien itu yang mengembalikan hasil berbentuk lagu, album, dan
+//! penyanyi. Alamat audio memakai klien visionOS karena jawabannya memuat
+//! alamat yang langsung bisa diambil, tanpa tanda tangan yang harus dipecahkan
+//! dengan menjalankan JavaScript pemutar YouTube.
+
+mod player;
+mod search;
+
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use ureq::Agent;
+
+use crate::error::{Error, Result};
+use crate::http::UA_WEB;
+use crate::model::{Resolved, Song, is_video_id};
+
+pub use player::{parse_formats, parse_player};
+pub use search::parse_search_songs;
+
+const MUSIC_API: &str = "https://music.youtube.com/youtubei/v1";
+const YOUTUBE_API: &str = "https://www.youtube.com/youtubei/v1";
+
+/// Saringan "Lagu" pada pencarian YouTube Music.
+const FILTER_SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
+
+const VISIONOS_NAME: &str = "VISIONOS";
+const VISIONOS_NAME_ID: &str = "101";
+const VISIONOS_VERSION: &str = "1.02";
+
+/// User-Agent klien visionOS. Alamat audio dari klien ini harus diambil dengan
+/// User-Agent yang sama.
+pub const UA_VISIONOS: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+/// Klien InnerTube tanpa login.
+pub struct Client {
+    agent: Agent,
+    hl: String,
+    gl: String,
+    /// Pengenal pengunjung anonim dari YouTube. Diisi oleh jawaban pertama
+    /// `player` dan dipakai ulang selama aplikasi berjalan.
+    visitor: Mutex<Option<String>>,
+}
+
+impl Client {
+    pub fn new(agent: Agent) -> Client {
+        Client { agent, hl: "id".to_owned(), gl: "ID".to_owned(), visitor: Mutex::new(None) }
+    }
+
+    /// Mengganti bahasa (`hl`) dan negara (`gl`) yang dikirim ke YouTube.
+    pub fn with_locale(mut self, hl: &str, gl: &str) -> Client {
+        self.hl = hl.to_owned();
+        self.gl = gl.to_owned();
+        self
+    }
+
+    /// Mencari lagu di YouTube Music.
+    pub fn search_songs(&self, query: &str) -> Result<Vec<Song>> {
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": web_remix_version(),
+                    "hl": self.hl,
+                    "gl": self.gl,
+                }
+            },
+            "query": query,
+            "params": FILTER_SONGS,
+        });
+        let headers = [("User-Agent", UA_WEB), ("Origin", "https://music.youtube.com")];
+        let url = format!("{MUSIC_API}/search?prettyPrint=false");
+        let answer = self.post(&url, &headers, &body, "pencarian")?;
+        Ok(parse_search_songs(&answer))
+    }
+
+    /// Meminta alamat audio sebuah lagu.
+    ///
+    /// YouTube menolak permintaan yang tidak membawa `visitorData` yang
+    /// dikenalnya dengan status `LOGIN_REQUIRED`, tetapi jawaban penolakan itu
+    /// membawa `visitorData` baru. Permintaan kedua dengan nilai itu diterima.
+    /// Jadi permintaan pertama sejak aplikasi dibuka butuh dua kali jalan,
+    /// sesudahnya satu kali.
+    pub fn player(&self, video_id: &str) -> Result<Resolved> {
+        if !is_video_id(video_id) {
+            return Err(Error::BadVideoId(video_id.to_owned()));
+        }
+
+        let known = self.visitor();
+        let mut answer = self.player_request(video_id, known.as_deref())?;
+
+        if playability_status(&answer) == Some("LOGIN_REQUIRED") {
+            let fresh = answer
+                .pointer("/responseContext/visitorData")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(fresh) = fresh {
+                if known.as_deref() != Some(fresh.as_str()) {
+                    answer = self.player_request(video_id, Some(fresh.as_str()))?;
+                    self.set_visitor(Some(fresh));
+                }
+            }
+        }
+
+        parse_player(&answer, video_id)
+    }
+
+    fn player_request(&self, video_id: &str, visitor: Option<&str>) -> Result<Value> {
+        let mut client = json!({
+            "clientName": VISIONOS_NAME,
+            "clientVersion": VISIONOS_VERSION,
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "userAgent": UA_VISIONOS,
+            "hl": self.hl,
+            "gl": self.gl,
+        });
+        let mut headers = vec![
+            ("User-Agent", UA_VISIONOS),
+            ("X-YouTube-Client-Name", VISIONOS_NAME_ID),
+            ("X-YouTube-Client-Version", VISIONOS_VERSION),
+            ("Origin", "https://www.youtube.com"),
+        ];
+        if let Some(visitor) = visitor {
+            client["visitorData"] = Value::from(visitor);
+            headers.push(("X-Goog-Visitor-Id", visitor));
+        }
+        let body = json!({
+            "context": { "client": client },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        let url = format!("{YOUTUBE_API}/player?prettyPrint=false");
+        self.post(&url, &headers, &body, "alamat audio")
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &Value,
+        what: &'static str,
+    ) -> Result<Value> {
+        let mut request = self.agent.post(url);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut response = request.send_json(body)?;
+        let code = response.status().as_u16();
+        if code != 200 {
+            return Err(Error::Status { code, what });
+        }
+        Ok(response.body_mut().read_json::<Value>()?)
+    }
+
+    fn visitor(&self) -> Option<String> {
+        self.visitor.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    fn set_visitor(&self, visitor: Option<String>) {
+        *self.visitor.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = visitor;
+    }
+}
+
+fn playability_status(answer: &Value) -> Option<&str> {
+    answer.pointer("/playabilityStatus/status").and_then(Value::as_str)
+}
+
+/// Versi klien web YouTube Music berbentuk `1.TTTTBBHH.01.00`. Server menerima
+/// tanggal hari ini (UTC), jadi nomor ini tidak perlu diperbarui lewat rilis
+/// aplikasi.
+fn web_remix_version() -> String {
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+    format!("1.{year:04}{month:02}{day:02}.01.00")
+}
+
+/// Tanggal kalender dari jumlah hari sejak 1 Januari 1970, dengan algoritma
+/// `civil_from_days` Howard Hinnant.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        assert_eq!(civil_from_days(11_017), (2000, 3, 1));
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+        assert_eq!(civil_from_days(20_808), (2026, 12, 21));
+        assert_eq!(civil_from_days(20_819), (2027, 1, 1));
+        assert_eq!(civil_from_days(47_541), (2100, 3, 1));
+    }
+
+    #[test]
+    fn client_version_shape() {
+        let version = web_remix_version();
+        let parts: Vec<&str> = version.split('.').collect();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0], "1");
+        assert_eq!(parts[1].len(), 8);
+        assert!(parts[1].bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(&parts[2..], ["01", "00"]);
+    }
+
+    #[test]
+    fn rejects_bad_video_id_without_network() {
+        let client = Client::new(crate::http::new_agent());
+        assert!(matches!(client.player("bukan id"), Err(Error::BadVideoId(_))));
+    }
+}

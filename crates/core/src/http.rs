@@ -1,0 +1,35 @@
+//! Klien HTTP bersama untuk seluruh mesin.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ureq::Agent;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+/// User-Agent peramban desktop, dipakai untuk music.youtube.com.
+pub const UA_WEB: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// Membuat klien HTTP. Klien ini murah untuk disalin dan aman dipakai dari
+/// beberapa utas sekaligus; koneksi yang sudah terbuka dipakai ulang.
+///
+/// Status 4xx dan 5xx tidak dijadikan galat di sini. Pemanggil yang memeriksa
+/// status, karena artinya berbeda untuk tiap permintaan (403 pada alamat audio
+/// berarti alamatnya kedaluwarsa, misalnya).
+pub fn new_agent() -> Agent {
+    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(crypto)
+        .build();
+
+    Agent::config_builder()
+        .tls_config(tls)
+        .https_only(true)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_recv_body(Some(Duration::from_secs(60)))
+        .build()
+        .new_agent()
+}

@@ -1,0 +1,340 @@
+//! Dekode audio dengan symphonia, dalam bentuk yang bisa langsung diputar
+//! rodio.
+//!
+//! Dekoder bawaan rodio 0.23 tidak dipakai. Ia masih memakai symphonia 0.5,
+//! yang memindai semua kotak tingkat atas berkas MP4 sebelum mulai memutar.
+//! Untuk berkas yang diambil dari jaringan, itu berarti seluruh lagu harus
+//! terunduh dulu. symphonia 0.6 mulai memutar begitu kepala berkas terbaca.
+
+use std::num::NonZero;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rodio::source::SeekError;
+use rodio::{ChannelCount, SampleRate, Source};
+use serde::Serialize;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::{Time, TimeBase, Timestamp};
+
+use crate::error::{Error, Result};
+
+const STEREO: ChannelCount = NonZero::new(2).unwrap();
+const RATE_44K: SampleRate = NonZero::new(44_100).unwrap();
+
+/// Satu lagu yang sedang didekode. Menghasilkan sampel `f32` berselang-seling
+/// antar kanal.
+pub struct AudioSource {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track_id: u32,
+    time_base: Option<TimeBase>,
+    total: Option<Duration>,
+    channels: ChannelCount,
+    sample_rate: SampleRate,
+    /// Sampel hasil dekode paket terakhir.
+    samples: Vec<f32>,
+    /// Indeks sampel berikutnya di `samples`.
+    cursor: usize,
+    ended: bool,
+    /// Galat yang menghentikan dekode sebelum akhir lagu.
+    failure: Option<String>,
+}
+
+impl AudioSource {
+    /// Membuka sumber audio berwadah MP4 dan mendekode paket pertamanya.
+    pub fn open(source: Box<dyn MediaSource>) -> Result<AudioSource> {
+        let stream = MediaSourceStream::new(source, Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension("m4a");
+        let format = symphonia::default::get_probe()
+            .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
+            .map_err(decode_error)?;
+
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or_else(|| Error::Decode("berkas tidak punya trek audio".to_owned()))?;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|params| params.audio())
+            .ok_or_else(|| Error::Decode("kodek trek audio tidak dikenal".to_owned()))?;
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())
+            .map_err(decode_error)?;
+
+        let track_id = track.id;
+        let time_base = track.time_base;
+        let total = match (track.time_base, track.duration) {
+            (Some(base), Some(ticks)) => base
+                .calc_duration(ticks)
+                .map(|time| Duration::from_secs_f64(time.as_secs_f64().max(0.0))),
+            _ => None,
+        };
+        let sample_rate = params.sample_rate.and_then(NonZero::new).unwrap_or(RATE_44K);
+        let channels = params
+            .channels
+            .as_ref()
+            .and_then(|channels| u16::try_from(channels.count()).ok())
+            .and_then(NonZero::new)
+            .unwrap_or(STEREO);
+
+        let mut source = AudioSource {
+            format,
+            decoder,
+            track_id,
+            time_base,
+            total,
+            channels,
+            sample_rate,
+            samples: Vec::new(),
+            cursor: 0,
+            ended: false,
+            failure: None,
+        };
+
+        // Paket pertama didekode sekarang supaya jumlah kanal dan laju sampel
+        // yang dilaporkan berasal dari audio yang sebenarnya.
+        if !source.refill() {
+            let reason = source.failure.take().unwrap_or_else(|| "tidak ada audio di dalamnya".to_owned());
+            return Err(Error::Decode(reason));
+        }
+        Ok(source)
+    }
+
+    /// Panjang lagu menurut kepala berkas.
+    pub fn duration(&self) -> Option<Duration> {
+        self.total
+    }
+
+    /// Galat yang menghentikan dekode sebelum akhir lagu, kalau ada.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    /// Mendekode sampai habis dan menghitung hasilnya. Tidak ada suara yang
+    /// keluar; ini untuk memeriksa jalur audio tanpa perangkat suara.
+    pub fn measure(mut self) -> DecodeReport {
+        let channels = self.channels.get();
+        let sample_rate = self.sample_rate.get();
+        let stated_seconds = self.total.map(|total| total.as_secs_f64());
+
+        let mut count: u64 = 0;
+        let mut peak: f32 = 0.0;
+        let mut squares: f64 = 0.0;
+        for sample in &mut self {
+            count += 1;
+            peak = peak.max(sample.abs());
+            squares += f64::from(sample) * f64::from(sample);
+        }
+
+        let frames = count / u64::from(channels);
+        DecodeReport {
+            channels,
+            sample_rate,
+            frames,
+            seconds: frames as f64 / f64::from(sample_rate),
+            stated_seconds,
+            peak,
+            rms: if count == 0 { 0.0 } else { (squares / count as f64).sqrt() as f32 },
+            failure: self.failure,
+        }
+    }
+
+    /// Mendekode paket berikutnya ke `samples`. `false` berarti lagu habis
+    /// atau dekode gagal; kalau gagal, `failure` terisi.
+    fn refill(&mut self) -> bool {
+        self.samples.clear();
+        self.cursor = 0;
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => return false,
+                Err(err) => {
+                    self.failure = Some(err.to_string());
+                    return false;
+                }
+            };
+            if packet.track_id != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    if decoded.frames() == 0 {
+                        continue;
+                    }
+                    let spec = decoded.spec();
+                    if let Some(rate) = NonZero::new(spec.rate()) {
+                        self.sample_rate = rate;
+                    }
+                    let count = u16::try_from(spec.channels().count()).ok().and_then(NonZero::new);
+                    if let Some(count) = count {
+                        self.channels = count;
+                    }
+                    decoded.copy_to_vec_interleaved(&mut self.samples);
+                    return true;
+                }
+                // Paket rusak dilewati; lagu lanjut dari paket berikutnya.
+                Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => continue,
+                Err(err) => {
+                    self.failure = Some(err.to_string());
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+impl Iterator for AudioSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.cursor >= self.samples.len() {
+            if self.ended || !self.refill() {
+                self.ended = true;
+                return None;
+            }
+        }
+        let sample = self.samples[self.cursor];
+        self.cursor += 1;
+        Some(sample)
+    }
+}
+
+impl Source for AudioSource {
+    /// Jumlah kanal dan laju sampel tidak berubah di tengah lagu, jadi satu
+    /// rentang berlaku sampai lagu habis.
+    fn current_span_len(&self) -> Option<usize> {
+        if self.ended { Some(0) } else { None }
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.total
+    }
+
+    fn try_seek(&mut self, position: Duration) -> std::result::Result<(), SeekError> {
+        let target = match self.total {
+            Some(total) if position > total => total,
+            _ => position,
+        };
+        let time = Time::try_from_secs_f64(target.as_secs_f64())
+            .ok_or_else(|| seek_error("posisi di luar jangkauan"))?;
+
+        // Lompatan bisa diminta di tengah satu bingkai. Kanal yang sedang
+        // giliran dicatat supaya urutan kanal tidak tertukar sesudahnya.
+        let channels = usize::from(self.channels.get());
+        let pending_channel = self.cursor % channels;
+
+        let landed = self
+            .format
+            .seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) })
+            .map_err(|err| seek_error(&err.to_string()))?;
+        self.decoder.reset();
+        self.samples.clear();
+        self.cursor = 0;
+        self.ended = false;
+        self.failure = None;
+
+        // Demuxer mendarat di awal paket sebelum posisi yang diminta. Sampel
+        // di antaranya dibuang supaya pemutaran mulai tepat di posisi itu.
+        let behind = landed.required_ts.get().saturating_sub(landed.actual_ts.get()).max(0);
+        let skip_seconds = self
+            .time_base
+            .and_then(|base| base.calc_time(Timestamp::new(behind)))
+            .map(|time| time.as_secs_f64())
+            .unwrap_or(0.0);
+        let skip_frames = (skip_seconds * f64::from(self.sample_rate.get())).round() as usize;
+        for _ in 0..skip_frames * channels + pending_channel {
+            if self.next().is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Hasil mendekode seluruh lagu tanpa memutarnya.
+#[derive(Debug, Clone, Serialize)]
+pub struct DecodeReport {
+    pub channels: u16,
+    pub sample_rate: u32,
+    /// Jumlah bingkai. Satu bingkai berisi satu sampel untuk tiap kanal.
+    pub frames: u64,
+    /// Panjang audio yang benar-benar terdekode.
+    pub seconds: f64,
+    /// Panjang menurut kepala berkas.
+    pub stated_seconds: Option<f64>,
+    /// Sampel paling keras, 1.0 berarti penuh.
+    pub peak: f32,
+    /// Kekerasan rata-rata (akar rata-rata kuadrat).
+    pub rms: f32,
+    /// Galat yang menghentikan dekode sebelum akhir lagu.
+    pub failure: Option<String>,
+}
+
+impl DecodeReport {
+    /// Benar kalau dekode selesai tanpa galat, ada suaranya, dan panjangnya
+    /// cocok dengan kepala berkas (selisih di bawah satu detik).
+    pub fn passed(&self) -> bool {
+        let length_ok = self.stated_seconds.is_none_or(|stated| (stated - self.seconds).abs() < 1.0);
+        self.failure.is_none() && self.frames > 0 && self.peak > 0.001 && length_ok
+    }
+}
+
+fn decode_error(err: SymphoniaError) -> Error {
+    Error::Decode(err.to_string())
+}
+
+fn seek_error(message: &str) -> SeekError {
+    SeekError::Other(Arc::new(std::io::Error::other(message.to_owned())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report() -> DecodeReport {
+        DecodeReport {
+            channels: 2,
+            sample_rate: 44_100,
+            frames: 44_100 * 197,
+            seconds: 197.0,
+            stated_seconds: Some(196.56),
+            peak: 0.9,
+            rms: 0.2,
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn good_report_passes() {
+        assert!(report().passed());
+        assert!(DecodeReport { stated_seconds: None, ..report() }.passed());
+    }
+
+    #[test]
+    fn bad_reports_fail() {
+        assert!(!DecodeReport { failure: Some("putus".to_owned()), ..report() }.passed());
+        assert!(!DecodeReport { frames: 0, ..report() }.passed());
+        assert!(!DecodeReport { peak: 0.0, ..report() }.passed(), "senyap total berarti dekode salah");
+        assert!(!DecodeReport { seconds: 60.0, ..report() }.passed(), "lagu terpotong");
+    }
+
+    #[test]
+    fn garbage_is_not_audio() {
+        let garbage = std::io::Cursor::new(vec![0x42u8; 4096]);
+        assert!(matches!(AudioSource::open(Box::new(garbage)), Err(Error::Decode(_))));
+    }
+}

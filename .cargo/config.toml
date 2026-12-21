@@ -1,0 +1,4 @@
+# `cargo musik <perintah>` menjalankan alat baris perintah, misalnya:
+#   cargo musik cari hindia evaluasi
+[alias]
+musik = "run --quiet --package bftx-musik-cli --"

@@ -1,0 +1,7 @@
+/target/
+/tools/
+*.m4a
+*.webm
+*.opus
+*.wav
+.env

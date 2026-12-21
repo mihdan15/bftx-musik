@@ -1,0 +1,197 @@
+{
+ "playabilityStatus": {
+  "status": "OK",
+  "playableInEmbed": true
+ },
+ "streamingData": {
+  "expiresInSeconds": "21540",
+  "adaptiveFormats": [
+   {
+    "itag": 134,
+    "url": "https://rr1---sn-contoh.googlevideo.com/videoplayback?expire=1797842368&itag=134&mime=video%2Fmp4&clen=266486&c=VISIONOS",
+    "mimeType": "video/mp4; codecs=\"avc1.4D4015\"",
+    "bitrate": 12003,
+    "width": 360,
+    "height": 360,
+    "initRange": {
+     "start": "0",
+     "end": "740"
+    },
+    "indexRange": {
+     "start": "741",
+     "end": "1108"
+    },
+    "lastModified": "1762018624643330",
+    "contentLength": "266486",
+    "quality": "medium",
+    "fps": 25,
+    "qualityLabel": "360p",
+    "projectionType": "RECTANGULAR",
+    "averageBitrate": 10848,
+    "highReplication": true,
+    "approxDurationMs": "196520",
+    "qualityOrdinal": "QUALITY_ORDINAL_360P"
+   },
+   {
+    "itag": 139,
+    "url": "https://rr1---sn-contoh.googlevideo.com/videoplayback?expire=1797842368&itag=139&mime=audio%2Fmp4&clen=1201133&c=VISIONOS",
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+    "bitrate": 50495,
+    "initRange": {
+     "start": "0",
+     "end": "767"
+    },
+    "indexRange": {
+     "start": "768",
+     "end": "1039"
+    },
+    "lastModified": "1762018424501507",
+    "contentLength": "1201133",
+    "quality": "tiny",
+    "projectionType": "RECTANGULAR",
+    "averageBitrate": 48886,
+    "audioQuality": "AUDIO_QUALITY_LOW",
+    "approxDurationMs": "196558",
+    "audioSampleRate": "22050",
+    "audioChannels": 2,
+    "loudnessDb": 6.87,
+    "trackAbsoluteLoudnessLkfs": -7.13,
+    "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN"
+   },
+   {
+    "itag": 140,
+    "url": "https://rr1---sn-contoh.googlevideo.com/videoplayback?expire=1797842368&itag=140&mime=audio%2Fmp4&clen=3184040&c=VISIONOS",
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "bitrate": 131099,
+    "initRange": {
+     "start": "0",
+     "end": "758"
+    },
+    "indexRange": {
+     "start": "759",
+     "end": "1030"
+    },
+    "lastModified": "1762018424500613",
+    "contentLength": "3184040",
+    "quality": "tiny",
+    "projectionType": "RECTANGULAR",
+    "averageBitrate": 129591,
+    "highReplication": true,
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "approxDurationMs": "196558",
+    "audioSampleRate": "44100",
+    "audioChannels": 2,
+    "loudnessDb": 6.87,
+    "trackAbsoluteLoudnessLkfs": -7.13,
+    "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN"
+   },
+   {
+    "itag": 249,
+    "url": "https://rr1---sn-contoh.googlevideo.com/videoplayback?expire=1797842368&itag=249&mime=audio%2Fwebm&clen=1233680&c=VISIONOS",
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 53833,
+    "initRange": {
+     "start": "0",
+     "end": "258"
+    },
+    "indexRange": {
+     "start": "259",
+     "end": "594"
+    },
+    "lastModified": "1762018466030297",
+    "contentLength": "1233680",
+    "quality": "tiny",
+    "projectionType": "RECTANGULAR",
+    "averageBitrate": 50205,
+    "audioQuality": "AUDIO_QUALITY_LOW",
+    "approxDurationMs": "196581",
+    "audioSampleRate": "48000",
+    "audioChannels": 2,
+    "loudnessDb": 6.87,
+    "trackAbsoluteLoudnessLkfs": -7.13,
+    "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN"
+   },
+   {
+    "itag": 250,
+    "url": "https://rr1---sn-contoh.googlevideo.com/videoplayback?expire=1797842368&itag=250&mime=audio%2Fwebm&clen=1636884&c=VISIONOS",
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 71202,
+    "initRange": {
+     "start": "0",
+     "end": "258"
+    },
+    "indexRange": {
+     "start": "259",
+     "end": "595"
+    },
+    "lastModified": "1762018460001340",
+    "contentLength": "1636884",
+    "quality": "tiny",
+    "projectionType": "RECTANGULAR",
+    "averageBitrate": 66614,
+    "audioQuality": "AUDIO_QUALITY_LOW",
+    "approxDurationMs": "196581",
+    "audioSampleRate": "48000",
+    "audioChannels": 2,
+    "loudnessDb": 6.87,
+    "trackAbsoluteLoudnessLkfs": -7.13,
+    "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN"
+   },
+   {
+    "itag": 251,
+    "url": "https://rr1---sn-contoh.googlevideo.com/videoplayback?expire=1797842368&itag=251&mime=audio%2Fwebm&clen=3271541&c=VISIONOS",
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 145630,
+    "initRange": {
+     "start": "0",
+     "end": "258"
+    },
+    "indexRange": {
+     "start": "259",
+     "end": "595"
+    },
+    "lastModified": "1762018460006539",
+    "contentLength": "3271541",
+    "quality": "tiny",
+    "projectionType": "RECTANGULAR",
+    "averageBitrate": 133137,
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "approxDurationMs": "196581",
+    "audioSampleRate": "48000",
+    "audioChannels": 2,
+    "loudnessDb": 6.87,
+    "trackAbsoluteLoudnessLkfs": -7.13,
+    "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN"
+   }
+  ],
+  "aspectRatio": 1
+ },
+ "videoDetails": {
+  "videoId": "_BJpBN9ZReQ",
+  "title": "Evaluasi",
+  "lengthSeconds": "197",
+  "channelId": "UCzhVLh7xVyH3MpqO_KY6SYg",
+  "isOwnerViewing": false,
+  "isCrawlable": true,
+  "thumbnail": {
+   "thumbnails": [
+    {
+     "url": "https://i.ytimg.com/vi/_BJpBN9ZReQ/mqdefault.jpg",
+     "width": 320,
+     "height": 180
+    },
+    {
+     "url": "https://i.ytimg.com/vi/_BJpBN9ZReQ/hq720.jpg",
+     "width": 1280,
+     "height": 720
+    }
+   ]
+  },
+  "allowRatings": true,
+  "author": "Hindia - Topic",
+  "isPrivate": false,
+  "isUnpluggedCorpus": false,
+  "isLiveContent": false,
+  "isTvfilmVideo": false
+ }
+}

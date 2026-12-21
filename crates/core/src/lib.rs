@@ -1,0 +1,93 @@
+//! Mesin BFTX Musik: pencarian, alamat audio, aliran, dekode, dan keluaran
+//! suara. Antarmuka apa pun (baris perintah sekarang, jendela nanti) hanya
+//! memanggil apa yang ada di sini.
+
+pub mod decode;
+pub mod error;
+pub mod http;
+pub mod innertube;
+pub mod model;
+pub mod output;
+pub mod stream;
+pub mod ytdlp;
+
+use std::path::{Path, PathBuf};
+
+use ureq::Agent;
+
+pub use crate::error::{Error, Result};
+
+use crate::decode::AudioSource;
+use crate::model::{Resolved, Song};
+use crate::stream::{Progress, RangeReader};
+
+/// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
+pub struct Engine {
+    agent: Agent,
+    innertube: innertube::Client,
+    ytdlp: Option<PathBuf>,
+}
+
+impl Engine {
+    /// Membuat mesin dengan yt-dlp yang ditemukan di komputer ini, kalau ada.
+    pub fn new() -> Engine {
+        let agent = http::new_agent();
+        Engine { innertube: innertube::Client::new(agent.clone()), agent, ytdlp: ytdlp::find() }
+    }
+
+    /// Letak yt-dlp yang dipakai sebagai jalur cadangan.
+    pub fn ytdlp_path(&self) -> Option<&Path> {
+        self.ytdlp.as_deref()
+    }
+
+    /// Mencari lagu di YouTube Music.
+    pub fn search_songs(&self, query: &str) -> Result<Vec<Song>> {
+        self.innertube.search_songs(query)
+    }
+
+    /// Mencari alamat audio sebuah lagu.
+    ///
+    /// Jalur utama meminta langsung ke YouTube. Kalau itu gagal dan yt-dlp
+    /// tersedia, yt-dlp dicoba. Kalau keduanya gagal, galat jalur utama yang
+    /// dikembalikan.
+    pub fn resolve(&self, video_id: &str) -> Result<Resolved> {
+        let primary = match self.innertube.player(video_id) {
+            Ok(resolved) => return Ok(resolved),
+            Err(err) => err,
+        };
+        if matches!(primary, Error::BadVideoId(_)) {
+            return Err(primary);
+        }
+        match &self.ytdlp {
+            Some(binary) => ytdlp::resolve(binary, video_id).map_err(|_| primary),
+            None => Err(primary),
+        }
+    }
+
+    /// Mencari alamat audio lewat yt-dlp saja, untuk menguji jalur cadangan.
+    pub fn resolve_with_ytdlp(&self, video_id: &str) -> Result<Resolved> {
+        match &self.ytdlp {
+            Some(binary) => ytdlp::resolve(binary, video_id),
+            None => Err(Error::YtDlp(format!(
+                "tidak ditemukan; taruh di folder tools atau tunjuk lewat {}",
+                ytdlp::ENV_PATH
+            ))),
+        }
+    }
+
+    /// Membuka audio sebuah lagu sampai siap diputar. Mengembalikan sumber
+    /// audionya dan pegangan untuk melihat kemajuan unduhan.
+    pub fn open_audio(&self, resolved: &Resolved) -> Result<(AudioSource, Progress)> {
+        let reader =
+            RangeReader::open(self.agent.clone(), &resolved.format.url, &resolved.user_agent)?;
+        let progress = reader.progress();
+        let source = AudioSource::open(Box::new(reader))?;
+        Ok((source, progress))
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Engine {
+        Engine::new()
+    }
+}

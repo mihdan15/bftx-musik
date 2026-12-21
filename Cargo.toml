@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+bftx-musik-core = { path = "crates/core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# HTTP. TLS memakai rustls dengan penyedia kripto ring, bukan aws-lc-rs bawaan
+# ureq, karena aws-lc-rs butuh NASM untuk dibangun di Windows. Sertifikat
+# diperiksa lewat penyimpanan sertifikat sistem operasi, supaya aplikasi tetap
+# jalan di komputer yang antivirusnya memeriksa lalu lintas HTTPS.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip", "json", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# Dekode audio. Hanya MP4 dan AAC yang dinyalakan, itu yang dipakai YouTube
+# untuk itag 140.
+symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "opt-simd"] }
+
+# Keluaran suara saja. Dekoder bawaan rodio tidak dipakai karena masih
+# memakai symphonia 0.5, yang memindai seluruh berkas sebelum mulai memutar.
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+
+# Pustaka pihak ketiga dioptimalkan juga di build dev, supaya dekode audio
+# tidak tersendat saat diuji tanpa --release.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
