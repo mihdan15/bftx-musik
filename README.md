@@ -2,7 +2,7 @@
 
 Pemutar YouTube Music untuk desktop, ditulis dengan Rust. Tanpa akun dan tanpa login Google.
 
-Status per 21 Desember 2026: mesin dan jendela sudah jadi. Jendelanya bertema gelap, dengan beranda berisi rak bersampul, pencarian lagu, album, penyanyi, dan playlist, halaman album, playlist, dan penyanyi, dan halaman antrean. Lagu bisa diputar, dijeda, dilompati, dan diatur volumenya, dan lagu berikutnya di antrean diputar sendiri. Build dan lint tanpa peringatan, dan 114 uji otomatis lulus. Tiga uji lain, yang butuh perangkat suara atau internet, juga lulus saat dijalankan pada tanggal itu. Lirik, perpustakaan, tombol media, dan ikon baki belum ada.
+Status per 21 Desember 2026: mesin dan jendela sudah jadi. Jendelanya gelap dengan aksen gradasi biru ke coral, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan antreannya, dan daftar halaman yang baru dibuka. Lagu bisa diputar, dijeda, dilompati, dan diatur volumenya, dan lagu berikutnya di antrean diputar sendiri. Build dan lint tanpa peringatan, dan 124 uji otomatis lulus. Tiga uji lain, yang butuh perangkat suara atau internet, juga lulus saat dijalankan pada tanggal itu. Lirik, perpustakaan, tombol media, dan ikon baki belum ada.
 
 Ada satu masalah besar yang belum punya jalan keluar: pada sebagian sesi, YouTube hanya melayani kira-kira satu menit pertama tiap lagu. Rinciannya ada di bagian Batasan.
 
@@ -34,12 +34,13 @@ Modul di `crates/app/src`:
 
 | Modul | Tugas |
 | --- | --- |
-| `lib` | `App` menyambungkan tampilan ke mesin. Beranda, pencarian, dan halaman diambil di utas sendiri, dan 24 halaman terakhir yang dibuka diingat. |
-| `view` | Menggambar bingkai jendela (bilah kiri, bilah atas, bilah pemutar) dari keadaan yang diberikan, lalu mengembalikan apa yang diminta pengguna. Tidak menyentuh jaringan atau suara. |
-| `pages` | Isi tiap halaman: beranda, hasil cari, halaman album, playlist, dan penyanyi, dan antrean. |
-| `parts` | Bagian yang dipakai di banyak halaman: baris lagu, kartu, rak yang bisa digeser, dan pesan gagal. |
-| `images` | Sampul dan foto: diunduh di latar, dipotong persegi, dan dibatasi 48 MiB di memori. |
-| `widgets` | Ikon, tombol, dan batang geser untuk posisi dan volume. |
+| `lib` | `App` menyambungkan tampilan ke mesin dan ke jendela. Beranda, pencarian, dan halaman diambil di utas sendiri, 24 halaman terakhir yang dibuka diingat, dan riwayat kembali dan maju dicatat. |
+| `view` | Menggambar bingkai jendela dari keadaan yang diberikan: bilah atas dengan tombol jendela, sisi kiri, lembar isi, dan bilah pemutar. Lalu mengembalikan apa yang diminta pengguna. Tidak menyentuh jaringan, suara, atau jendela. |
+| `pages` | Isi tiap halaman: beranda dengan spanduknya, hasil cari, halaman album, playlist, dan penyanyi, dan halaman Sedang diputar. |
+| `parts` | Bagian yang dipakai di banyak halaman: baris lagu, kartu, rak dengan empat bentuk, dan pesan gagal. |
+| `images` | Sampul dan foto: diunduh di latar, dibentuk (persegi, utuh, atau kabur), dicatat warna utamanya, dan dibatasi 48 MiB di memori. |
+| `paint` | Cat yang tidak ada di egui: gradasi aksen, warna yang memudar, cahaya berwarna, dan batang yang naik turun. |
+| `widgets` | Ikon, tombol, sampul, dan batang geser untuk posisi dan volume. |
 | `theme` | Warna, font, gaya, dan ikon jendela BFTX. |
 
 ## Menyiapkan
@@ -78,23 +79,28 @@ Di Windows jendela digambar lewat DX12. Kalau di suatu komputer jendelanya tidak
 $env:WGPU_BACKEND = "vulkan"; cargo run -p bftx-musik-app --release
 ```
 
-Jendela terbuka di Beranda. Isinya rak-rak yang dikirim YouTube Music untuk pengunjung tanpa akun: lagu, album, playlist, dan penyanyi. Tombol panah di kanan judul rak menggeser isinya. Klik kartu lagu untuk memutarnya. Kartu album, playlist, dan penyanyi membuka halamannya. Di halaman itu tombol Putar memutar dari lagu pertama, dan klik satu baris memutar dari lagu itu.
+Jendelanya tanpa bilah judul Windows. Bilah atas aplikasi menggantikannya: seret bidang kosongnya untuk menggeser jendela, klik dua kali untuk membesarkan atau memulihkan, dan tombol kecilkan, besarkan, dan tutup ada di pojok kanan atas. Tepi dan sudut jendela bisa ditarik untuk mengubah ukurannya. Alt+F4 dan Win+Panah semestinya tetap bekerja karena dikerjakan Windows, tetapi belum dicoba dengan tangan. Judul lagu yang sedang diputar tampil di tombol bilah tugas dan di Alt+Tab.
 
-Untuk mencari, ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter. Hasilnya lima lagu teratas, lalu rak Album, Penyanyi, dan Playlist. Tombol "Tampilkan semua lagu" membuka lagu sisanya.
+Jendela terbuka di Beranda. Di atasnya ada spanduk besar berisi kartu pertama dari lima rak pertama, berganti tiap 8 detik. Selama ditunjuk spanduk tidak berganti, dan titik di pojoknya memilih kartu. Tombol Putar di spanduk memutar kartu itu, dan tombol Lihat membuka halamannya.
 
-Daftar tempat lagu diklik menjadi antrean: setelah lagu itu habis, lagu berikutnya di daftar diputar, sampai yang terakhir. Kalau yang diklik kartu di rak, antreannya semua kartu lagu di rak itu. Isi antrean ada di halaman Antrean, yang juga terbuka kalau sampul atau judul lagu di bilah bawah diklik. Tombol lagu sebelumnya mengulang lagu dari awal kalau lagu sudah berjalan lebih dari 3 detik.
+Di bawah spanduk ada rak-rak yang dikirim YouTube Music untuk pengunjung tanpa akun. Bentuknya mengikuti isinya: lagu tampil sebagai kolom berisi empat baris, video sebagai kartu lebar, sampai empat playlist sebagai ubin yang memenuhi baris, dan sisanya kartu bersampul. Tombol panah di kanan judul rak menggeser isinya. Klik lagu untuk memutarnya. Kartu album, playlist, dan penyanyi membuka halamannya, dan tombol putar yang muncul saat kartunya ditunjuk langsung memutar lagu-lagu di halaman itu. Di halaman album, playlist, dan penyanyi, tombol Putar memutar dari lagu pertama, dan klik satu baris memutar dari lagu itu.
 
-Pintasan papan ketik:
+Untuk mencari, ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter. Kalau nama penyanyi atau judul album pertama cocok dengan kata kuncinya, ia tampil besar sebagai hasil teratas, dengan empat lagu di sampingnya. Kalau tidak, lima lagu pertama tampil selebar halaman. Tombol "Tampilkan semua lagu" membuka lagu sisanya. Di bawahnya ada rak Album, Penyanyi, dan Playlist.
+
+Daftar tempat lagu diklik menjadi antrean: setelah lagu itu habis, lagu berikutnya di daftar diputar, sampai yang terakhir. Kalau yang diklik lagu di rak, antreannya semua lagu di rak itu. Halaman Sedang diputar menampilkan sampul besar lagu itu di atas latar warna sampulnya, dan antreannya di samping. Halaman itu terbuka dari sisi kiri, dari sampul atau judul lagu di bilah bawah, dan dari sampul besar di dasar sisi kiri. Lagu yang sedang diputar ditandai dengan latar gradasi dan batang yang naik turun di mana pun ia tampil. Tombol lagu sebelumnya mengulang lagu dari awal kalau lagu sudah berjalan lebih dari 3 detik.
+
+Halaman album, playlist, dan penyanyi yang dibuka tercatat di sisi kiri, di bawah Baru dibuka, yang terbaru di atas. Catatan itu hilang saat aplikasi ditutup.
+
+Pintasan papan ketik dan tetikus:
 
 | Tombol | Guna |
 | --- | --- |
 | Spasi | Jeda dan lanjut. Hanya saat tidak ada kolom atau tombol yang sedang dipilih. Saat baru dibuka kursor ada di kolom cari, jadi tekan Esc dulu. |
 | Ctrl+F | Pindah ke kolom cari. |
-| Alt+Panah Kiri, atau tombol kembali di mouse | Kembali ke halaman sebelumnya. |
+| Alt+Panah Kiri, atau tombol kembali di tetikus | Kembali ke halaman sebelumnya. |
+| Alt+Panah Kanan, atau tombol maju di tetikus | Maju lagi ke halaman yang tadi ditinggalkan. |
 | Tab, Enter | Berpindah antar tombol, kartu, dan baris, lalu memilihnya. |
 | Panah kiri dan kanan | Menggeser batang yang sedang dipilih: 5 detik untuk posisi, 5 persen untuk volume. |
-
-Judul jendela mengikuti lagu yang sedang diputar.
 
 Kalau lagu gagal, baris kedua di bilah bawah menjelaskannya: "Lagu ini tidak bisa diputar." (alamat audio atau unduhan awal gagal), "Lagu berhenti sebelum selesai." (unduhan atau dekode putus di tengah, termasuk penolakan 403 di bagian Batasan), atau "Perangkat suara tidak bisa dibuka.". Arahkan kursor ke kalimat itu untuk membaca keterangan dari mesin. Setelah gagal, pemutar tidak pindah sendiri ke lagu berikutnya.
 
@@ -108,7 +114,7 @@ cargo build
 cargo test
 ```
 
-`cargo test` menjalankan 114 uji. Tidak ada yang memakai jaringan atau mengeluarkan suara. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela.
+`cargo test` menjalankan 124 uji. Tidak ada yang memakai jaringan atau mengeluarkan suara. Uji mesin membaca contoh jawaban YouTube di `crates/core/tests/data`. Uji di `crates/app/tests/tampilan.rs` menggambar jendela lewat pustaka uji egui_kittest, tanpa membuka jendela.
 
 Format dan lint, keduanya harus bersih sebelum commit:
 
@@ -128,13 +134,13 @@ Pengendali pemutar dengan perangkat suara yang sebenarnya. Butuh berkas M4A yang
 $env:BFTX_MUSIK_UJI_AUDIO = "D:\letak\lagu.m4a"; cargo test -p bftx-musik-core --test pemutar -- --ignored
 ```
 
-Potret dua belas keadaan jendela dan ikonnya ke berkas PNG. Isinya data contoh dengan sampul buatan, jadi tidak butuh internet:
+Potret tiga belas keadaan jendela dan ikonnya ke berkas PNG, termasuk seluruh beranda dengan kartu yang sedang ditunjuk. Isinya data contoh dengan sampul buatan, jadi tidak butuh internet:
 
 ```powershell
 $env:BFTX_MUSIK_POTRET = "D:\letak\potret"; cargo test -p bftx-musik-app --test tampilan -- --ignored
 ```
 
-Alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda, lompat, lagu berikutnya, halaman album, halaman penyanyi, dan antrean, semuanya dengan data YouTube Music. Butuh internet dan perangkat suara. Kalau `BFTX_MUSIK_POTRET` diisi, tiap halaman ikut dipotret dengan sampul aslinya:
+Alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda, lompat, lagu berikutnya, halaman album, halaman penyanyi, halaman Sedang diputar, dan daftar Baru dibuka, semuanya dengan data YouTube Music. Butuh internet dan perangkat suara. Kalau `BFTX_MUSIK_POTRET` diisi, tiap halaman ikut dipotret dengan sampul aslinya:
 
 ```powershell
 cargo test -p bftx-musik-app --test alur -- --ignored --nocapture
@@ -200,7 +206,7 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 1. Pencarian. Permintaan ke `music.youtube.com/youtubei/v1/search` sebagai klien web YouTube Music, satu permintaan per jenis. Lagu, album, dan penyanyi masing-masing satu. Playlist dua, yaitu playlist resmi dan playlist buatan pengguna, yang hasilnya digabung berselang-seling. Jendela mengirim kelimanya bersamaan. 20 lagu dalam 0,5 sampai 0,7 detik.
 2. Beranda. Tiga permintaan `browse` bersamaan: beranda, jelajah, dan tangga lagu. Raknya diambil bergiliran dari ketiganya, rak berjudul sama dibuang, dan hasilnya paling banyak 10 rak berisi 20 kartu. Kalau umpan beranda memberi kurang dari lima rak, lanjutannya diminta, paling banyak dua kali. Permintaan lanjutan membawa pengenal pengunjung anonim dari jawaban pertama. Pengenal itu dipakai untuk lanjutan itu saja dan tidak disimpan.
 3. Halaman. Album, playlist, dan penyanyi dibuka dengan satu permintaan `browse` yang membawa ID halamannya. Baris lagu di album mendapat sampul, nama album, dan penyanyi dari kepala halaman kalau barisnya sendiri tidak membawanya. Baris yang dibuat abu-abu oleh YouTube, yaitu lagu yang tidak bisa diputar, dilewati.
-4. Gambar. Sampul dan foto hanya diambil lewat HTTPS dari server gambar YouTube (`googleusercontent.com`, `ggpht.com`, `ytimg.com`), paling besar 4 MiB per gambar. Server gambar Google menerima ukuran di ujung alamat, jadi yang diminta hanya sebesar yang digambar, dalam kelipatan 32 piksel dari 64 sampai 608. Di jendela, empat gambar diunduh sekaligus dan yang paling baru diminta didahulukan, supaya gambar yang sedang terlihat tidak menunggu gambar yang sudah lewat. Gambar dipotong persegi dari tengah dan disimpan di memori paling banyak 48 MiB. Kalau lebih, yang paling lama tidak digambar dibuang dulu.
+4. Gambar. Sampul dan foto hanya diambil lewat HTTPS dari server gambar YouTube (`googleusercontent.com`, `ggpht.com`, `ytimg.com`), paling besar 4 MiB per gambar. Server gambar Google menerima ukuran di ujung alamat, jadi yang diminta hanya sebesar yang digambar, dalam kelipatan 32 piksel dari 64 sampai 608. Di jendela, empat gambar diunduh sekaligus dan yang paling baru diminta didahulukan, supaya gambar yang sedang terlihat tidak menunggu gambar yang sudah lewat. Gambar dibentuk sesuai pemakaiannya: dipotong persegi dari tengah untuk sampul, utuh untuk kartu video dan foto lebar penyanyi, atau dikecilkan ke 48 piksel lalu dikaburkan untuk latar spanduk, kepala halaman, dan halaman Sedang diputar. Gambar kabur itu direntangkan saat digambar, jadi latarnya murah. Tiap gambar juga dicatat warna utamanya, yaitu warna yang paling pekat, dibuat cukup terang untuk cahaya di bawah sampul dan bilah pemutar. Semua gambar disimpan di memori paling banyak 48 MiB. Kalau lebih, yang paling lama tidak digambar dibuang dulu.
 5. Alamat audio. Permintaan ke `www.youtube.com/youtubei/v1/player` sebagai klien visionOS. Jawaban pertama menolak dengan `LOGIN_REQUIRED`, tetapi membawa `visitorData`. Permintaan diulang sekali dengan nilai itu, lalu YouTube memberi alamat audio yang bisa langsung dipakai. Dua permintaan itu selesai dalam 0,3 sampai 0,5 detik. Alamat berlaku kira-kira 6 jam. Suara siap diputar 0,2 sampai 0,7 detik setelah alamat didapat, dan satu lagu 3 menit selesai terunduh dan terdekode dalam 1,2 sampai 1,4 detik.
 6. Format. Yang dipilih itag 140: AAC-LC sekitar 128 kbps di dalam MP4. HE-AAC (itag 139) dan Opus (249 sampai 251) belum bisa didekode oleh pustaka yang dipakai.
 7. Unduh. Setiap permintaan ke server audio wajib membawa header `Range`. Tanpa header itu server memperlambat unduhan sampai sekitar 16 KB per 30 detik. Potongan pertama 128 KiB supaya suara cepat keluar, potongan berikutnya 512 KiB, dan unduhan tidak berjalan lebih dari 8 MiB di depan posisi putar.
@@ -208,7 +214,7 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 9. Suara. rodio, hanya untuk keluaran ke perangkat suara.
 10. Cadangan. Kalau jalur langsung gagal dan `yt-dlp` tersedia, alamat diminta lewat yt-dlp. Sekitar 3 detik per lagu. Mesin mencari `yt-dlp.exe` di variabel lingkungan `BFTX_MUSIK_YTDLP`, lalu di sebelah program, lalu di folder `tools/`, lalu di PATH.
 11. Pengendali pemutar. Satu utas memegang perangkat suara dan antrean. Jendela hanya mengirim perintah dan membaca keadaan terakhir, jadi jendela tidak pernah menunggu jaringan atau suara. Alamat audio diminta di utas lain, dan jawaban yang sudah disusul permintaan baru dibuang. Tiap lagu mendapat pemutar rodio sendiri, karena rodio hanya membaca jumlah kanal dan laju sampel di awal sumber. Lompatan dijalankan lewat utas bantu, supaya tombol lain tetap bekerja selama unduhan mengejar posisi tujuan. Nilai di batang volume dikuadratkan sebelum dipakai, supaya separuh bawah batang tidak terasa terlalu keras.
-12. Jendela. Digambar dengan egui lewat eframe dan wgpu. Font Plus Jakarta Sans dan Geist Mono ditanam di program, dan aksara lain serta emoji memakai font sistem. Di Windows penggambarnya hanya DX12, kartu grafis hemat daya didahulukan kalau komputernya punya dua, dan memori kartu grafis dipesan dalam blok kecil. Dengan bawaan eframe (semua penggambar dinyalakan, kartu grafis tercepat, blok besar) jendela rilis yang baru dibuka memakai sampai 334 MB memori. Dengan pengaturan ini 191 sampai 215 MB, diukur tiga kali pada 21 Desember 2026 di laptop dengan Intel UHD dan NVIDIA RTX 2050.
+12. Jendela. Digambar dengan egui lewat eframe dan wgpu. Font Plus Jakarta Sans dan Geist Mono ditanam di program, dan aksara lain serta emoji memakai font sistem. Bilah judul Windows dimatikan. winit tetap memberi jendela itu gaya jendela biasa (`WS_CAPTION`, `WS_SIZEBOX`) dan hanya menyembunyikan bingkainya, jadi bayangan, Aero Snap, Win+Panah, dan Alt+F4 semestinya tetap dikerjakan Windows. Geser dan ubah ukuran jendela diserahkan ke Windows lewat perintah eframe saat bilah atas atau tepi jendela ditekan. Gradasi, pudar, dan cahaya digambar dengan tekstur kecil yang direntangkan, jadi tiap efek hanya satu bidang. Batang yang naik turun untuk lagu yang sedang diputar meminta gambar baru sekitar 15 kali sedetik, hanya selama lagu berjalan dan tandanya terlihat. Di Windows penggambarnya hanya DX12, kartu grafis hemat daya didahulukan kalau komputernya punya dua, dan memori kartu grafis dipesan dalam blok kecil. Dengan bawaan eframe (semua penggambar dinyalakan, kartu grafis tercepat, blok besar) jendela rilis yang baru dibuka memakai sampai 334 MB memori. Dengan pengaturan ini 197 sampai 205 MB dengan tampilan baru, diukur tiga kali pada 21 Desember 2026 di laptop dengan Intel UHD dan NVIDIA RTX 2050.
 
     Waktu berikut diukur dengan uji alur nyata pada 21 Desember 2026, tiga kali jalan. Beranda (10 rak, sekitar 140 kartu) dimuat dalam 0,7 sampai 0,8 detik, dan sampul yang terlihat selesai 0,9 sampai 1,0 detik setelah aplikasi dibuka. Hasil cari keempat jenis datang dalam 0,4 sampai 0,5 detik. Suara siap 0,8 sampai 1,1 detik setelah baris diklik, sudah termasuk meminta alamat audio. Lagu berikutnya siap dalam 0,5 sampai 0,8 detik, halaman album dalam 0,2 sampai 0,6 detik, dan halaman penyanyi dalam 0,3 detik. Lompat ke tengah lagu berjalan lagi dalam 0,8 detik pada satu kali jalan. Pada dua kali jalan lainnya sesinya kena penolakan 403 yang dijelaskan di bagian Batasan. Setelah satu alur itu, sampul yang tersimpan di memori 4 sampai 11 MB.
 
@@ -227,12 +233,16 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 - Jumlah album di hasil cari bisa berbeda untuk kata kunci yang sama (5 sampai 6, atau 15 sampai 16), karena YouTube punya dua versi jawaban. Versi pendek isinya ada semua di versi panjang.
 - Halaman penyanyi hanya memuat lima lagu teratas, dan durasinya tidak tampil karena YouTube tidak mengirimnya di halaman itu.
 - Rak yang isinya tombol suasana, kuis selera, podcast, atau kanal pengguna dilewati.
-- Gambar video berbentuk melebar, lalu dipotong persegi dari tengah. Tulisan di tepi gambar bisa terpotong.
+- Gambar video tampil 16:9 di rak video. Di baris lagu, spanduk, dan bilah pemutar gambarnya dipotong persegi dari tengah, dan sampul playlist di ubin lebar dipotong melebar. Tulisan di tepi gambar bisa terpotong.
+- Menu tata letak Windows 11 yang muncul saat kursor diam di atas tombol besarkan tidak muncul, karena tombol itu digambar aplikasi.
+- Tepi untuk mengubah ukuran jendela selebar 5 titik di dalam jendela, bukan di luar seperti jendela biasa.
+- Geser, ubah ukuran, besarkan, kecilkan, dan sudut bulat jendela baru diuji lewat perintah yang dikirim ke jendela. Belum dicoba dengan tangan di layar.
+- Spanduk berisi kartu pertama dari lima rak pertama yang bukan rak video. Hasil teratas di pencarian dipilih dari kecocokan nama saja.
 - Sebagian playlist tampil tanpa gambar, karena alamat gambar yang dikirim YouTube untuknya sudah mati (404).
 - Judul rak dan nama playlist ditampilkan apa adanya dari YouTube, termasuk emoji. Emoji digambar dengan font sistem. Di Windows, bendera tampil sebagai dua huruf kode negaranya.
 - Nama penyanyi dan album di baris lagu dan di bilah pemutar belum bisa diklik. Tanda lagu eksplisit sudah terbaca tetapi belum ditampilkan.
 - Permintaan beranda, halaman, dan cari album, penyanyi, playlist tidak punya uji tanpa jaringan. Yang diuji tanpa jaringan adalah pembaca jawabannya. Uji alur nyata menjalankan semuanya.
-- Volume dan ukuran jendela tidak diingat. Volume selalu mulai dari 70 persen.
+- Volume, ukuran jendela, dan daftar Baru dibuka tidak diingat setelah aplikasi ditutup. Volume selalu mulai dari 70 persen.
 - Ikon BFTX dipasang ke jendela saat aplikasi berjalan. Berkas `bftx-musik.exe` sendiri masih memakai ikon bawaan Windows di Explorer.
 - Sampel hasil dekode bisa melewati 1,0 pada lagu yang keras (puncak 1,3 pada satu lagu uji). Belum ada pembatas.
 - TLS memakai penyedia kripto ring, yang oleh rustls ditandai usang sejak 0.23.48 karena tidak punya pertukaran kunci pasca-kuantum. Penggantinya, aws-lc-rs, butuh NASM untuk dibangun di Windows.
