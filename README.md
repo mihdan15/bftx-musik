@@ -6,7 +6,7 @@ Versi terbaru: 0.3.0, 22 Desember 2026.
 
 ## Unduh
 
-Semua berkas ada di halaman [Releases](https://github.com/mihdan15/bftx-musik/releases).
+Unduh di [musik.bftx.site](https://musik.bftx.site) atau di halaman [Releases](https://github.com/mihdan15/bftx-musik/releases).
 
 Windows 10 dan 11 64-bit:
 
