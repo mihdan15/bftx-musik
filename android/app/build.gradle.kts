@@ -26,6 +26,10 @@ val kodeVersi: Int = versi.split(".").map { it.toInt() }.let { it[0] * 10_000 + 
 val abiDipilih: List<String> =
     (providers.gradleProperty("abi").orNull ?: "arm64-v8a,armeabi-v7a,x86_64").split(",").map { it.trim() }
 
+// Potret halaman aplikasi di JVM, tanpa emulator: -Ppotret=<folder tujuan>. Dipisah dari uji biasa
+// karena Robolectric besar.
+val potret: String? = providers.gradleProperty("potret").orNull
+
 android {
     namespace = "site.bftx.musik"
     compileSdk = 36
@@ -87,7 +91,10 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = potret != null
     }
+
+    if (potret != null) sourceSets.getByName("test").java.srcDir("src/potret/java")
 }
 
 kotlin {
@@ -112,6 +119,25 @@ val rust = tasks.register<Exec>("rustAndroid") {
 }
 tasks.named("preBuild") { dependsOn(rust) }
 
+if (potret != null) {
+    // Mesin yang sama, dibangun untuk komputer ini.
+    val rustJvm = tasks.register<Exec>("rustJvm") {
+        workingDir = rootProject.file("..")
+        commandLine("cargo", "build", "--release", "-p", "bftx-musik-android")
+    }
+    tasks.withType<Test>().configureEach {
+        dependsOn(rustJvm)
+        maxHeapSize = "900m"
+        systemProperty("potret", potret)
+        providers.gradleProperty("potretHanya").orNull?.let { systemProperty("potretHanya", it) }
+        systemProperty("java.library.path", rootProject.file("../target/release").absolutePath)
+        systemProperty("maven.repo.local", gradle.gradleUserHomeDir.resolve("robolectric").absolutePath)
+        // Isinya buatan semua, jadi mesin tidak boleh sampai ke internet.
+        environment("ALL_PROXY", "http://127.0.0.1:9")
+        outputs.upToDateWhen { false }
+    }
+}
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.01.01"))
     implementation("androidx.compose.foundation:foundation")
@@ -130,4 +156,5 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // org.json dari android.jar hanya kerangka di uji JVM.
     testImplementation("org.json:json:20250517")
+    if (potret != null) testImplementation("org.robolectric:robolectric:4.18.1")
 }

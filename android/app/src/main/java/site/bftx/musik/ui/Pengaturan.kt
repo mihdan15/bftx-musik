@@ -21,7 +21,6 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -235,15 +234,12 @@ fun SettingsLayer(vm: AppVm) {
         BackHandler(enabled = open && wide) { vm.closeSettings() }
         BackHandler(enabled = open && finder.query.isNotEmpty() && (wide || section == null)) { finder.query = "" }
         AnimatedVisibility(open, enter = fadeIn(tween(Gerak.HALAMAN)), exit = fadeOut(tween(Gerak.LEMBAR))) {
+            // Pembaca layar memakai tombol silang, jadi tirainya bukan tombol.
             Box(
                 Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = if (LocalPalet.current.dark) 0.62f else 0.42f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClickLabel = "Tutup pengaturan",
-                    ) { vm.closeSettings() },
+                    .pointerInput(Unit) { detectTapGestures { vm.closeSettings() } },
             )
         }
         AnimatedVisibility(

@@ -183,7 +183,8 @@ private fun Banner(features: List<Feature>, actions: Actions) {
                     Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
-                            0.4f to Warna.Bayang.copy(alpha = 0.2f),
+                            0.35f to Warna.Bayang.copy(alpha = 0.2f),
+                            0.6f to Warna.Bayang.copy(alpha = 0.66f),
                             1f to Warna.Bayang.copy(alpha = 0.94f),
                         ),
                     ),

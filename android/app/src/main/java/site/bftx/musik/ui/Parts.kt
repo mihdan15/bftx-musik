@@ -242,16 +242,18 @@ fun Chip(label: String, state: ChipState, description: String = label, single: B
     }
 }
 
-/** Logo BFTX Musik dengan warna aksen. */
+/** Logo BFTX Musik. Warnanya sama dengan ikon aplikasi, di tema apa pun. */
 @Composable
 fun Logo(side: Dp) {
     Box(
-        Modifier.size(side).clip(RoundedCornerShape(side * 0.3f)).background(Warna.Aksen),
+        Modifier.size(side).clip(RoundedCornerShape(side * 0.3f)).background(LOGO),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Ikon.Putar, contentDescription = null, tint = Warna.DiAksen, modifier = Modifier.size(side * 0.66f))
+        Icon(Ikon.Putar, contentDescription = null, tint = Color.White, modifier = Modifier.size(side * 0.66f))
     }
 }
+
+private val LOGO = Color(0xFFEC4899)
 
 /** Tombol gerigi di kanan atas halaman utama. */
 @Composable
