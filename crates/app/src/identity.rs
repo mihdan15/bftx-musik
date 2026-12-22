@@ -75,6 +75,14 @@ mod windows_identity {
     }
 }
 
+/// Nomor ikon di dalam `bftx-musik.exe`, yang ditulis `build.rs`.
+///
+/// Windows mengingat ikon menurut letak berkas dan nomor ini. Kalau gambarnya
+/// berubah, ganti nomornya di kedua tempat. Pintasannya lalu ditulis ulang
+/// sekali, dan menu Start membaca gambar yang baru.
+#[cfg(windows)]
+pub(crate) const ICON: u16 = 2;
+
 #[cfg(windows)]
 mod windows_identity {
     use std::mem::ManuallyDrop;
@@ -97,13 +105,9 @@ mod windows_identity {
     };
     use windows::core::{HSTRING, Interface, PWSTR};
 
-    /// Ikon nomor 2 di dalam `bftx-musik.exe`, yang ditulis `build.rs`. Angka
-    /// negatif berarti nomor, bukan urutan ikon di dalam berkas.
-    ///
-    /// Windows mengingat ikon menurut letak berkas dan angka ini. Kalau
-    /// gambarnya berubah, ganti nomornya di kedua tempat. Pintasannya lalu
-    /// ditulis ulang sekali, dan menu Start membaca gambar yang baru.
-    const ICON: i32 = -2;
+    /// Ikon untuk pintasannya. Angka negatif berarti nomor, bukan urutan ikon
+    /// di dalam berkas.
+    const ICON: i32 = -(super::ICON as i32);
 
     pub fn programs_folder() -> Option<PathBuf> {
         // Aman: string hasil Windows dibaca lalu dilepas dengan CoTaskMemFree.

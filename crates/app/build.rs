@@ -1,10 +1,11 @@
-//! Menanam ikon dan keterangan versi ke `bftx-musik.exe` di Windows.
+//! Menanam ikon, manifes, dan keterangan versi ke `bftx-musik.exe` di Windows.
 //!
 //! Keterangannya (nama BFTX Musik, versi, dan nama berkas) dibaca Explorer dan
-//! Windows, misalnya untuk nama aplikasi di kontrol media. Berkas sumber daya
-//! dibuat dengan `rc.exe` dari Windows SDK. Kalau `rc.exe` tidak ditemukan,
-//! build tetap jalan tanpa ikon dan keterangan, dengan sebuah peringatan.
-//! Variabel lingkungan `RC` bisa menunjuk `rc.exe` yang lain.
+//! Windows, misalnya untuk nama aplikasi di kontrol media. Manifesnya memilih
+//! tampilan pesan Windows yang sekarang. Berkas sumber daya dibuat dengan
+//! `rc.exe` dari Windows SDK. Kalau `rc.exe` tidak ditemukan, build tetap jalan
+//! tanpa ketiganya, dengan sebuah peringatan. Variabel lingkungan `RC` bisa
+//! menunjuk `rc.exe` yang lain.
 
 use std::env;
 use std::fs;
@@ -14,6 +15,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/bftx-musik.ico");
+    println!("cargo:rerun-if-changed=assets/bftx-musik.manifest");
     println!("cargo:rerun-if-env-changed=RC");
 
     let windows = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
@@ -22,13 +24,16 @@ fn main() {
         return;
     }
     let Some(compiler) = resource_compiler() else {
-        println!("cargo:warning=rc.exe tidak ditemukan, bftx-musik.exe dibangun tanpa ikon dan keterangan versi");
+        println!(
+            "cargo:warning=rc.exe tidak ditemukan, bftx-musik.exe dibangun tanpa ikon, manifes, dan keterangan versi"
+        );
         return;
     };
 
-    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("Cargo mengisi CARGO_MANIFEST_DIR"));
+    let package = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("Cargo mengisi CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo mengisi OUT_DIR"));
-    let icon = manifest.join("assets").join("bftx-musik.ico");
+    let assets = package.join("assets");
+    let icon = assets.join("bftx-musik.ico");
     if !icon.is_file() {
         println!(
             "cargo:warning=assets/bftx-musik.ico belum ada, buat dengan: cargo run -p bftx-musik-app --example ikon"
@@ -38,7 +43,8 @@ fn main() {
     let version = env::var("CARGO_PKG_VERSION").expect("Cargo mengisi CARGO_PKG_VERSION");
     let script = out.join("bftx-musik.rc");
     let compiled = out.join("bftx-musik.res");
-    fs::write(&script, resource_script(&icon, &version)).expect("berkas .rc bisa ditulis");
+    let content = resource_script(&icon, &assets.join("bftx-musik.manifest"), &version);
+    fs::write(&script, content).expect("berkas .rc bisa ditulis");
 
     let status = Command::new(&compiler)
         .args(["/nologo", "/fo"])
@@ -47,20 +53,24 @@ fn main() {
         .status()
         .expect("rc.exe bisa dijalankan");
     assert!(status.success(), "rc.exe gagal membuat {}", compiled.display());
-    // Hanya program utama yang diberi ikon, bukan contoh dan uji.
+    // Hanya untuk program utama, bukan contoh dan uji.
     println!("cargo:rustc-link-arg-bin=bftx-musik={}", compiled.display());
 }
 
-/// Isi berkas .rc: ikon program dan keterangan versinya. Angka-angkanya
-/// ditulis langsung supaya tidak butuh berkas kepala dari Windows SDK. Nomor
-/// ikonnya sama dengan `ICON` di `src/identity.rs`.
-fn resource_script(icon: &Path, version: &str) -> String {
+/// Isi berkas .rc: ikon program, manifesnya (jenis 24, nomor 1), dan
+/// keterangan versinya. Angka-angkanya ditulis langsung supaya tidak butuh
+/// berkas kepala dari Windows SDK. Nomor ikonnya sama dengan `ICON` di
+/// `src/identity.rs`.
+fn resource_script(icon: &Path, manifest: &Path, version: &str) -> String {
     let parts: Vec<u16> = version.split(['.', '-']).filter_map(|part| part.parse().ok()).take(3).collect();
     let number = |index: usize| parts.get(index).copied().unwrap_or(0);
     let numeric = format!("{},{},{},0", number(0), number(1), number(2));
-    let icon = icon.display().to_string().replace('\\', "\\\\");
+    let quoted = |path: &Path| path.display().to_string().replace('\\', "\\\\");
+    let (icon, manifest) = (quoted(icon), quoted(manifest));
     format!(
         r#"2 ICON "{icon}"
+
+1 24 "{manifest}"
 
 1 VERSIONINFO
 FILEVERSION {numeric}

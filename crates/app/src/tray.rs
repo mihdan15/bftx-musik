@@ -132,9 +132,19 @@ impl Tray {
     }
 }
 
+/// Melepas ikon baki yang masih terpasang, dari utas mana pun. Dipakai saat
+/// aplikasinya berhenti mendadak, supaya ikonnya tidak tertinggal.
+pub fn remove_installed() {
+    #[cfg(windows)]
+    windows_tray::remove_installed();
+}
+
 #[cfg(windows)]
 mod windows_tray {
     use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicPtr, Ordering};
     use std::sync::mpsc::Sender;
 
     use eframe::egui::IconData;
@@ -161,7 +171,28 @@ mod windows_tray {
 
     /// Pesan yang dikirim Windows ke jendela ikon saat ikonnya diklik.
     const CALLBACK: u32 = WM_APP + 1;
-    const CLASS: PCWSTR = w!("BftxMusikBaki");
+    /// Versi 0.4.0 dan sebelumnya memakai `BftxMusikBaki`. Namanya berbeda
+    /// supaya `single` mengenali versi lama yang masih berjalan.
+    const CLASS: PCWSTR = w!("BftxMusikIkonBaki");
+
+    /// Nomor ikon di jendelanya.
+    const ICON: u32 = 1;
+
+    /// Jendela ikon yang sedang terpasang.
+    static INSTALLED: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+
+    pub fn remove_installed() {
+        let window = INSTALLED.swap(null_mut(), Ordering::SeqCst);
+        if window.is_null() {
+            return;
+        }
+        let size = size_of::<NOTIFYICONDATAW>() as u32;
+        let data = NOTIFYICONDATAW { cbSize: size, hWnd: HWND(window), uID: ICON, ..Default::default() };
+        // Aman: ikonnya dikenali dari jendela dan nomornya saja.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+    }
 
     /// Keadaan yang dibaca prosedur jendela ikon.
     struct State {
@@ -234,7 +265,7 @@ mod windows_tray {
                 let mut data = NOTIFYICONDATAW {
                     cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                     hWnd: window,
-                    uID: 1,
+                    uID: ICON,
                     uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
                     uCallbackMessage: CALLBACK,
                     hIcon: icon,
@@ -255,6 +286,7 @@ mod windows_tray {
                     let _ = DestroyIcon(icon);
                     return Err(windows::core::Error::from_thread());
                 }
+                INSTALLED.store(window.0, Ordering::SeqCst);
                 Ok(Inner { window, icon, state })
             }
         }
@@ -293,6 +325,7 @@ mod windows_tray {
 
     impl Drop for Inner {
         fn drop(&mut self) {
+            INSTALLED.store(null_mut(), Ordering::SeqCst);
             let data = self.state.data.get();
             // Aman: ikon, jendela, dan gambar ikon ini milik `Inner` dan belum
             // dilepas. Penunjuk keadaan dicabut sebelum jendelanya ditutup.

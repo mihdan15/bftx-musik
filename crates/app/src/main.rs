@@ -6,9 +6,9 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    // Program yang sama juga menjalankan jendela masuk Google, sebagai proses
-    // anak aplikasi.
-    if let Some(code) = bftx_musik_app::login::run_if_asked() {
+    // Program yang sama juga menjalankan jendela masuk Google dan pesan galat,
+    // masing-masing sebagai proses tersendiri.
+    if let Some(code) = bftx_musik_app::login::run_if_asked().or_else(bftx_musik_app::crash::run_if_asked) {
         return code;
     }
     match bftx_musik_app::run() {

@@ -7,6 +7,7 @@ pub mod account;
 pub mod decode;
 pub mod equalizer;
 pub mod error;
+pub mod guard;
 pub mod hls;
 pub mod http;
 pub mod images;

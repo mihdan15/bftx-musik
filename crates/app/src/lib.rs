@@ -9,6 +9,8 @@
 //! media Windows, dan ikon baki, dijalankan di [`eframe::App::logic`]. Bagian
 //! itu tetap jalan selama jendelanya disembunyikan ke baki.
 
+pub mod crash;
+pub mod dialog;
 mod explore;
 mod gerak;
 pub mod identity;
@@ -22,6 +24,7 @@ mod paint;
 mod parts;
 mod playing;
 mod settings;
+pub mod single;
 pub mod store;
 pub mod theme;
 pub mod tray;
@@ -40,13 +43,14 @@ use bftx_musik_core::lyrics::Found;
 use bftx_musik_core::model::{Account, AccountLibrary, Explore, Link, Mood, Page, SearchKind, Shelf, Song, Target};
 use bftx_musik_core::player::{Player, Snapshot, Status};
 use bftx_musik_core::translate::Translation;
-use bftx_musik_core::{Engine, Error, equalizer, palette, update};
+use bftx_musik_core::{Engine, Error, equalizer, guard, palette, update};
 use eframe::egui;
 use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
 
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
+use crate::single::{Ask, Asks};
 use crate::store::{Library, SavedAccount, Session as LastSession, Settings, Store};
 use crate::tray::{Tray, TrayCommand};
 use crate::view::{
@@ -114,21 +118,55 @@ fn graphics() -> WgpuSetup {
 
 /// Membuka jendela dan menjalankan aplikasi sampai jendelanya ditutup.
 ///
+/// Kalau aplikasinya sudah terbuka dengan folder data yang sama, jendela itu
+/// yang ditampilkan dan fungsi ini langsung kembali. Kalau jendelanya tidak
+/// bisa dibuka, pesannya sudah tampil saat fungsi ini kembali.
+///
 /// Sebelum jendelanya dibuat, aplikasi ini memakai pengenal `BFTX.Musik` dan
 /// memastikan pintasannya ada di menu Start, kalau pintasan itu dipakai. Dari
 /// situ Windows membaca namanya untuk kontrol media.
 pub fn run() -> eframe::Result {
+    run_as(Store::locate(), |_| {}, |app| Box::new(app))
+}
+
+/// Seperti [`run`] dengan simpanan `store`. `place` mengubah pengaturan
+/// jendelanya dan `wrap` membungkus aplikasinya, untuk pemeriksaan.
+pub fn run_as(
+    store: Store,
+    place: impl FnOnce(&mut eframe::NativeOptions),
+    wrap: impl FnOnce(App) -> Box<dyn eframe::App>,
+) -> eframe::Result {
+    crash::watch(&store);
+    let Some(held) = single::claim(&store) else { return Ok(()) };
     login::clean_leftovers();
-    let store = Store::locate();
     if store.wants_start_menu(&store.load_settings()) {
         identity::prepare();
     }
-    let options = options_for(&store);
-    eframe::run_native(
+    let mut options = options_for(&store);
+    place(&mut options);
+    let listener = &held;
+    let outcome = eframe::run_native(
         NAME,
         options,
-        Box::new(move |creation| Ok(Box::new(App::with_store(&creation.egui_ctx, store)))),
-    )
+        Box::new(move |creation| {
+            let ctx = &creation.egui_ctx;
+            let wake = || {
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            };
+            if let Some(state) = &creation.wgpu_render_state {
+                crash::watch_graphics(state, wake());
+            }
+            let mut app = App::with_store(ctx, store);
+            app.asks = listener.listen(wake());
+            Ok(wrap(app))
+        }),
+    );
+    crash::closing();
+    if let Err(err) = &outcome {
+        crash::window_failed(err);
+    }
+    outcome
 }
 
 /// Halaman yang disimpan, supaya kembali ke sana tidak memuat ulang.
@@ -474,11 +512,15 @@ pub struct App {
     tray: Option<Tray>,
     /// Keterangan dan keadaan putar yang terakhir dikirim ke ikon baki.
     tray_shown: Option<(String, bool)>,
-    /// Pengguna memilih Keluar dari ikon baki: penutupan berikutnya tidak
-    /// ditahan.
+    /// Aplikasi sedang ditutup sungguhan: penutupan jendelanya tidak ditahan
+    /// lagi.
     quitting: bool,
     /// Jendela sedang disembunyikan ke baki.
     hidden: bool,
+    /// Permintaan dari aplikasi yang dibuka belakangan. Kosong di pengujian.
+    asks: Option<Asks>,
+    /// Isi jendelanya sudah pernah digambar.
+    drawn: bool,
     /// Halaman yang lagunya diputar begitu halamannya selesai dimuat.
     play_when_loaded: Option<Target>,
     home: Load<Vec<Shelf>>,
@@ -586,6 +628,8 @@ impl App {
             tray_shown: None,
             quitting: false,
             hidden: false,
+            asks: None,
+            drawn: false,
             play_when_loaded: None,
             home: Load::Loading,
             search: None,
@@ -748,6 +792,7 @@ impl App {
         }
         self.tray_tick(ctx, &snapshot);
         self.close_to_tray(ctx);
+        self.answer_asks(ctx);
         if let Some(changed) = self.settings_changed {
             let waited = changed.elapsed();
             if waited >= SETTINGS_SETTLE {
@@ -1391,11 +1436,14 @@ impl App {
     /// ke baki" menyala dan ikonnya terpasang. Pertama kali terjadi, ikon baki
     /// memberi tahu bahwa musiknya tetap berjalan.
     fn close_to_tray(&mut self, ctx: &egui::Context) {
-        let requested = ctx.input(|input| input.viewport().close_requested());
-        if !requested || self.quitting || !self.settings.close_to_tray {
+        if !ctx.input(|input| input.viewport().close_requested()) {
             return;
         }
-        let Some(tray) = &mut self.tray else { return };
+        let stays = !self.quitting && self.settings.close_to_tray;
+        let Some(tray) = self.tray.as_mut().filter(|_| stays) else {
+            self.quitting = true;
+            return;
+        };
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.hidden = true;
@@ -1406,6 +1454,25 @@ impl App {
             );
             self.settings.tray_hint_shown = true;
             self.save_settings();
+        }
+    }
+
+    /// Menjalankan permintaan dari aplikasi yang dibuka belakangan. Aplikasi
+    /// yang sedang ditutup tidak menjawab. Yang meminta lalu menunggu sampai
+    /// folder datanya dilepas, dan terbuka sendiri.
+    fn answer_asks(&mut self, ctx: &egui::Context) {
+        let asked = self.asks.as_ref().map(Asks::take).unwrap_or_default();
+        for ask in asked {
+            match ask {
+                Ask::Quit => self.quit(ctx),
+                Ask::Show if self.quitting => {}
+                Ask::Show => {
+                    self.show_window(ctx);
+                    if let Some(asks) = &self.asks {
+                        asks.shown();
+                    }
+                }
+            }
         }
     }
 
@@ -1485,6 +1552,16 @@ impl App {
         }
     }
 
+    /// Menyimpan yang belum tersimpan sebelum aplikasi ditutup: pengaturan
+    /// yang baru berubah, antrean, dan posisi lagunya.
+    fn save_all(&mut self) {
+        if self.settings_changed.is_some() {
+            self.save_settings();
+        }
+        let snapshot = self.player.snapshot();
+        self.keep_session(&snapshot, true);
+    }
+
     fn save_settings(&mut self) {
         self.settings_changed = None;
         // Kalau gagal, pengaturan hanya tidak diingat. Aplikasi tetap jalan.
@@ -1547,7 +1624,12 @@ impl App {
         let ctx = self.ctx.clone();
         let work = request.clone();
         let spawned = thread::Builder::new().name("bftx-musik-muat".to_owned()).spawn(move || {
-            let _ = sender.send(work.run(&engine));
+            let spare = work.clone();
+            // Permintaan yang panik dijawab gagal, supaya halamannya tidak
+            // memuat terus.
+            let arrival = guard::catch(|| work.run(&engine))
+                .unwrap_or_else(|| spare.failed("ada galat di aplikasi, dicatat di galat.txt"));
+            let _ = sender.send(arrival);
             ctx.request_repaint();
         });
         if let Err(err) = spawned {
@@ -1694,12 +1776,20 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if crash::graphics_lost() {
+            self.save_all();
+            crash::end_without_graphics();
+        }
+        if self.drawn {
+            crash::opened();
+        }
         self.attach_media(frame);
         self.tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+        self.drawn = true;
     }
 
     /// Warna jendela sebelum isinya digambar, misalnya selagi ukurannya
@@ -1709,11 +1799,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        if self.settings_changed.is_some() {
-            self.save_settings();
-        }
-        let snapshot = self.player.snapshot();
-        self.keep_session(&snapshot, true);
+        self.save_all();
+        crash::closing();
     }
 }
 

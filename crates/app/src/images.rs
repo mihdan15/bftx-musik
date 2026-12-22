@@ -26,7 +26,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_core::images::covering;
-use bftx_musik_core::palette;
+use bftx_musik_core::{guard, palette};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
 use image::RgbaImage;
 use image::imageops::{self, FilterType};
@@ -449,7 +449,12 @@ fn work(shared: &Shared, fetch: &Fetcher, finished: &Sender<Finished>, ctx: &egu
                     file
                 }),
             };
-            match file.and_then(|file| open(&file, job.crop, job.target)) {
+            // Panik karena berkas yang rusak hanya menggagalkan gambar itu,
+            // utasnya tetap jalan.
+            let opened = file.and_then(|file| {
+                guard::catch(|| open(&file, job.crop, job.target)).unwrap_or(Err("berkasnya rusak".to_owned()))
+            });
+            match opened {
                 Ok((image, color)) => Outcome::Image { image, color },
                 Err(_) => Outcome::Failed,
             }

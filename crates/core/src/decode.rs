@@ -22,12 +22,16 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 use crate::error::{Error, Result};
+use crate::guard;
 
 const STEREO: ChannelCount = NonZero::new(2).unwrap();
 const RATE_44K: SampleRate = NonZero::new(44_100).unwrap();
 /// Paket rusak berturut-turut sebanyak ini (sekitar 4,6 detik audio) berarti
 /// alirannya memang tidak bisa didekode, bukan sekadar cacat sesaat.
 const MAX_BAD_PACKETS: u32 = 200;
+/// Galat untuk dekoder yang panik. Yang gagal hanya lagu itu: utas suara yang
+/// memanggilnya tetap jalan untuk lagu berikutnya.
+const BROKEN: &str = "dekodernya berhenti mendadak";
 
 /// Tempat galat dekode dicatat. Salinannya bisa dipegang utas lain, supaya
 /// galat tetap terbaca setelah sumber audio diserahkan ke pemutar.
@@ -192,6 +196,43 @@ impl AudioSource {
         }
     }
 
+    /// Melompat tepat ke `position`, yang belum melewati akhir lagu.
+    fn seek_to(&mut self, position: Duration) -> std::result::Result<(), SeekError> {
+        let time =
+            Time::try_from_secs_f64(position.as_secs_f64()).ok_or_else(|| seek_error("posisi di luar jangkauan"))?;
+
+        // Lompatan bisa diminta di tengah satu bingkai. Kanal yang sedang
+        // giliran dicatat supaya urutan kanal tidak tertukar sesudahnya.
+        let channels = usize::from(self.channels.get());
+        let pending_channel = self.cursor % channels;
+
+        let landed = self
+            .format
+            .seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) })
+            .map_err(|err| seek_error(&err.to_string()))?;
+        self.decoder.reset();
+        self.samples.clear();
+        self.cursor = 0;
+        self.ended = false;
+        self.failure.take();
+
+        // Demuxer mendarat di awal paket sebelum posisi yang diminta. Sampel
+        // di antaranya dibuang supaya pemutaran mulai tepat di posisi itu.
+        let behind = landed.required_ts.get().saturating_sub(landed.actual_ts.get()).max(0);
+        let skip_seconds = self
+            .time_base
+            .and_then(|base| base.calc_time(Timestamp::new(behind)))
+            .map(|time| time.as_secs_f64())
+            .unwrap_or(0.0);
+        let skip_frames = (skip_seconds * f64::from(self.sample_rate.get())).round() as usize;
+        for _ in 0..skip_frames * channels + pending_channel {
+            if self.next().is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Mendekode paket berikutnya ke `samples`. `false` berarti lagu habis
     /// atau dekode gagal; kalau gagal, `failure` terisi.
     fn refill(&mut self) -> bool {
@@ -247,9 +288,16 @@ impl Iterator for AudioSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.cursor >= self.samples.len() && (self.ended || !self.refill()) {
-            self.ended = true;
-            return None;
+        if self.cursor >= self.samples.len() {
+            let refilled = !self.ended
+                && guard::catch(|| self.refill()).unwrap_or_else(|| {
+                    self.failure.set(BROKEN.to_owned());
+                    false
+                });
+            if !refilled {
+                self.ended = true;
+                return None;
+            }
         }
         let sample = self.samples[self.cursor];
         self.cursor += 1;
@@ -286,39 +334,7 @@ impl Source for AudioSource {
             self.ended = true;
             return Ok(());
         }
-        let time =
-            Time::try_from_secs_f64(position.as_secs_f64()).ok_or_else(|| seek_error("posisi di luar jangkauan"))?;
-
-        // Lompatan bisa diminta di tengah satu bingkai. Kanal yang sedang
-        // giliran dicatat supaya urutan kanal tidak tertukar sesudahnya.
-        let channels = usize::from(self.channels.get());
-        let pending_channel = self.cursor % channels;
-
-        let landed = self
-            .format
-            .seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) })
-            .map_err(|err| seek_error(&err.to_string()))?;
-        self.decoder.reset();
-        self.samples.clear();
-        self.cursor = 0;
-        self.ended = false;
-        self.failure.take();
-
-        // Demuxer mendarat di awal paket sebelum posisi yang diminta. Sampel
-        // di antaranya dibuang supaya pemutaran mulai tepat di posisi itu.
-        let behind = landed.required_ts.get().saturating_sub(landed.actual_ts.get()).max(0);
-        let skip_seconds = self
-            .time_base
-            .and_then(|base| base.calc_time(Timestamp::new(behind)))
-            .map(|time| time.as_secs_f64())
-            .unwrap_or(0.0);
-        let skip_frames = (skip_seconds * f64::from(self.sample_rate.get())).round() as usize;
-        for _ in 0..skip_frames * channels + pending_channel {
-            if self.next().is_none() {
-                break;
-            }
-        }
-        Ok(())
+        guard::catch(|| self.seek_to(position)).unwrap_or_else(|| Err(seek_error(BROKEN)))
     }
 }
 
@@ -360,7 +376,70 @@ fn seek_error(message: &str) -> SeekError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
+
+    /// Berkas audio yang pembacanya panik begitu `broken` menyala.
+    struct Breaks {
+        data: Cursor<Vec<u8>>,
+        broken: Arc<AtomicBool>,
+    }
+
+    impl Breaks {
+        /// Lagu AAC senyap, stereo 44,1 kHz, sekitar 9 menit.
+        fn silence() -> (AudioSource, Arc<AtomicBool>) {
+            let frame =
+                [0xFF, 0xF1, 0x50, 0x80, 0x02, 0x1F, 0xFC, 0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23, 0x80];
+            let broken = Arc::new(AtomicBool::new(false));
+            let file = Breaks { data: Cursor::new(frame.repeat(24_000)), broken: Arc::clone(&broken) };
+            (AudioSource::open_as(Box::new(file), "aac").unwrap(), broken)
+        }
+
+        fn check(&self) {
+            assert!(!self.broken.load(Ordering::Relaxed), "pembacanya dibuat panik");
+        }
+    }
+
+    impl Read for Breaks {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.check();
+            self.data.read(buffer)
+        }
+    }
+
+    impl Seek for Breaks {
+        fn seek(&mut self, target: SeekFrom) -> std::io::Result<u64> {
+            self.check();
+            self.data.seek(target)
+        }
+    }
+
+    impl MediaSource for Breaks {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+
+        fn byte_len(&self) -> Option<u64> {
+            Some(self.data.get_ref().len() as u64)
+        }
+    }
+
+    #[test]
+    fn a_panicking_decoder_only_ends_its_song() {
+        let (mut source, broken) = Breaks::silence();
+        assert_eq!(source.by_ref().take(4096).count(), 4096, "lagunya bisa didekode");
+        broken.store(true, Ordering::Relaxed);
+        let rest = source.by_ref().count();
+        assert!(rest < 24_000 * 2048 - 4096, "berhenti sebelum akhir lagu");
+        assert_eq!(source.failure().as_deref(), Some(BROKEN));
+        assert_eq!(source.next(), None);
+
+        let (mut source, broken) = Breaks::silence();
+        broken.store(true, Ordering::Relaxed);
+        assert!(source.try_seek(Duration::from_secs(300)).is_err());
+    }
 
     fn report() -> DecodeReport {
         DecodeReport {

@@ -46,4 +46,8 @@ opt-level = 2
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+# Nama fungsi dan nomor baris untuk jejak di galat.txt. Di Windows letaknya di
+# berkas .pdb tersendiri, jadi bftx-musik.exe tidak membesar. Di Android ikut
+# dibuang strip.
+debug = "line-tables-only"
 strip = true

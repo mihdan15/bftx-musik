@@ -310,8 +310,13 @@ impl Store {
         if let Some(folder) = std::env::var_os("BFTX_MUSIK_DATA").filter(|folder| !folder.is_empty()) {
             return Store::at(PathBuf::from(folder));
         }
-        let beside = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
-        if let Some(beside) = beside.filter(|folder| folder.join(PORTABLE_MARK).is_file()) {
+        Store::for_program(&std::env::current_exe().unwrap_or_default())
+    }
+
+    /// Folder data yang dipakai program di `program`, kalau tidak ditentukan
+    /// lewat variabel lingkungan.
+    pub fn for_program(program: &Path) -> Store {
+        if let Some(beside) = program.parent().filter(|folder| folder.join(PORTABLE_MARK).is_file()) {
             return Store { folder: Some(beside.join("data")), portable: true };
         }
         Store {

@@ -12,7 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::Engine;
 use crate::decode::AudioSource;
 use crate::equalizer::{self, FLAT, Gains};
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::guard;
 use crate::model::Song;
 use crate::output::{Output, PendingSeek};
 use crate::queue::{Queue, Repeat};
@@ -26,6 +27,9 @@ const TICK: Duration = Duration::from_millis(100);
 const RESTART_AFTER: Duration = Duration::from_secs(3);
 /// Volume saat aplikasi pertama dibuka.
 pub const DEFAULT_VOLUME: f32 = 0.7;
+/// Nama utas pengendali. Kalau utas ini berhenti, pemutar tidak menjalankan
+/// perintah apa pun lagi.
+pub const THREAD: &str = "bftx-musik-pemutar";
 
 /// Lagu yang sudah siap diputar.
 pub struct Loaded {
@@ -208,7 +212,7 @@ impl Player {
         // tidak dijalankan dan keadaannya tetap diam. Itu hanya terjadi saat
         // sistem kehabisan sumber daya.
         let (for_loaders, for_snapshots) = (messages.clone(), Arc::clone(&shared));
-        let _ = thread::Builder::new().name("bftx-musik-pemutar".to_owned()).spawn(move || {
+        let _ = thread::Builder::new().name(THREAD.to_owned()).spawn(move || {
             let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |time| time.as_nanos() as u64);
             Controller {
                 loader,
@@ -362,6 +366,12 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.send(Command::Shutdown);
     }
+}
+
+/// Hasil `work`. Panik di dalamnya menjadi galat biasa, supaya pemutar tidak
+/// menunggu jawaban yang tidak akan datang.
+fn answered<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    guard::catch(work).unwrap_or_else(|| Err(Error::Decode("pemuatnya berhenti mendadak".to_owned())))
 }
 
 fn lock(shared: &Mutex<Snapshot>) -> MutexGuard<'_, Snapshot> {
@@ -623,7 +633,7 @@ impl Controller {
         let loader = Arc::clone(&self.loader);
         let messages = self.messages.clone();
         let spawned = thread::Builder::new().name("bftx-musik-muat".to_owned()).spawn(move || {
-            let outcome = loader(&song);
+            let outcome = answered(|| loader(&song));
             let _ = messages.send(Message::Loaded { generation, outcome });
         });
         if let Err(err) = spawned {
@@ -770,7 +780,7 @@ impl Controller {
         self.extending = Some(song.video_id.clone());
         let messages = self.messages.clone();
         let spawned = thread::Builder::new().name("bftx-musik-lagu-serupa".to_owned()).spawn(move || {
-            let outcome = more(&song);
+            let outcome = answered(|| more(&song));
             let _ = messages.send(Message::More { for_id: song.video_id, outcome });
         });
         if spawned.is_err() {
@@ -890,6 +900,12 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panicking_loader_still_answers() {
+        assert_eq!(answered(|| Ok(7)).unwrap(), 7);
+        assert!(matches!(answered(|| -> Result<u32> { panic!("dibuat panik") }), Err(Error::Decode(_))));
+    }
 
     #[test]
     fn volume_curve() {
