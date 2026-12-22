@@ -26,6 +26,7 @@ Perintah:
   putar <lagu>                Putar lagu
   lirik <kata kunci>          Cari lirik lagu di LRCLIB, lalu di YouTube Music
   serupa <lagu>               Tampilkan lagu-lagu serupa dari radio lagu itu
+  saran <teks>                Tampilkan saran kata kunci YouTube Music untuk teks itu
   hls <lagu>                  Periksa potongan berkas utuh dan dekode versi HLS tanpa suara
 
 <lagu> adalah ID video 11 karakter atau kata kunci. Kata kunci memakai hasil
@@ -133,6 +134,7 @@ fn run() -> Outcome {
         "putar" => play(&options),
         "lirik" => lyrics(&options),
         "serupa" => similar(&options),
+        "saran" => suggestions(&options),
         "hls" => hls_check(&options),
         "bantuan" => {
             print!("{HELP}");
@@ -447,6 +449,22 @@ fn similar(options: &Options) -> Outcome {
     println!("{} lagu serupa dalam {took} ms:", songs.len());
     for (number, song) in songs.iter().enumerate() {
         println!("{:>3}. {} | {}", number + 1, song.title, song_details(song));
+    }
+    Ok(())
+}
+
+fn suggestions(options: &Options) -> Outcome {
+    let text = query(options)?;
+    let started = Instant::now();
+    let found = Engine::new().search_suggestions(&text)?;
+    let took = started.elapsed().as_millis();
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&found)?);
+        return Ok(());
+    }
+    println!("{} saran dalam {took} ms:", found.len());
+    for (number, suggestion) in found.iter().enumerate() {
+        println!("{:>3}. {suggestion}", number + 1);
     }
     Ok(())
 }

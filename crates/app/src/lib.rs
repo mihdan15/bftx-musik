@@ -40,9 +40,11 @@ use eframe::wgpu;
 
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
-use crate::store::{Library, SavedAccount, Settings, Store};
+use crate::store::{Library, SavedAccount, Session as LastSession, Settings, Store};
 use crate::tray::{Tray, TrayCommand};
-use crate::view::{AccountState, Action, Content, Load, Route, SearchResults, ViewState, WindowAction};
+use crate::view::{
+    AccountState, Action, Content, Load, Route, SearchResults, SleepChoice, SleepShown, ViewState, WindowAction,
+};
 
 /// Nama aplikasi, dipakai untuk judul jendela.
 pub const NAME: &str = "BFTX Musik";
@@ -129,6 +131,12 @@ const HISTORY_KEPT: usize = 60;
 const LYRICS_KEPT: usize = 40;
 /// Pengaturan yang berubah disimpan setelah tidak berubah selama ini.
 const SETTINGS_SETTLE: Duration = Duration::from_secs(2);
+/// Saran pencarian diminta setelah pengetikan berhenti selama ini.
+const SUGGEST_WAIT: Duration = Duration::from_millis(180);
+/// Lama keterangan singkat di atas bilah pemutar tampil.
+const NOTICE_SHOWN: Duration = Duration::from_millis(2600);
+/// Selama lagu berjalan, posisinya di sesi terakhir diperbarui sesering ini.
+const SESSION_EVERY: Duration = Duration::from_secs(20);
 
 /// Yang diminta ke mesin. Dijalankan di utas tersendiri.
 #[derive(Clone)]
@@ -155,6 +163,16 @@ enum Request {
     },
     /// Buka jendela masuk Google dan tunggu sampai selesai.
     SignIn,
+    /// Saran pencarian untuk teks yang sedang diketik.
+    Suggest {
+        text: String,
+    },
+    /// Radio lagu `song`. `radio` membedakan radio yang sudah disusul
+    /// pilihan lain.
+    Radio {
+        radio: u64,
+        song: Song,
+    },
 }
 
 /// Hasil jendela masuk Google, setelah sesinya diperiksa ke YouTube.
@@ -173,6 +191,8 @@ enum Arrival {
     Lyrics { video_id: String, lyrics: Load<Option<Found>> },
     Account { generation: u64, outcome: Result<(Account, Load<AccountLibrary>), Error> },
     SignIn(SignedIn),
+    Suggest { text: String, found: Vec<String> },
+    Radio { radio: u64, song: Song, songs: Result<Vec<Song>, Error> },
 }
 
 impl Request {
@@ -197,6 +217,16 @@ impl Request {
                 Arrival::Account { generation, outcome }
             }
             Request::SignIn => Arrival::SignIn(sign_in(engine)),
+            // Saran yang gagal dimuat tidak perlu diberitahukan: kolom cari
+            // tetap bisa dipakai tanpanya.
+            Request::Suggest { text } => {
+                let found = engine.search_suggestions(&text).unwrap_or_default();
+                Arrival::Suggest { text, found }
+            }
+            Request::Radio { radio, song } => {
+                let songs = engine.radio(&song.video_id);
+                Arrival::Radio { radio, song, songs }
+            }
         }
     }
 
@@ -212,6 +242,10 @@ impl Request {
                 Arrival::Account { generation, outcome: Err(Error::Network(detail.to_owned())) }
             }
             Request::SignIn => Arrival::SignIn(SignedIn::Failed(detail.to_owned())),
+            Request::Suggest { text } => Arrival::Suggest { text, found: Vec::new() },
+            Request::Radio { radio, song } => {
+                Arrival::Radio { radio, song, songs: Err(Error::Network(detail.to_owned())) }
+            }
         }
     }
 }
@@ -253,6 +287,23 @@ pub(crate) fn link_to(page: &Page) -> Link {
         subtitle: page.subtitle.clone(),
         thumbnail: page.thumbnail.clone(),
     }
+}
+
+/// Antrean radio: lagu `song` lebih dulu, lalu lagu serupanya tanpa lagu itu
+/// sendiri.
+fn radio_queue(song: Song, similar: Vec<Song>) -> Vec<Song> {
+    let mut queue = vec![song];
+    for found in similar {
+        if !queue.iter().any(|kept| kept.video_id == found.video_id) {
+            queue.push(found);
+        }
+    }
+    queue
+}
+
+/// Menit timer tidur sebagai teks: `30 menit` atau `1 jam`.
+fn minutes_text(minutes: u32) -> String {
+    if minutes.is_multiple_of(60) { format!("{} jam", minutes / 60) } else { format!("{minutes} menit") }
 }
 
 /// Judul jendela: lagu yang sedang dimuat atau diputar, supaya terbaca dari
@@ -318,6 +369,24 @@ pub struct App {
     pages: HashMap<Target, Load<Page>>,
     /// Judul jendela yang terakhir dipasang.
     title: String,
+    /// Saran pencarian terakhir: teks yang dimintai saran dan sarannya.
+    suggestions: Option<(String, Vec<String>)>,
+    /// Teks yang akan dimintai saran, dan kapan permintaannya dikirim.
+    suggest_due: Option<(String, Instant)>,
+    /// Teks terakhir yang dimintai saran. Saran untuk teks lain dilewati.
+    suggest_sent: Option<String>,
+    /// Nomor radio terakhir yang diminta.
+    radio_id: u64,
+    /// Radio yang sedang dimuat. Kosong lagi kalau pengguna memutar lagu lain
+    /// sebelum radionya datang.
+    radio_waiting: Option<u64>,
+    /// Saat timer tidur menjeda musik.
+    sleep_at: Option<Instant>,
+    /// Keterangan singkat di atas bilah pemutar, dan kapan hilangnya.
+    notice: Option<(String, Instant)>,
+    /// Sesi terakhir yang disimpan: lagu, urutannya, panjang antrean, dan
+    /// sedang berjalan atau tidak, lalu kapan disimpan.
+    session_saved: Option<((String, usize, usize, bool), Instant)>,
     arrivals: Receiver<Arrival>,
     for_arrivals: Sender<Arrival>,
     ctx: egui::Context,
@@ -345,6 +414,10 @@ impl App {
         player.set_repeat(settings.repeat);
         player.set_autoplay(settings.autoplay);
         player.set_normalize(settings.normalize);
+        // Antrean dan posisi terakhir kembali, tanpa langsung diputar.
+        if let Some(last) = store.load_session() {
+            player.restore(last.queue, last.index, Duration::from_secs_f64(last.position.max(0.0)));
+        }
         // Sesi akun dipasang sebelum beranda diminta, supaya beranda yang
         // dimuat adalah beranda akun itu.
         let account = match store.load_account().and_then(|saved| Some((Session::new(saved.cookies)?, saved.account))) {
@@ -382,6 +455,14 @@ impl App {
             search_id: 0,
             pages: HashMap::new(),
             title: NAME.to_owned(),
+            suggestions: None,
+            suggest_due: None,
+            suggest_sent: None,
+            radio_id: 0,
+            radio_waiting: None,
+            sleep_at: None,
+            notice: None,
+            session_saved: None,
             arrivals,
             for_arrivals,
             ctx: ctx.clone(),
@@ -507,6 +588,93 @@ impl App {
                 ctx.request_repaint_after(SETTINGS_SETTLE - waited);
             }
         }
+        self.sleep_tick(ctx, &snapshot);
+        self.keep_session(&snapshot, false);
+        let now = Instant::now();
+        if let Some((_, until)) = &self.notice {
+            if now >= *until {
+                self.notice = None;
+            } else {
+                ctx.request_repaint_after(*until - now);
+            }
+        }
+        if let Some((text, due)) = &self.suggest_due {
+            if now >= *due {
+                let text = text.clone();
+                self.suggest_due = None;
+                self.suggest_sent = Some(text.clone());
+                self.send(Request::Suggest { text });
+            } else {
+                ctx.request_repaint_after(*due - now);
+            }
+        }
+    }
+
+    /// Timer tidur: menjeda musik begitu waktunya habis. Lagu yang masih
+    /// dimuat dijeda begitu mulai berjalan.
+    fn sleep_tick(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+        let Some(at) = self.sleep_at else { return };
+        let now = Instant::now();
+        if now < at {
+            ctx.request_repaint_after((at - now).min(Duration::from_secs(1)));
+            return;
+        }
+        match snapshot.status {
+            Status::Playing => {
+                self.player.toggle_pause();
+                self.sleep_at = None;
+            }
+            Status::Loading => ctx.request_repaint_after(Duration::from_millis(200)),
+            Status::Paused | Status::Idle => self.sleep_at = None,
+        }
+    }
+
+    /// Menyimpan antrean dan posisi lagu untuk dibuka lagi lain kali: saat
+    /// lagu atau antrean berganti, saat dijeda, dan tiap beberapa detik
+    /// selama lagu berjalan.
+    fn keep_session(&mut self, snapshot: &Snapshot, now: bool) {
+        let Some(song) = &snapshot.song else { return };
+        if snapshot.queue.is_empty() {
+            return;
+        }
+        let mark = (song.video_id.clone(), snapshot.index, snapshot.queue.len(), snapshot.status == Status::Playing);
+        let due = match &self.session_saved {
+            None => true,
+            Some((saved, at)) => *saved != mark || (mark.3 && at.elapsed() >= SESSION_EVERY),
+        };
+        if !(now || due) {
+            return;
+        }
+        if let Some(session) = LastSession::of(&snapshot.queue, snapshot.index, snapshot.position) {
+            // Kalau gagal, sesinya hanya tidak dilanjutkan lain kali.
+            let _ = self.store.save_session(&session);
+        }
+        self.session_saved = Some((mark, Instant::now()));
+    }
+
+    /// Menampilkan keterangan singkat di atas bilah pemutar.
+    fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now() + NOTICE_SHOWN));
+        self.ctx.request_repaint();
+    }
+
+    /// Keterangan singkat yang sedang tampil.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// Saran pencarian terakhir.
+    pub fn suggestions(&self) -> Option<&(String, Vec<String>)> {
+        self.suggestions.as_ref()
+    }
+
+    /// Timer tidur yang sedang berjalan.
+    pub fn sleep(&self) -> Option<SleepShown> {
+        match self.sleep_at {
+            Some(at) => Some(SleepShown::Remaining(at.saturating_duration_since(Instant::now()))),
+            None if self.player.snapshot().stop_after_current => Some(SleepShown::EndOfSong),
+            None => None,
+        }
     }
 
     /// Menggambar satu bingkai dan menjalankan apa yang diminta pengguna.
@@ -532,6 +700,9 @@ impl App {
             library: &self.library,
             lyrics: snapshot.song.as_ref().and_then(|song| self.lyrics.get(&song.video_id)),
             player: &snapshot,
+            suggestions: self.suggestions.as_ref(),
+            sleep: self.sleep(),
+            notice: self.notice.as_ref().map(|(text, _)| text.as_str()),
         };
         for action in view::draw(ui, &mut self.view, &mut self.images, &content) {
             self.apply(action);
@@ -556,18 +727,86 @@ impl App {
                 }
             }
             Action::Search(query) => {
+                self.library.searched(&query);
+                self.save_library();
                 self.start_search(query);
                 self.go(Route::Search);
             }
             Action::Play { songs, index } => {
                 self.play_when_loaded = None;
+                self.radio_waiting = None;
                 self.player.play(songs, index);
             }
-            Action::JumpTo(position) => self.player.jump_to(position),
+            Action::JumpTo(position) => {
+                self.radio_waiting = None;
+                self.player.jump_to(position);
+            }
+            Action::PlayNext(song) => {
+                let snapshot = self.player.snapshot();
+                let now = snapshot.song.as_ref().is_some_and(|now| now.video_id == song.video_id);
+                self.player.play_next(song);
+                if now && !snapshot.queue.is_empty() {
+                    self.notify("Lagu ini sedang diputar.");
+                } else if !snapshot.queue.is_empty() {
+                    self.notify("Lagu ini diputar sesudah lagu yang sekarang.");
+                }
+            }
+            Action::Enqueue(song) => {
+                let snapshot = self.player.snapshot();
+                let queued = snapshot.queue.iter().any(|queued| queued.video_id == song.video_id);
+                self.player.enqueue(song);
+                if queued {
+                    self.notify("Lagu ini sudah ada di antrean.");
+                } else if !snapshot.queue.is_empty() {
+                    self.notify("Lagu ditambahkan di akhir antrean.");
+                }
+            }
+            Action::RemoveFromQueue(position) => self.player.remove(position),
+            Action::ClearUpcoming => self.player.clear_upcoming(),
+            Action::StartRadio(song) => {
+                self.radio_id += 1;
+                self.radio_waiting = Some(self.radio_id);
+                self.play_when_loaded = None;
+                self.notify("Memuat radio lagu ini.");
+                self.send(Request::Radio { radio: self.radio_id, song });
+            }
+            Action::Suggest(text) => {
+                let text = text.trim().to_owned();
+                let known = self.suggestions.as_ref().is_some_and(|(asked, _)| *asked == text);
+                if text.is_empty() || known || self.suggest_sent.as_ref() == Some(&text) {
+                    self.suggest_due = None;
+                } else {
+                    self.suggest_due = Some((text, Instant::now() + SUGGEST_WAIT));
+                    self.ctx.request_repaint_after(SUGGEST_WAIT);
+                }
+            }
+            Action::ClearSearches => {
+                self.library.clear_searches();
+                self.save_library();
+            }
+            Action::Sleep(choice) => match choice {
+                SleepChoice::Off => {
+                    self.sleep_at = None;
+                    self.player.stop_after_current(false);
+                    self.notify("Timer tidur dimatikan.");
+                }
+                SleepChoice::Minutes(minutes) => {
+                    self.player.stop_after_current(false);
+                    self.sleep_at = Some(Instant::now() + Duration::from_secs(u64::from(minutes) * 60));
+                    self.notify(format!("Musik berhenti dalam {}.", minutes_text(minutes)));
+                }
+                SleepChoice::EndOfSong => {
+                    self.sleep_at = None;
+                    self.player.stop_after_current(true);
+                    self.notify("Musik berhenti di akhir lagu ini.");
+                }
+            },
+            Action::Notify(text) => self.notify(text),
             Action::PlayTarget(target) => match self.pages.get(&target) {
                 Some(Load::Ready(page)) => {
                     let songs = page.songs.clone();
                     self.play_when_loaded = None;
+                    self.radio_waiting = None;
                     if !songs.is_empty() {
                         self.player.play(songs, 0);
                     }
@@ -1006,6 +1245,24 @@ impl App {
                     }
                 }
             }
+            Arrival::Suggest { text, found } => {
+                if self.suggest_sent.as_ref() == Some(&text) {
+                    self.suggestions = Some((text, found));
+                }
+            }
+            Arrival::Radio { radio, song, songs } => {
+                if self.radio_waiting != Some(radio) {
+                    return;
+                }
+                self.radio_waiting = None;
+                match songs {
+                    Ok(similar) => {
+                        self.notice = None;
+                        self.player.play(radio_queue(song, similar), 0);
+                    }
+                    Err(_) => self.notify("Radio lagu ini tidak bisa dimuat. Coba lagi sebentar lagi."),
+                }
+            }
             Arrival::Page { target, page } => {
                 let Some(slot) = self.pages.get_mut(&target) else { return };
                 *slot = page;
@@ -1044,6 +1301,8 @@ impl eframe::App for App {
         if self.settings_changed.is_some() {
             self.save_settings();
         }
+        let snapshot = self.player.snapshot();
+        self.keep_session(&snapshot, true);
     }
 }
 
@@ -1073,5 +1332,33 @@ mod tests {
         song.artists.clear();
         player.song = Some(song);
         assert_eq!(window_title(&player), "Jalan Pulang");
+    }
+
+    fn named_song(id: &str) -> Song {
+        Song {
+            video_id: id.to_owned(),
+            title: format!("Lagu {id}"),
+            artists: Vec::new(),
+            album: None,
+            duration_secs: None,
+            thumbnail: None,
+            explicit: false,
+        }
+    }
+
+    #[test]
+    fn radio_starts_with_its_song_once() {
+        let similar = ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa1", "aaaaaaaaaa3"].map(named_song).to_vec();
+        let queue = radio_queue(named_song("aaaaaaaaaa1"), similar);
+        let ids: Vec<_> = queue.iter().map(|song| song.video_id.as_str()).collect();
+        assert_eq!(ids, ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"]);
+    }
+
+    #[test]
+    fn sleep_minutes_read_as_minutes_or_hours() {
+        assert_eq!(minutes_text(15), "15 menit");
+        assert_eq!(minutes_text(45), "45 menit");
+        assert_eq!(minutes_text(60), "1 jam");
+        assert_eq!(minutes_text(120), "2 jam");
     }
 }

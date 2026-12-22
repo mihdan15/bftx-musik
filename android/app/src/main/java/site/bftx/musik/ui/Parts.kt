@@ -3,6 +3,7 @@ package site.bftx.musik.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,10 +27,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +57,7 @@ import coil.compose.AsyncImage
 import site.bftx.musik.data.Card
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Link
+import site.bftx.musik.data.Named
 import site.bftx.musik.data.Shelf
 import site.bftx.musik.data.Song
 
@@ -173,7 +182,11 @@ fun Pill(
     }
 }
 
-/** Satu baris lagu: sampul atau nomor, judul, penyanyi, dan tanda hati. */
+/**
+ * Satu baris lagu: sampul atau nomor, judul, penyanyi, tanda hati, dan tombol menu lagu. Menu
+ * juga terbuka dengan menekan barisnya lama. [queued] berisi urutan lagu itu di antrean kalau
+ * lagunya bisa dihapus dari sana.
+ */
 @Composable
 fun SongRow(
     song: Song,
@@ -183,13 +196,20 @@ fun SongRow(
     onLike: () -> Unit,
     modifier: Modifier = Modifier,
     number: Int? = null,
+    actions: Actions? = null,
+    queued: Int? = null,
 ) {
+    var menu by remember { mutableStateOf(false) }
     Row(
         modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (actions != null) ({ menu = true }) else null,
+                onLongClickLabel = if (actions != null) "Buka menu lagu" else null,
+            )
             .background(if (current) Warna.Pink.copy(alpha = 0.12f) else Color.Transparent)
-            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (number != null) {
@@ -221,7 +241,72 @@ fun SongRow(
                 modifier = Modifier.size(20.dp),
             )
         }
+        if (actions != null) {
+            Box {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Ikon.Lainnya, contentDescription = "Menu ${song.title}", tint = Warna.Samar, modifier = Modifier.size(20.dp))
+                }
+                SongMenu(song, actions, menu, onDismiss = { menu = false }, queued = queued)
+            }
+        }
     }
+}
+
+/**
+ * Menu sebuah lagu: putar berikutnya, tambah ke antrean, radio, album, penyanyi, dan tautannya.
+ * [queued] berisi urutan lagu itu di antrean kalau lagunya bisa dihapus dari sana.
+ */
+@Composable
+fun SongMenu(song: Song, actions: Actions, expanded: Boolean, onDismiss: () -> Unit, queued: Int? = null) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(14.dp),
+        containerColor = Warna.Permukaan,
+    ) {
+        val choose = { action: () -> Unit ->
+            onDismiss()
+            action()
+        }
+        MenuItem("Putar berikutnya", Ikon.Berikutnya) { choose { actions.playNext(song) } }
+        MenuItem("Tambah ke antrean", Ikon.Tambah) { choose { actions.enqueue(song) } }
+        if (queued != null) MenuItem("Hapus dari antrean", Ikon.Tutup) { choose { actions.remove(queued) } }
+        MenuItem("Putar radio lagu ini", Ikon.Radio) { choose { actions.radio(song) } }
+        val album = song.album?.takeIf { it.id != null }
+        val artists = song.artists.filter { it.id != null }.take(3)
+        if (album != null || artists.isNotEmpty()) MenuLine()
+        if (album != null) MenuItem("Buka album", Ikon.Album) { choose { actions.openNamed(Kind.ALBUM, album) } }
+        for (artist in artists) {
+            MenuItem("Buka ${artist.name}", Ikon.Penyanyi) { choose { actions.openNamed(Kind.ARTIST, artist) } }
+        }
+        MenuLine()
+        MenuItem("Salin tautan", Ikon.Salin) { choose { actions.copyLink(song) } }
+    }
+}
+
+/** Satu pilihan di menu. */
+@Composable
+fun MenuItem(text: String, icon: ImageVector?, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text, style = gaya(14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = icon?.let { { Icon(it, contentDescription = null, tint = Warna.Redup, modifier = Modifier.size(20.dp)) } },
+        onClick = onClick,
+    )
+}
+
+/** Keterangan di menu yang tidak bisa diketuk, misalnya judulnya. */
+@Composable
+fun MenuNote(text: String) {
+    Text(
+        text,
+        style = gaya(12.5.sp, FontWeight.SemiBold, Warna.Redup),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+fun MenuLine() {
+    HorizontalDivider(color = Warna.Garis, modifier = Modifier.padding(vertical = 4.dp))
 }
 
 /** Kartu bersampul untuk album, playlist, penyanyi, atau lagu, dengan tombol putar di sampulnya. */
@@ -235,12 +320,13 @@ fun CoverCard(
     onPlay: (() -> Unit)?,
     modifier: Modifier = Modifier,
     width: Dp = 148.dp,
+    onLongClick: (() -> Unit)? = null,
 ) {
     Column(
         modifier
             .width(width)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .semantics { contentDescription = if (subtitle.isEmpty()) title else "$title, $subtitle" }
             .padding(6.dp),
     ) {
@@ -272,12 +358,12 @@ fun CoverCard(
 
 /** Kartu lebar untuk video musik. */
 @Composable
-fun VideoCard(song: Song, current: Boolean, onClick: () -> Unit) {
+fun VideoCard(song: Song, current: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
     Column(
         Modifier
             .width(232.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .semantics { contentDescription = "${song.title}, ${song.artistLine}" }
             .padding(6.dp),
     ) {
@@ -310,6 +396,13 @@ class Actions(
     val like: (Song) -> Unit,
     val open: (Link) -> Unit,
     val playLink: (Link) -> Unit,
+    val playNext: (Song) -> Unit = {},
+    val enqueue: (Song) -> Unit = {},
+    val radio: (Song) -> Unit = {},
+    /** Hapus lagu ke-n dalam urutan putar dari antrean. */
+    val remove: (Int) -> Unit = {},
+    val openNamed: (Kind, Named) -> Unit = { _, _ -> },
+    val copyLink: (Song) -> Unit = {},
 )
 
 /** Kartu tautan untuk album, playlist, dan penyanyi. */
@@ -360,6 +453,7 @@ fun LazyListScope.shelf(shelf: Shelf, actions: Actions, key: String) {
                         onClick = { actions.play(songs, index) },
                         onLike = { actions.like(song) },
                         modifier = Modifier.width(320.dp),
+                        actions = actions,
                     )
                 }
             }
@@ -368,10 +462,11 @@ fun LazyListScope.shelf(shelf: Shelf, actions: Actions, key: String) {
                 itemsIndexed(shelf.cards) { _, card ->
                     when (card) {
                         is Card.OfLink -> LinkCard(card.link, actions)
-                        is Card.OfSong -> {
+                        is Card.OfSong -> Box {
+                            var menu by remember { mutableStateOf(false) }
                             val start = { actions.play(songs, songs.indexOf(card.song).coerceAtLeast(0)) }
                             if (Images.isVideoPicture(card.song.thumb)) {
-                                VideoCard(card.song, card.song.id == actions.playing, start)
+                                VideoCard(card.song, card.song.id == actions.playing, start, onLongClick = { menu = true })
                             } else {
                                 CoverCard(
                                     title = card.song.title,
@@ -380,8 +475,10 @@ fun LazyListScope.shelf(shelf: Shelf, actions: Actions, key: String) {
                                     round = false,
                                     onClick = start,
                                     onPlay = null,
+                                    onLongClick = { menu = true },
                                 )
                             }
+                            SongMenu(card.song, actions, menu, onDismiss = { menu = false })
                         }
                     }
                 }
@@ -406,6 +503,7 @@ fun LazyListScope.songList(
             onClick = { actions.play(songs, index) },
             onLike = { actions.like(song) },
             number = if (numbered) index + 1 else null,
+            actions = actions,
         )
     }
 }

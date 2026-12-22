@@ -2,6 +2,7 @@ package site.bftx.musik.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,8 +29,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,10 +51,16 @@ fun AppRoot(vm: AppVm) {
     val actions = Actions(
         playing = play.song?.id,
         isLiked = { library.isLiked(it) },
-        play = { songs, index -> vm.hub.play(songs, index) },
+        play = { songs, index -> vm.play(songs, index) },
         like = { vm.toggleLike(it) },
         open = { vm.openLink(it) },
         playLink = { vm.playLink(it) },
+        playNext = { vm.playNext(it) },
+        enqueue = { vm.enqueue(it) },
+        radio = { vm.startRadio(it) },
+        remove = { vm.removeFromQueue(it) },
+        openNamed = { kind, named -> vm.openNamed(kind, named) },
+        copyLink = { vm.copyLink(it) },
     )
     BackHandler(enabled = vm.stack.size > 1 || vm.tab != Tab.BERANDA) { vm.back() }
 
@@ -72,7 +84,32 @@ fun AppRoot(vm: AppVm) {
                 BottomBar(vm.tab) { vm.selectTab(it) }
             }
         }
+        // Keterangan singkat: di atas pemutar kecil, atau di bawah bilah atas halaman Sedang diputar.
+        vm.notice?.let { text ->
+            val place = if (vm.screen == Screen.Playing) {
+                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp)
+            } else {
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (play.song != null) 140.dp else 78.dp)
+            }
+            NoticePill(text, place)
+        }
     }
+}
+
+@Composable
+private fun NoticePill(text: String, modifier: Modifier) {
+    val shape = RoundedCornerShape(50)
+    Text(
+        text,
+        style = gaya(13.5.sp, FontWeight.SemiBold),
+        modifier = modifier
+            .padding(horizontal = 24.dp)
+            .clip(shape)
+            .background(Warna.PermukaanTinggi)
+            .border(1.dp, Warna.Garis, shape)
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 /** Pemutar kecil di atas menu bawah. Ketuk untuk membuka halaman Sedang diputar. */

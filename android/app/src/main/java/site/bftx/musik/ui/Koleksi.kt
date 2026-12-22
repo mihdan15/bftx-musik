@@ -45,7 +45,7 @@ fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary) {
     var allHistory by rememberSaveable { mutableStateOf(false) }
     var allYoutube by rememberSaveable { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item(key = "kepala") { Header(library, onPlayLiked = { vm.hub.play(library.liked, 0) }) }
+        item(key = "kepala") { Header(library, onPlayLiked = { vm.play(library.liked, 0) }) }
 
         if (account is AccountUi.SignedIn) {
             youtube(account.library, actions, allYoutube, onShowAll = { allYoutube = true }, onRetry = { vm.loadAccount() })

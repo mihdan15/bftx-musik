@@ -49,6 +49,16 @@ pub enum Icon {
     Note,
     /// Pengganti foto penyanyi yang belum ada.
     Person,
+    /// Tiga titik, untuk membuka menu lagu.
+    More,
+    /// Jam, untuk pencarian yang pernah dilakukan.
+    Clock,
+    /// Bulan sabit, untuk timer tidur.
+    Moon,
+    /// Titik dengan gelombang di kiri dan kanannya, untuk radio lagu.
+    Radio,
+    /// Dua lembar bertumpuk, untuk menyalin tautan.
+    Copy,
     /// Tombol jendela.
     Minimize,
     Maximize,
@@ -305,6 +315,63 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
                 })
                 .collect();
             painter.add(filled(shoulders));
+        }
+        Icon::More => {
+            for x in [0.2, 0.5, 0.8] {
+                painter.circle_filled(at(x, 0.5), 0.085 * area.width(), color);
+            }
+        }
+        Icon::Clock => {
+            painter.circle_stroke(at(0.5, 0.5), 0.36 * area.width(), stroke);
+            painter.add(Shape::line(vec![at(0.5, 0.27), at(0.5, 0.5), at(0.66, 0.6)], stroke));
+        }
+        Icon::Moon => {
+            // Busur luar lewat kiri dari ujung atas ke ujung bawah, lalu busur
+            // dalam kembali ke ujung atas.
+            let (outer, outer_radius) = (pos2(0.50, 0.52), 0.34);
+            let tip = |degrees: f32| {
+                let angle = degrees.to_radians();
+                pos2(outer.x + outer_radius * angle.cos(), outer.y + outer_radius * angle.sin())
+            };
+            let (top, bottom) = (tip(-60.0), tip(60.0));
+            let inner = pos2(top.x - 0.05, outer.y);
+            let inner_radius = inner.distance(top);
+            let start = (bottom.y - inner.y).atan2(bottom.x - inner.x);
+            let end = TAU - start;
+            let mut points: Vec<Pos2> = (0..=16)
+                .map(|step| {
+                    let angle = (-60.0 - 240.0 * step as f32 / 16.0_f32).to_radians();
+                    pos2(outer.x + outer_radius * angle.cos(), outer.y + outer_radius * angle.sin())
+                })
+                .collect();
+            points.extend((1..16).map(|step| {
+                let angle = start + (end - start) * step as f32 / 16.0;
+                pos2(inner.x + inner_radius * angle.cos(), inner.y + inner_radius * angle.sin())
+            }));
+            let points = points.into_iter().map(|point| at(point.x, point.y)).collect();
+            painter.add(Shape::closed_line(points, stroke));
+        }
+        Icon::Radio => {
+            painter.circle_filled(at(0.5, 0.5), 0.08 * area.width(), color);
+            for (radius, sweep) in [(0.22_f32, 42.0_f32), (0.38, 38.0)] {
+                for middle in [0.0_f32, 180.0] {
+                    let arc = (0..=8)
+                        .map(|step| {
+                            let angle = (middle - sweep + 2.0 * sweep * step as f32 / 8.0).to_radians();
+                            at(0.5 + radius * angle.cos(), 0.5 + radius * angle.sin())
+                        })
+                        .collect();
+                    painter.add(Shape::line(arc, stroke));
+                }
+            }
+        }
+        Icon::Copy => {
+            let front = Rect::from_min_max(at(0.16, 0.32), at(0.68, 0.84));
+            painter.rect_stroke(front, corner * 1.5, stroke, StrokeKind::Middle);
+            painter.add(Shape::line(
+                vec![at(0.32, 0.32), at(0.32, 0.16), at(0.84, 0.16), at(0.84, 0.68), at(0.68, 0.68)],
+                stroke,
+            ));
         }
         Icon::Minimize => {
             painter.line_segment([at(0.0, 0.5), at(1.0, 0.5)], thin);

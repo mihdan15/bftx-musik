@@ -53,6 +53,15 @@ data class Page(
     fun link(): Link = Link(kind, id, title, subtitle, thumb)
 }
 
+/** Antrean radio: lagu [song] lebih dulu, lalu lagu serupanya tanpa lagu itu sendiri dan tanpa kembar. */
+fun radioQueue(song: Song, similar: List<Song>): List<Song> {
+    val seen = hashSetOf(song.id)
+    return listOf(song) + similar.filter { seen.add(it.id) }
+}
+
+/** Alamat lagu di YouTube Music. */
+fun songLink(id: String): String = "https://music.youtube.com/watch?v=$id"
+
 /** Satu baris lirik. [ms] waktu mulai baris, kosong untuk lirik tanpa waktu. */
 data class LyricLine(val ms: Long?, val text: String)
 

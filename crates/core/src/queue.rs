@@ -169,6 +169,58 @@ impl Queue {
         added
     }
 
+    /// Menaruh `song` tepat sesudah lagu yang sedang diputar. Lagu yang sudah
+    /// ada di antrean dipindah ke sana. Selama antrean diacak, lagu itu juga
+    /// ditaruh sesudah lagu yang sedang diputar di urutan aslinya. Salah kalau
+    /// `song` adalah lagu yang sedang diputar, atau antreannya kosong.
+    pub fn insert_next(&mut self, song: Song) -> bool {
+        let Some(current) = self.current().map(|playing| playing.video_id.clone()) else { return false };
+        if current == song.video_id {
+            return false;
+        }
+        if let Some(at) = self.songs.iter().position(|queued| queued.video_id == song.video_id) {
+            self.songs.remove(at);
+            if at < self.index {
+                self.index -= 1;
+            }
+        }
+        self.songs.insert(self.index + 1, song.clone());
+        if let Some(original) = &mut self.original {
+            original.retain(|queued| queued.video_id != song.video_id);
+            let after =
+                original.iter().position(|queued| queued.video_id == current).map_or(original.len(), |at| at + 1);
+            original.insert(after, song);
+        }
+        true
+    }
+
+    /// Menghapus lagu ke-`position` dalam urutan putar. Lagu yang sedang
+    /// diputar tidak bisa dihapus. Benar kalau terhapus.
+    pub fn remove(&mut self, position: usize) -> bool {
+        if position == self.index || position >= self.songs.len() {
+            return false;
+        }
+        let removed = self.songs.remove(position);
+        if position < self.index {
+            self.index -= 1;
+        }
+        if let Some(original) = &mut self.original {
+            original.retain(|queued| queued.video_id != removed.video_id);
+        }
+        true
+    }
+
+    /// Menghapus semua lagu sesudah lagu yang sedang diputar. Mengembalikan
+    /// jumlah lagu yang terhapus.
+    pub fn clear_upcoming(&mut self) -> usize {
+        let keep = (self.index + 1).min(self.songs.len());
+        let removed: Vec<Song> = self.songs.split_off(keep);
+        if let Some(original) = &mut self.original {
+            original.retain(|queued| !removed.iter().any(|gone| gone.video_id == queued.video_id));
+        }
+        removed.len()
+    }
+
     /// `songs` dengan lagu ke-`first` di depan dan sisanya diacak.
     fn shuffled_from(&mut self, mut songs: Vec<Song>, first: usize) -> Vec<Song> {
         let chosen = songs.remove(first);
@@ -293,6 +345,62 @@ mod tests {
         queue.append(vec![song(9)]);
         queue.set_shuffle(false);
         assert_eq!(queue.songs().last(), Some(&song(9)));
+        assert_eq!(queue.len(), 6);
+    }
+
+    #[test]
+    fn songs_go_next_or_away() {
+        let mut queue = Queue::new(5);
+        assert!(!queue.insert_next(song(1)), "antrean kosong");
+        queue.replace(songs(5), 1);
+        assert!(!queue.insert_next(song(1)), "lagu yang sedang diputar tetap di tempatnya");
+
+        // Lagu baru masuk sesudah lagu yang sedang diputar.
+        assert!(queue.insert_next(song(9)));
+        assert_eq!(ids(&queue)[1..4], [song(1), song(9), song(2)].map(|s| s.video_id));
+
+        // Lagu yang sudah ada dipindah, termasuk dari depan lagu yang diputar.
+        assert!(queue.insert_next(song(0)));
+        assert_eq!(queue.current(), Some(&song(1)));
+        assert_eq!(queue.index(), 0);
+        assert_eq!(queue.songs()[1], song(0));
+        assert_eq!(queue.len(), 6);
+
+        // Hapus: yang sedang diputar tidak bisa, yang lain bisa.
+        assert!(!queue.remove(queue.index()));
+        assert!(!queue.remove(99));
+        assert!(queue.remove(1));
+        assert_eq!(queue.songs()[1], song(9));
+        let before = queue.index();
+        queue.jump(3);
+        assert!(queue.remove(0), "lagu di depan lagu yang diputar");
+        assert_eq!(queue.index(), 2);
+        assert_ne!(before, queue.index());
+
+        // Kosongkan lagu berikutnya.
+        let upcoming = queue.len() - queue.index() - 1;
+        assert_eq!(upcoming, 1);
+        assert_eq!(queue.clear_upcoming(), upcoming);
+        assert!(queue.is_last());
+        assert_eq!(queue.clear_upcoming(), 0);
+    }
+
+    #[test]
+    fn queue_edits_follow_the_original_order_while_shuffled() {
+        let mut queue = Queue::new(11);
+        queue.replace(songs(6), 2);
+        queue.set_shuffle(true);
+        let playing = queue.current().cloned().expect("ada lagu");
+        assert!(queue.insert_next(song(20)));
+        assert_eq!(queue.songs()[1], song(20));
+        let upcoming = queue.songs()[2].clone();
+        assert!(queue.remove(2));
+        queue.set_shuffle(false);
+        // Di urutan asli, lagu baru ada tepat sesudah lagu yang sedang diputar,
+        // dan lagu yang dihapus hilang.
+        let at = queue.songs().iter().position(|s| *s == playing).expect("lagu yang diputar");
+        assert_eq!(queue.songs()[at + 1], song(20));
+        assert!(!queue.songs().contains(&upcoming));
         assert_eq!(queue.len(), 6);
     }
 

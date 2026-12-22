@@ -71,6 +71,10 @@ fn dispatch(method: &str, args: &str) -> Answer {
             let target = dto::target_from(&args).ok_or_else(|| failure("args", "halaman tidak dikenal".to_owned()))?;
             engine.open(&target).map(|page| dto::page(&page)).map_err(error)
         }
+        "suggest" => {
+            let text = text(&args, "text")?;
+            engine.search_suggestions(&text).map(|found| json!(found)).map_err(error)
+        }
         "radio" => {
             let id = text(&args, "id")?;
             engine.radio(&id).map(|songs| dto::songs(&songs)).map_err(error)

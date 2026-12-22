@@ -85,6 +85,11 @@ impl Engine {
         self.innertube.search_songs(query)
     }
 
+    /// Saran kata kunci YouTube Music untuk teks yang sedang diketik.
+    pub fn search_suggestions(&self, input: &str) -> Result<Vec<String>> {
+        self.innertube.search_suggestions(input)
+    }
+
     /// Mencari album, penyanyi, atau playlist di YouTube Music.
     pub fn search_links(&self, query: &str, kind: SearchKind) -> Result<Vec<Link>> {
         self.innertube.search_links(query, kind)

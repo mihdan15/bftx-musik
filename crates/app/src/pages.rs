@@ -930,9 +930,22 @@ fn playing(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conten
     let mut lines = parts::column(ui, texts, Align::Min);
     lines.spacing_mut().item_spacing.y = 6.0;
     lines.add(parts::clamped_label(&song.title, theme::bold(28.0), theme::WHITE, 2));
-    lines.add(parts::clamped_label(&song.artist_line(), theme::semibold(16.0), theme::WHITE.gamma_multiply(0.82), 1));
+    // Nama penyanyi dan album membuka halamannya.
+    parts::artist_links(&mut lines, cx.actions, &song, theme::semibold(16.0), theme::WHITE.gamma_multiply(0.82));
     if let Some(album) = &song.album {
-        lines.add(parts::clamped_label(&album.name, theme::regular(14.0), theme::WHITE.gamma_multiply(0.6), 1));
+        let (font, color) = (theme::regular(14.0), theme::WHITE.gamma_multiply(0.6));
+        match &album.browse_id {
+            Some(id) => {
+                let link = parts::link_label(&mut lines, &album.name, font, color);
+                link.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("Buka album {}", album.name)));
+                if link.clicked() {
+                    cx.actions.push(Action::Go(Route::Page(Target::Album(id.clone()))));
+                }
+            }
+            None => {
+                lines.add(parts::clamped_label(&album.name, font, color, 1));
+            }
+        }
     }
 
     // Lirik atau antrean di panel tembus pandang.
@@ -962,10 +975,33 @@ fn playing(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conten
         Beside::Queue => {
             ScrollArea::vertical().id_salt("antrean").auto_shrink([false, false]).show(&mut body_ui, |ui| {
                 ui.set_width(ui.available_width());
+                // Lagu sesudah lagu yang diputar bisa dihapus sekaligus.
+                let upcoming = current.map_or(0, |current| queue.len().saturating_sub(current + 1));
+                if upcoming > 0 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(parts::INSET);
+                        let text = format!("{upcoming} lagu lagi");
+                        ui.add(parts::plain_label(RichText::new(text).font(theme::regular(13.0)).color(theme::MUTED)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let clear = widgets::pill_button(
+                                ui,
+                                None,
+                                "Hapus lagu berikutnya",
+                                "Hapus lagu berikutnya dari antrean",
+                                PillLook::Quiet,
+                            );
+                            if clear.clicked() {
+                                cx.actions.push(Action::ClearUpcoming);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
                 // Klik sebuah lagu pindah ke lagu itu tanpa mengganti antrean.
                 let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
                 for (index, queued) in queue.iter().enumerate() {
-                    if parts::song_row(ui, cx, index, queued, Lead::Cover, current == Some(index)).clicked() {
+                    let is_current = current == Some(index);
+                    if parts::song_row(ui, cx, index, queued, Lead::Cover, is_current, Some(index)).clicked() {
                         cx.actions.push(Action::JumpTo(index));
                     }
                 }

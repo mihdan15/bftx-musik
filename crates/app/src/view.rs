@@ -15,9 +15,9 @@ use bftx_musik_core::player::{Snapshot, Status, TroubleKind};
 use bftx_musik_core::queue::Repeat;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, PointerButton, Rect,
-    ResizeDirection, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo,
-    pos2, vec2,
+    self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, PointerButton, Popup, Rect,
+    RectAlign, ResizeDirection, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 
 use crate::images::Images;
@@ -123,6 +123,24 @@ impl SearchResults {
     }
 }
 
+/// Pilihan timer tidur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SleepChoice {
+    Off,
+    /// Berhenti setelah sekian menit.
+    Minutes(u32),
+    /// Berhenti setelah lagu yang sedang diputar selesai.
+    EndOfSong,
+}
+
+/// Timer tidur yang sedang berjalan, untuk ditampilkan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SleepShown {
+    /// Sisa waktunya.
+    Remaining(Duration),
+    EndOfSong,
+}
+
 /// Semua yang dibaca tampilan pada satu bingkai.
 pub struct Content<'a> {
     pub route: &'a Route,
@@ -147,6 +165,13 @@ pub struct Content<'a> {
     pub start_menu: bool,
     /// Folder tempat pengaturan dan koleksi disimpan, kalau ada.
     pub data_folder: Option<&'a Path>,
+    /// Saran pencarian YouTube Music: teks yang dimintai saran dan sarannya.
+    pub suggestions: Option<&'a (String, Vec<String>)>,
+    /// Timer tidur yang sedang berjalan.
+    pub sleep: Option<SleepShown>,
+    /// Keterangan singkat di atas bilah pemutar, misalnya setelah lagu masuk
+    /// antrean.
+    pub notice: Option<&'a str>,
     /// Akun Google dan pustaka YouTube Music-nya.
     pub account: &'a AccountState,
     pub player: &'a Snapshot,
@@ -191,6 +216,24 @@ pub enum Action {
     ToggleSave(Link),
     /// Kosongkan riwayat putar.
     ClearHistory,
+    /// Putar lagu ini sesudah lagu yang sedang diputar.
+    PlayNext(Song),
+    /// Tambahkan lagu ini di belakang antrean.
+    Enqueue(Song),
+    /// Hapus lagu ke-`n` dalam urutan putar dari antrean.
+    RemoveFromQueue(usize),
+    /// Hapus semua lagu sesudah lagu yang sedang diputar.
+    ClearUpcoming,
+    /// Putar radio lagu ini: lagu itu, lalu lagu-lagu serupa.
+    StartRadio(Song),
+    /// Minta saran pencarian untuk teks yang sedang diketik.
+    Suggest(String),
+    /// Kosongkan riwayat pencarian.
+    ClearSearches,
+    /// Pasang atau matikan timer tidur.
+    Sleep(SleepChoice),
+    /// Tampilkan keterangan singkat di atas bilah pemutar.
+    Notify(String),
     /// Buka jendela masuk Google.
     SignIn,
     /// Keluar dari akun Google: sesinya dihapus dari komputer ini.
@@ -247,6 +290,18 @@ pub struct ViewState {
     /// Geseran lirik bertimer untuk satu lagu, dalam sepersepuluh detik:
     /// positif berarti baris tampil lebih cepat. Hilang saat lagunya berganti.
     pub(crate) lyrics_shift: Option<(String, i32)>,
+    /// Fokus kolom cari yang berikutnya datang dari jendela yang baru dibuka,
+    /// jadi daftar saran belum perlu dibuka.
+    quiet_focus: bool,
+    /// Daftar saran di bawah kolom cari sedang dibuka. Dibuka saat kolomnya
+    /// diklik, diketik, atau dipanggil dengan Ctrl+F.
+    suggest_open: bool,
+    /// Saran di bawah kolom cari yang dipilih dengan tombol panah.
+    suggest_pick: Option<usize>,
+    /// Letak daftar saran pada bingkai sebelumnya. Klik yang dilepas di
+    /// atasnya tetap sampai ke daftar walaupun kolom cari sudah kehilangan
+    /// fokus.
+    suggest_rect: Option<Rect>,
 }
 
 impl Default for ViewState {
@@ -264,6 +319,10 @@ impl Default for ViewState {
             all_youtube_history: false,
             lyrics_line: None,
             lyrics_shift: None,
+            quiet_focus: true,
+            suggest_open: false,
+            suggest_pick: None,
+            suggest_rect: None,
         }
     }
 }
@@ -329,6 +388,9 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         pages::show(&mut page, state, &mut cx, content);
     });
 
+    if let Some(notice) = content.notice {
+        notice_pill(ui, window, notice, content.player.song.is_some());
+    }
     if !maximized {
         resize_edges(ui, window, &mut actions);
     }
@@ -436,13 +498,62 @@ fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized:
 
     let width = (right - 24.0 - left).clamp(160.0, 480.0);
     let field = Rect::from_min_size(pos2(left, rect.center().y - 20.0), vec2(width, 40.0));
-    search_field(ui, field, state, actions);
+    search_field(ui, field, state, content, actions);
 }
 
-/// Kolom cari: lonjong, dengan ikon kaca pembesar di kirinya.
-fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, actions: &mut Vec<Action>) {
+/// Saran di bawah kolom cari: riwayat pencarian saat kolomnya kosong, atau
+/// riwayat yang cocok lalu saran YouTube Music untuk teks yang diketik.
+/// Isinya pasangan teks dan benar-tidaknya dari riwayat.
+fn suggestion_list(typed: &str, content: &Content<'_>) -> Vec<(String, bool)> {
+    const SHOWN: usize = 8;
+    let mut list: Vec<(String, bool)> = Vec::new();
+    let add = |text: &str, past: bool, list: &mut Vec<(String, bool)>| {
+        if list.len() < SHOWN && !list.iter().any(|(kept, _)| kept.eq_ignore_ascii_case(text)) {
+            list.push((text.to_owned(), past));
+        }
+    };
+    let searches = &content.library.searches;
+    if typed.is_empty() {
+        for past in searches {
+            add(past, true, &mut list);
+        }
+        return list;
+    }
+    let lower = typed.to_lowercase();
+    for past in searches.iter().filter(|past| past.to_lowercase().contains(&lower)).take(3) {
+        add(past, true, &mut list);
+    }
+    if let Some((asked, found)) = content.suggestions
+        && asked.trim().eq_ignore_ascii_case(typed)
+    {
+        for suggestion in found {
+            add(suggestion, false, &mut list);
+        }
+    }
+    list
+}
+
+/// Kolom cari: lonjong, dengan ikon kaca pembesar di kirinya. Selama kolom
+/// dipakai, di bawahnya tampil riwayat pencarian dan saran YouTube Music.
+/// Panah atas dan bawah memilih saran, Enter mencarinya.
+fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, content: &Content<'_>, actions: &mut Vec<Action>) {
     let id = Id::unique("kolom-cari");
     let focused = ui.memory(|memory| memory.has_focus(id));
+    let typed = state.query.trim().to_owned();
+    let options = suggestion_list(&typed, content);
+    if focused && !options.is_empty() {
+        let (down, up) = ui.input_mut(|input| {
+            (input.consume_key(Modifiers::NONE, Key::ArrowDown), input.consume_key(Modifiers::NONE, Key::ArrowUp))
+        });
+        if (down || up) && !state.suggest_open {
+            state.suggest_open = true;
+        } else if down {
+            state.suggest_pick = Some(state.suggest_pick.map_or(0, |pick| (pick + 1).min(options.len() - 1)));
+        }
+        if up {
+            state.suggest_pick = state.suggest_pick.and_then(|pick| pick.checked_sub(1));
+        }
+    }
     let mut area = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
     let fill = if focused { theme::SURFACE_HIGH } else { theme::SURFACE };
     let frame =
@@ -465,11 +576,111 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, actions: &mut Ve
     if state.focus_search {
         field.request_focus();
         state.focus_search = false;
+        state.suggest_open = !std::mem::take(&mut state.quiet_focus);
+    }
+    if field.clicked() {
+        state.suggest_open = true;
+    }
+    if field.changed() {
+        state.suggest_open = true;
+        state.suggest_pick = None;
+        let text = state.query.trim();
+        if !text.is_empty() {
+            actions.push(Action::Suggest(text.to_owned()));
+        }
     }
     let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-    let query = state.query.trim();
-    if entered && !query.is_empty() {
-        actions.push(Action::Search(query.to_owned()));
+    if entered {
+        let picked = state.suggest_pick.and_then(|pick| options.get(pick)).map(|(text, _)| text.clone());
+        let query = picked.unwrap_or_else(|| state.query.trim().to_owned());
+        if !query.is_empty() {
+            state.query = query.clone();
+            actions.push(Action::Search(query));
+        }
+        state.suggest_open = false;
+        state.suggest_pick = None;
+        state.suggest_rect = None;
+        return;
+    }
+
+    // Daftar saran tetap tampil selama penunjuk ada di atasnya, supaya klik
+    // yang dilepas di sana tidak hilang bersama fokus kolom cari.
+    let over = state
+        .suggest_rect
+        .is_some_and(|area| ui.input(|input| input.pointer.hover_pos().is_some_and(|at| area.contains(at))));
+    let still = ui.memory(|memory| memory.has_focus(id));
+    if !(still || over) {
+        state.suggest_open = false;
+    }
+    if options.is_empty() || !state.suggest_open {
+        state.suggest_rect = None;
+        state.suggest_pick = None;
+        return;
+    }
+    let mut chosen = None;
+    let mut forget = false;
+    let shown = egui::Area::new(Id::unique("saran-cari"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos2(field.rect.left(), field.rect.bottom() + 6.0))
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(Stroke::new(1.0, theme::LINE))
+                .corner_radius(16)
+                .inner_margin(Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(field.rect.width() - 12.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (index, (text, past)) in options.iter().enumerate() {
+                        let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Cari {text}")));
+                        let lit = response.hovered() || state.suggest_pick == Some(index);
+                        if lit {
+                            ui.painter().rect_filled(row, 10, Color32::from_white_alpha(16));
+                        }
+                        let mark = Rect::from_center_size(pos2(row.left() + 20.0, row.center().y), Vec2::splat(15.0));
+                        let icon = if *past { Icon::Clock } else { Icon::Search };
+                        widgets::paint_icon(ui.painter(), mark, icon, theme::MUTED);
+                        let label = Rect::from_min_max(
+                            pos2(row.left() + 40.0, row.top()),
+                            pos2(row.right() - 10.0, row.bottom()),
+                        );
+                        parts::text_in(
+                            ui,
+                            label,
+                            Align::Min,
+                            RichText::new(text).font(theme::regular(14.0)).color(theme::TEXT),
+                        );
+                        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            chosen = Some(text.clone());
+                        }
+                    }
+                    if typed.is_empty() {
+                        ui.add_space(4.0);
+                        let clear = ui.add(
+                            Label::new(
+                                RichText::new("Hapus riwayat cari").font(theme::semibold(12.5)).color(theme::ACCENT),
+                            )
+                            .sense(Sense::click())
+                            .selectable(false),
+                        );
+                        if clear.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            forget = true;
+                        }
+                    }
+                });
+        });
+    state.suggest_rect = Some(shown.response.rect);
+    if forget {
+        actions.push(Action::ClearSearches);
+    }
+    if let Some(query) = chosen {
+        state.query = query.clone();
+        state.suggest_open = false;
+        state.suggest_pick = None;
+        state.suggest_rect = None;
+        ui.memory_mut(|memory| memory.surrender_focus(id));
+        actions.push(Action::Search(query));
     }
 }
 
@@ -621,7 +832,8 @@ fn player_bar(
     let cover = Rect::from_min_size(pos2(left.left(), left.center().y - COVER / 2.0), Vec2::splat(COVER));
     let open = ui.interact(left, Id::unique("buka-sedang-diputar"), Sense::click());
     open.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Buka Sedang diputar"));
-    if open.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    let open = open.on_hover_cursor(CursorIcon::PointingHand);
+    if open.clicked() {
         actions.push(Action::Go(Route::Playing));
     }
     let radius = widgets::radius_of(cover, CoverShape::Square);
@@ -637,26 +849,47 @@ fn player_bar(
                 TroubleKind::Cut => "Lagu berhenti sebelum selesai.",
                 TroubleKind::Device => "Perangkat suara tidak bisa dibuka.",
             };
-            (headline.to_owned(), theme::WARN, Some(trouble.detail.as_str()))
+            (Some(headline), theme::WARN, Some(trouble.detail.as_str()))
         }
-        (None, Status::Loading) => ("Memuat lagu".to_owned(), theme::MUTED, None),
-        (None, _) => (song.artist_line(), theme::MUTED, None),
+        (None, Status::Loading) => (Some("Memuat lagu"), theme::MUTED, None),
+        (None, _) => (None, theme::MUTED, None),
     };
     let heart = Rect::from_center_size(pos2(left.right() - 16.0, left.center().y), Vec2::splat(32.0));
-    let texts = Rect::from_min_max(pos2(cover.right() + 14.0, left.top()), pos2(heart.left() - 6.0, left.bottom()));
+    let more = heart.translate(vec2(-34.0, 0.0));
+    let texts = Rect::from_min_max(pos2(cover.right() + 14.0, left.top()), pos2(more.left() - 4.0, left.bottom()));
     let liked = content.library.is_liked(&song.video_id);
     let label = if liked { "Batal menyukai lagu yang sedang diputar" } else { "Sukai lagu yang sedang diputar" };
     if widgets::heart_button(ui, heart, Id::unique("suka-pemutar"), liked, false, label).clicked() {
         actions.push(Action::ToggleLike(song.clone()));
     }
+    // Menu lagu yang sedang diputar: dari tombol tiga titik atau klik kanan.
+    let button = widgets::icon_button(
+        ui,
+        more,
+        Id::unique("menu-pemutar"),
+        Icon::More,
+        "Menu lagu yang sedang diputar",
+        ButtonLook::Ghost,
+        true,
+    );
+    Popup::menu(&button)
+        .frame(parts::menu_frame())
+        .align(RectAlign::TOP_START)
+        .show(|ui| parts::song_menu(ui, actions, song, None));
+    Popup::context_menu(&open).frame(parts::menu_frame()).show(|ui| parts::song_menu(ui, actions, song, None));
     let mut lines = parts::column(ui, Rect::from_center_size(texts.center(), vec2(texts.width(), 46.0)), Align::Min);
     lines.spacing_mut().item_spacing.y = 2.0;
     lines.add(parts::plain_label(RichText::new(&song.title).font(theme::semibold(15.0)).color(theme::WHITE)));
-    // Kalimat galat harus terbaca utuh, jadi boleh turun ke baris kedua.
-    let rows = if detail.is_some() { 2 } else { 1 };
-    let second = lines.add(parts::clamped_label(&second, theme::regular(13.0), second_color, rows));
-    if let Some(detail) = detail {
-        second.on_hover_text(detail);
+    match second {
+        Some(second) => {
+            // Kalimat galat harus terbaca utuh, jadi boleh turun ke baris kedua.
+            let rows = if detail.is_some() { 2 } else { 1 };
+            let second = lines.add(parts::clamped_label(second, theme::regular(13.0), second_color, rows));
+            if let Some(detail) = detail {
+                second.on_hover_text(detail);
+            }
+        }
+        None => parts::artist_links(&mut lines, actions, song, theme::regular(13.0), theme::MUTED),
     }
 
     // Tengah: tiga tombol di atas, posisi lagu di bawahnya.
@@ -777,6 +1010,7 @@ fn player_bar(
     );
     let speaker = Rect::from_center_size(pos2(volume.left() - 16.0, right.center().y), Vec2::splat(22.0));
     widgets::paint_speaker(ui.painter(), speaker, player.volume, theme::MUTED);
+    sleep_button(ui, speaker, right, content.sleep, actions);
     let bar =
         Bar { id: id("volume"), label: "Volume", value: player.volume, buffered: None, step: 0.05, enabled: true }
             .show(ui, volume);
@@ -789,6 +1023,76 @@ fn player_bar(
         }
         None => state.volume_sent = None,
     }
+}
+
+/// Tombol timer tidur di kiri pengeras suara, dengan sisa waktunya kalau
+/// timernya berjalan dan tempatnya cukup.
+fn sleep_button(ui: &mut Ui, speaker: Rect, right: Rect, sleep: Option<SleepShown>, actions: &mut Vec<Action>) {
+    let moon = Rect::from_center_size(pos2(speaker.left() - 24.0, right.center().y), Vec2::splat(32.0));
+    if moon.left() < right.left() {
+        return;
+    }
+    let (label, left) = match sleep {
+        None => ("Timer tidur".to_owned(), None),
+        Some(SleepShown::Remaining(left)) => {
+            (format!("Timer tidur: musik berhenti dalam {}", clock(left.as_secs())), Some(clock(left.as_secs())))
+        }
+        Some(SleepShown::EndOfSong) => ("Timer tidur: musik berhenti di akhir lagu ini".to_owned(), None),
+    };
+    let look = ButtonLook::Switch(sleep.is_some());
+    let button = widgets::icon_button(ui, moon, Id::unique("timer-tidur"), Icon::Moon, &label, look, true);
+    if let Some(left) = left {
+        let text = Rect::from_min_max(pos2(right.left(), moon.top()), pos2(moon.left() - 2.0, moon.bottom()));
+        if text.width() >= 44.0 {
+            parts::text_in(ui, text, Align::Max, RichText::new(left).font(theme::mono(12.0)).color(theme::ACCENT));
+        }
+    }
+    Popup::menu(&button).frame(parts::menu_frame()).align(RectAlign::TOP_END).show(|ui| {
+        ui.set_width(240.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let note = match sleep {
+            None => "Hentikan musik setelah".to_owned(),
+            Some(SleepShown::Remaining(left)) => format!("Musik berhenti dalam {}", clock(left.as_secs())),
+            Some(SleepShown::EndOfSong) => "Musik berhenti di akhir lagu ini".to_owned(),
+        };
+        parts::menu_note(ui, &note);
+        for (minutes, text) in [(15, "15 menit"), (30, "30 menit"), (45, "45 menit"), (60, "1 jam")] {
+            if parts::menu_item(ui, Icon::Clock, text).clicked() {
+                actions.push(Action::Sleep(SleepChoice::Minutes(minutes)));
+            }
+        }
+        if parts::menu_item(ui, Icon::Note, "Akhir lagu ini").clicked() {
+            actions.push(Action::Sleep(SleepChoice::EndOfSong));
+        }
+        if sleep.is_some() {
+            parts::menu_line(ui);
+            if parts::menu_item(ui, Icon::Close, "Matikan timer").clicked() {
+                actions.push(Action::Sleep(SleepChoice::Off));
+            }
+        }
+    });
+}
+
+/// Keterangan singkat di atas bilah pemutar, misalnya setelah lagu masuk
+/// antrean.
+fn notice_pill(ui: &Ui, window: Rect, text: &str, above_bar: bool) {
+    let bottom = window.bottom() - if above_bar { BAR_HEIGHT + 18.0 } else { 28.0 };
+    egui::Area::new(Id::unique("keterangan"))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(pos2(window.center().x, bottom))
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(theme::SURFACE_HIGH)
+                .stroke(Stroke::new(1.0, theme::LINE))
+                .corner_radius(20)
+                .inner_margin(Margin::symmetric(18, 10))
+                .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) })
+                .show(ui, |ui| {
+                    ui.add(Label::new(RichText::new(text).font(theme::semibold(13.5)).color(theme::WHITE)).extend());
+                });
+        });
 }
 
 /// Detik menjadi `m:dd` atau `j:mm:dd`.

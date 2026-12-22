@@ -34,7 +34,7 @@ pub use browse::{parse_feed, parse_page};
 pub use library::{library_continuation, parse_account, parse_library_links, parse_library_songs};
 pub use next::{parse_lyrics_id, parse_lyrics_page, parse_radio};
 pub use player::{parse_formats, parse_player};
-pub use search::{parse_search_links, parse_search_songs};
+pub use search::{parse_search_links, parse_search_songs, parse_suggestions};
 
 const MUSIC_API: &str = "https://music.youtube.com/youtubei/v1";
 const YOUTUBE_API: &str = "https://www.youtube.com/youtubei/v1";
@@ -196,6 +196,16 @@ impl Client {
     pub fn search_songs(&self, query: &str) -> Result<Vec<Song>> {
         let answer = self.search(query, FILTER_SONGS)?;
         Ok(parse_search_songs(&answer))
+    }
+
+    /// Saran kata kunci YouTube Music untuk `input` yang sedang diketik.
+    pub fn search_suggestions(&self, input: &str) -> Result<Vec<String>> {
+        let input = input.trim();
+        if input.is_empty() {
+            return Ok(Vec::new());
+        }
+        let answer = self.music("music/get_search_suggestions", None, json!({ "input": input }), "saran cari")?;
+        Ok(parse_suggestions(&answer))
     }
 
     /// Mencari album, penyanyi, atau playlist di YouTube Music.

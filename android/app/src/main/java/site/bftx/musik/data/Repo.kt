@@ -34,6 +34,12 @@ object Repo {
 
     suspend fun radio(id: String): List<Song> = io { Json.songs(array(engineCall("radio", JSONObject().put("id", id)))) }
 
+    /** Saran pencarian YouTube Music untuk teks yang sedang diketik. */
+    suspend fun suggest(text: String): List<String> = io {
+        val list = array(engineCall("suggest", JSONObject().put("text", text)))
+        (0 until list.length()).mapNotNull { list.optString(it).takeIf(String::isNotBlank) }
+    }
+
     /** Lirik lagu, atau null kalau tidak ada di mana pun. */
     suspend fun lyrics(song: Song, lengthMs: Long?): Lyrics? = io {
         val args = JSONObject().put("song", Json.songJson(song))

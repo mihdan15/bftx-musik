@@ -9,8 +9,9 @@ use bftx_musik_core::model::{Card, Link, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align, Color32, CursorIcon, FontId, Id, Label, Layout, Rect, Response, RichText, Role, ScrollArea, Sense, Spinner,
-    Ui, UiBuilder, Vec2, WidgetInfo, pos2, scroll_area::ScrollBarVisibility, vec2,
+    Align, Color32, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, Popup, Rect, RectAlign, Response, RichText,
+    Role, ScrollArea, Sense, Shadow, Spinner, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2,
+    scroll_area::ScrollBarVisibility, vec2,
 };
 
 use crate::images::Images;
@@ -149,7 +150,7 @@ pub fn song_list(ui: &mut Ui, cx: &mut Cx<'_>, songs: &[Song], shown: usize, lea
             Some(current) => current == index,
             None => cx.playing().is_some_and(|playing| playing.video_id == song.video_id),
         };
-        if song_row(ui, cx, index, song, lead, is_current).clicked() {
+        if song_row(ui, cx, index, song, lead, is_current, None).clicked() {
             cx.actions.push(Action::Play { songs: songs.to_vec(), index });
         }
     }
@@ -157,10 +158,21 @@ pub fn song_list(ui: &mut Ui, cx: &mut Cx<'_>, songs: &[Song], shown: usize, lea
 }
 
 /// Satu baris lagu selebar ruang yang tersisa. Seluruh barisnya bisa diklik.
+/// Klik kanan, atau tombol tiga titik yang muncul saat baris ditunjuk, membuka
+/// menu lagu.
 ///
-/// Baris lagu yang sedang diputar diberi latar gradasi aksen dan batang yang
-/// naik turun.
-pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, index: usize, song: &Song, lead: Lead, current: bool) -> Response {
+/// Baris lagu yang sedang diputar diberi latar aksen dan batang yang naik
+/// turun. `queued` berisi urutan lagu itu di antrean kalau barisnya ada di
+/// daftar antrean, supaya lagunya bisa dihapus dari sana.
+pub fn song_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    index: usize,
+    song: &Song,
+    lead: Lead,
+    current: bool,
+    queued: Option<usize>,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let artists = song.artist_line();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}, {artists}", song.title)));
@@ -180,7 +192,8 @@ pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, index: usize, song: &Song, lead: L
     let inner = rect.shrink2(vec2(INSET + 4.0, 0.0));
     let lead_width = if lead == Lead::Number { 36.0 } else { ROW_COVER + 16.0 };
     let (lead_rect, rest) = inner.split_left_right_at_x(inner.left() + lead_width);
-    let (rest, length) = rest.split_left_right_at_x(rest.right() - 58.0);
+    let (rest, more_column) = rest.split_left_right_at_x(rest.right() - 38.0);
+    let (rest, length) = rest.split_left_right_at_x(rest.right() - 54.0);
     let (rest, heart_column) = rest.split_left_right_at_x(rest.right() - 40.0);
     // Di halaman album semua lagunya dari album itu, jadi namanya tidak
     // diulang di tiap baris.
@@ -252,7 +265,8 @@ pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, index: usize, song: &Song, lead: L
     // Tanda hati: selalu tampil untuk lagu yang disukai, dan muncul saat
     // barisnya ditunjuk untuk lagu lain.
     let liked = cx.library.is_liked(&song.video_id);
-    if liked || response.contains_pointer() || response.has_focus() {
+    let pointed = response.contains_pointer() || response.has_focus();
+    if liked || pointed {
         let heart = Rect::from_center_size(heart_column.center(), Vec2::splat(32.0));
         let label = if liked { format!("Batal menyukai {}", song.title) } else { format!("Sukai {}", song.title) };
         if widgets::heart_button(ui, heart, response.id.with("suka"), liked, current, &label).clicked() {
@@ -260,7 +274,161 @@ pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, index: usize, song: &Song, lead: L
         }
     }
 
+    // Lagu yang sedang diputar tidak bisa dihapus dari antrean.
+    let removable = queued.filter(|_| !current);
+    let menu_id = response.id.with("menu");
+    if pointed || Popup::is_id_open(ui.ctx(), menu_id) {
+        let more = Rect::from_center_size(more_column.center(), Vec2::splat(32.0));
+        let label = format!("Menu {}", song.title);
+        let button =
+            widgets::icon_button(ui, more, response.id.with("lainnya"), Icon::More, &label, ButtonLook::Ghost, true);
+        Popup::menu(&button)
+            .id(menu_id)
+            .frame(menu_frame())
+            .align(RectAlign::BOTTOM_END)
+            .show(|ui| song_menu(ui, cx.actions, song, removable));
+    }
+    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, removable));
+
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Lebar menu lagu.
+const MENU_WIDTH: f32 = 240.0;
+
+/// Bingkai menu yang melayang di atas halaman.
+pub fn menu_frame() -> Frame {
+    Frame::new()
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(14)
+        .inner_margin(Margin::same(6))
+        .shadow(Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(120) })
+}
+
+/// Isi menu sebuah lagu: putar berikutnya, tambah ke antrean, radio, album,
+/// penyanyi, dan tautannya. `queued` berisi urutan lagu itu di antrean kalau
+/// lagunya bisa dihapus dari sana.
+pub fn song_menu(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, queued: Option<usize>) {
+    ui.set_width(MENU_WIDTH);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    if menu_item(ui, Icon::Next, "Putar berikutnya").clicked() {
+        actions.push(Action::PlayNext(song.clone()));
+    }
+    if menu_item(ui, Icon::Plus, "Tambah ke antrean").clicked() {
+        actions.push(Action::Enqueue(song.clone()));
+    }
+    if let Some(position) = queued
+        && menu_item(ui, Icon::Close, "Hapus dari antrean").clicked()
+    {
+        actions.push(Action::RemoveFromQueue(position));
+    }
+    if menu_item(ui, Icon::Radio, "Putar radio lagu ini").clicked() {
+        actions.push(Action::StartRadio(song.clone()));
+    }
+
+    let album = song.album.as_ref().and_then(|album| album.browse_id.as_ref());
+    let artists: Vec<_> = song
+        .artists
+        .iter()
+        .filter_map(|artist| artist.browse_id.as_ref().map(|id| (artist.name.as_str(), id)))
+        .take(3)
+        .collect();
+    if album.is_some() || !artists.is_empty() {
+        menu_line(ui);
+    }
+    if let Some(id) = album
+        && menu_item(ui, Icon::Disc, "Buka album").clicked()
+    {
+        actions.push(Action::Go(Route::Page(Target::Album(id.clone()))));
+    }
+    for (name, id) in artists {
+        if menu_item(ui, Icon::Person, &format!("Buka {name}")).clicked() {
+            actions.push(Action::Go(Route::Page(Target::Artist(id.clone()))));
+        }
+    }
+
+    menu_line(ui);
+    if menu_item(ui, Icon::Copy, "Salin tautan").clicked() {
+        ui.ctx().copy_text(song_link(&song.video_id));
+        actions.push(Action::Notify("Tautan lagu disalin.".to_owned()));
+    }
+}
+
+/// Teks yang bisa diklik seperti tautan: bergaris bawah saat ditunjuk.
+pub fn link_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
+    let label =
+        Label::new(RichText::new(text).font(font).color(color)).truncate().sense(Sense::click()).selectable(false);
+    let response = ui.add(label);
+    if response.hovered() || response.has_focus() {
+        let rect = response.rect;
+        ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, color));
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Nama penyanyi sebuah lagu dalam satu baris. Nama yang punya halaman bisa
+/// diklik untuk membukanya.
+pub fn artist_links(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, font: FontId, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (number, artist) in song.artists.iter().enumerate() {
+            if number > 0 {
+                ui.add(plain_label(RichText::new(", ").font(font.clone()).color(color)));
+            }
+            match &artist.browse_id {
+                Some(id) => {
+                    let response = link_label(ui, &artist.name, font.clone(), color);
+                    response.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("Buka {}", artist.name)));
+                    if response.clicked() {
+                        actions.push(Action::Go(Route::Page(Target::Artist(id.clone()))));
+                    }
+                }
+                None => {
+                    ui.add(plain_label(RichText::new(&artist.name).font(font.clone()).color(color)));
+                }
+            }
+        }
+    });
+}
+
+/// Alamat lagu di YouTube Music.
+pub fn song_link(video_id: &str) -> String {
+    format!("https://music.youtube.com/watch?v={video_id}")
+}
+
+/// Satu pilihan di menu: ikon dan teksnya.
+pub fn menu_item(ui: &mut Ui, icon: impl Into<Option<Icon>>, text: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(MENU_WIDTH, 36.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, text));
+    let lit = response.hovered() || response.has_focus();
+    if lit {
+        ui.painter().rect_filled(rect, 9, Color32::from_white_alpha(18));
+    }
+    if let Some(icon) = icon.into() {
+        // Silang digambar sampai ke tepi kotaknya, jadi kotaknya diperkecil
+        // supaya sama besar dengan ikon lain.
+        let side = if icon == Icon::Close { 10.0 } else { 16.0 };
+        let mark = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(side));
+        widgets::paint_icon(ui.painter(), mark, icon, if lit { theme::WHITE } else { theme::MUTED });
+    }
+    let label = Rect::from_min_max(pos2(rect.left() + 42.0, rect.top()), pos2(rect.right() - 10.0, rect.bottom()));
+    text_in(ui, label, Align::Min, RichText::new(text).font(theme::regular(14.0)).color(theme::TEXT));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Keterangan di menu yang tidak bisa diklik, misalnya judulnya.
+pub fn menu_note(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 30.0), Sense::hover());
+    let label = rect.shrink2(vec2(12.0, 0.0));
+    text_in(ui, label, Align::Min, RichText::new(text).font(theme::semibold(12.5)).color(theme::MUTED));
+}
+
+/// Garis pemisah di menu.
+pub fn menu_line(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 9.0), Sense::hover());
+    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, theme::LINE));
 }
 
 /// Kartu yang digambar, tanpa menyalin isinya.
@@ -449,6 +617,9 @@ fn card(ui: &mut Ui, cx: &mut Cx<'_>, card: CardRef<'_>, width: f32) -> Picked {
         lines.add(plain_label(RichText::new(subtitle).font(theme::regular(12.5)).color(theme::MUTED)));
     }
 
+    if let CardRef::Song(song) = card {
+        Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, None));
+    }
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if badge {
         Picked::Play
@@ -511,6 +682,7 @@ fn video_card(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, width: f32) -> Picked {
     lines.add(plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(title_color)));
     lines.add(plain_label(RichText::new(song.artist_line()).font(theme::regular(12.5)).color(theme::MUTED)));
 
+    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, None));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if badge || response.clicked() { Picked::Card } else { Picked::Nothing }
 }
@@ -644,7 +816,8 @@ pub fn shelf<'a>(
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         for (row, song) in column.iter().enumerate() {
                                             let current = cx.playing().is_some_and(|now| now.video_id == song.video_id);
-                                            if song_row(ui, cx, first + row, song, Lead::Cover, current).clicked() {
+                                            if song_row(ui, cx, first + row, song, Lead::Cover, current, None).clicked()
+                                            {
                                                 picked = Some((CardRef::Song(song), Picked::Card));
                                             }
                                         }

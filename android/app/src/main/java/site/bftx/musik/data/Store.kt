@@ -13,12 +13,30 @@ data class LocalLibrary(
     val saved: List<Link> = emptyList(),
     val history: List<Song> = emptyList(),
     val recent: List<Link> = emptyList(),
+    /** Pencarian terakhir, tanpa kembar. */
+    val searches: List<String> = emptyList(),
 ) {
     fun isLiked(id: String): Boolean = liked.any { it.id == id }
 
     fun isSaved(kind: Kind, id: String): Boolean = saved.any { it.kind == kind && it.id == id }
 
     val isEmpty: Boolean get() = liked.isEmpty() && saved.isEmpty() && history.isEmpty()
+}
+
+/** Antrean dan posisi lagu terakhir, untuk dilanjutkan saat aplikasi dibuka lagi. */
+data class LastSession(val queue: List<Song>, val index: Int, val positionMs: Long) {
+    companion object {
+        /**
+         * Sesi dari antrean dalam urutan putar. Antrean yang panjang dipotong di sekitar lagu ke-[index].
+         * Null kalau [index] di luar antrean.
+         */
+        fun of(queue: List<Song>, index: Int, positionMs: Long): LastSession? {
+            if (index !in queue.indices) return null
+            val start = (index - Store.SESSION_SONGS / 2).coerceIn(0, (queue.size - Store.SESSION_SONGS).coerceAtLeast(0))
+            val kept = queue.subList(start, (start + Store.SESSION_SONGS).coerceAtMost(queue.size)).toList()
+            return LastSession(kept, index - start, positionMs.coerceAtLeast(0))
+        }
+    }
 }
 
 data class Settings(
@@ -74,6 +92,27 @@ class Store(private val folder: File) {
 
     fun clearHistory() = updateLibrary(_library.value.copy(history = emptyList()))
 
+    /** Mencatat pencarian di urutan teratas riwayat cari, tanpa kembar. */
+    fun searched(query: String) {
+        val text = query.trim()
+        if (text.isEmpty()) return
+        val now = _library.value
+        val searches = listOf(text) + now.searches.filter { !it.equals(text, ignoreCase = true) }
+        if (searches.take(SEARCHES_KEPT) == now.searches) return
+        updateLibrary(now.copy(searches = searches.take(SEARCHES_KEPT)))
+    }
+
+    fun clearSearches() = updateLibrary(_library.value.copy(searches = emptyList()))
+
+    /** Menyimpan sesi terakhir. Ditulis di utas penyimpan. */
+    fun saveSession(session: LastSession) {
+        val text = sessionJson(session).toString()
+        writer.execute { write(SESSION, text) }
+    }
+
+    /** Sesi terakhir, kalau ada. Membaca berkas, jadi sebaiknya tidak sering dipanggil. */
+    fun loadSession(): LastSession? = read(SESSION)?.let(::session)
+
     fun setAutoplay(on: Boolean) = updateSettings(_settings.value.copy(autoplay = on))
 
     fun setNormalize(on: Boolean) = updateSettings(_settings.value.copy(normalize = on))
@@ -119,6 +158,9 @@ class Store(private val folder: File) {
             saved = Json.links(o.optJSONArray("saved")),
             history = Json.songs(o.optJSONArray("history")),
             recent = Json.links(o.optJSONArray("recent")),
+            searches = o.optJSONArray("searches")?.let { list ->
+                (0 until list.length()).mapNotNull { list.optString(it).takeIf(String::isNotBlank) }
+            } ?: emptyList(),
         )
     }
 
@@ -130,6 +172,9 @@ class Store(private val folder: File) {
     companion object {
         const val LIBRARY = "koleksi.json"
         const val SETTINGS = "pengaturan.json"
+        const val SESSION = "sesi.json"
+        const val SEARCHES_KEPT = 10
+        const val SESSION_SONGS = 500
         const val HISTORY_KEPT = 200
         const val RECENT_KEPT = 12
 
@@ -138,5 +183,14 @@ class Store(private val folder: File) {
             .put("saved", JSONArray(library.saved.map(Json::linkJson)))
             .put("history", JSONArray(library.history.map(Json::songJson)))
             .put("recent", JSONArray(library.recent.map(Json::linkJson)))
+            .put("searches", JSONArray(library.searches))
+
+        fun sessionJson(session: LastSession): JSONObject = JSONObject()
+            .put("queue", JSONArray(session.queue.map(Json::songJson)))
+            .put("index", session.index)
+            .put("positionMs", session.positionMs)
+
+        fun session(o: JSONObject): LastSession? =
+            LastSession.of(Json.songs(o.optJSONArray("queue")), o.optInt("index", -1), o.optLong("positionMs"))
     }
 }

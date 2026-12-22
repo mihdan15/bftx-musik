@@ -57,6 +57,37 @@ pub(super) fn interleave(first: Vec<Link>, second: Vec<Link>) -> Vec<Link> {
     }
 }
 
+/// Saran yang ditampilkan paling banyak.
+const MAX_SUGGESTIONS: usize = 8;
+
+/// Saran kata kunci dari jawaban `music/get_search_suggestions`, urut seperti
+/// di YouTube Music dan tanpa kembar. Hasil langsung (penyanyi, lagu) yang ikut
+/// dikirim di jawaban itu dilewati.
+pub fn parse_suggestions(answer: &Value) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    super::library::visit(answer, 0, &mut |key, node| {
+        if key != "searchSuggestionRenderer" && key != "historySuggestionRenderer" {
+            return false;
+        }
+        let query = node
+            .pointer("/navigationEndpoint/searchEndpoint/query")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                runs_text(node.pointer("/suggestion/runs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]))
+            });
+        let query = query.trim().to_owned();
+        if !query.is_empty()
+            && found.len() < MAX_SUGGESTIONS
+            && !found.iter().any(|kept| kept.eq_ignore_ascii_case(&query))
+        {
+            found.push(query);
+        }
+        true
+    });
+    found
+}
+
 /// Baris hasil dari semua rak di jawaban `search`.
 fn search_rows(answer: &Value) -> impl Iterator<Item = &Value> {
     answer
@@ -635,5 +666,24 @@ mod tests {
         assert_eq!(parse_duration("104 jt pemutaran"), None);
         assert_eq!(parse_duration(""), None);
         assert_eq!(parse_duration("1.2.3.4"), None);
+    }
+
+    #[test]
+    fn suggestions_keep_queries_only() {
+        let suggestion = |query: &str, rest: &str| {
+            json!({ "searchSuggestionRenderer": {
+                "suggestion": { "runs": [{ "text": query.split(' ').next().unwrap(), "bold": true }, { "text": rest }] },
+                "navigationEndpoint": { "searchEndpoint": { "query": query } }
+            } })
+        };
+        let answer = json!({ "contents": [{ "sectionListRenderer": { "contents": [{ "musicShelfRenderer": { "contents": [
+            suggestion("senja kala", ""),
+            suggestion("senja kala jalan pulang", " jalan pulang"),
+            suggestion("Senja Kala", ""),
+            { "searchSuggestionRenderer": { "suggestion": { "runs": [{ "text": "rumah " }, { "text": "kayu" }] } } },
+            { "musicResponsiveListItemRenderer": { "flexColumns": [] } }
+        ] } }] } }] });
+        assert_eq!(parse_suggestions(&answer), ["senja kala", "senja kala jalan pulang", "rumah kayu"]);
+        assert!(parse_suggestions(&json!({})).is_empty());
     }
 }

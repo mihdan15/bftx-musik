@@ -1,11 +1,16 @@
 package site.bftx.musik.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,10 +28,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.bftx.musik.data.Link
 
 const val EMPTY_SEARCH = "Ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter."
@@ -34,19 +46,43 @@ const val EMPTY_SEARCH = "Ketik judul lagu, album, atau nama penyanyi di kolom c
 /** Lagu yang tampil di hasil cari sebelum diminta tampil semua. */
 private const val SONGS_SHOWN = 5
 
+/** Saran yang tampil di bawah kolom cari. */
+private const val SUGGESTIONS_SHOWN = 8
+
+/**
+ * Saran di bawah kolom cari: pencarian terakhir saat kolomnya kosong, atau pencarian terakhir yang
+ * cocok lalu saran YouTube Music untuk teks yang diketik. Isinya teks dan benar-tidaknya dari
+ * riwayat cari.
+ */
+fun suggestionList(typed: String, searches: List<String>, suggestions: Pair<String, List<String>>?): List<Pair<String, Boolean>> {
+    val list = mutableListOf<Pair<String, Boolean>>()
+    val add = { text: String, past: Boolean ->
+        if (list.size < SUGGESTIONS_SHOWN && list.none { it.first.equals(text, ignoreCase = true) }) list.add(text to past)
+    }
+    if (typed.isEmpty()) {
+        searches.forEach { add(it, true) }
+        return list
+    }
+    searches.filter { it.contains(typed, ignoreCase = true) }.take(3).forEach { add(it, true) }
+    if (suggestions != null && suggestions.first.equals(typed, ignoreCase = true)) suggestions.second.forEach { add(it, false) }
+    return list
+}
+
 @Composable
 fun SearchScreen(vm: AppVm, actions: Actions) {
     val focus = LocalFocusManager.current
+    val library by vm.store.library.collectAsStateWithLifecycle()
+    var focused by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
             value = vm.query,
-            onValueChange = { vm.query = it },
+            onValueChange = { vm.typed(it) },
             placeholder = { Text("Cari lagu, album, atau penyanyi", style = Gaya.Biasa.copy(color = Warna.Samar)) },
             singleLine = true,
             leadingIcon = { Icon(Ikon.Cari, contentDescription = null, tint = Warna.Redup) },
             trailingIcon = {
                 if (vm.query.isNotEmpty()) {
-                    IconButton(onClick = { vm.query = "" }) {
+                    IconButton(onClick = { vm.typed("") }) {
                         Icon(Ikon.Tutup, contentDescription = "Kosongkan kolom cari", tint = Warna.Redup)
                     }
                 }
@@ -65,11 +101,56 @@ fun SearchScreen(vm: AppVm, actions: Actions) {
                 focusedContainerColor = Warna.Permukaan,
                 unfocusedContainerColor = Warna.Permukaan,
             ),
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
+                .onFocusChanged { focused = it.isFocused },
         )
-        when (val search = vm.search) {
-            null -> Note(EMPTY_SEARCH)
+        val typed = vm.query.trim()
+        val options = suggestionList(typed, library.searches, vm.suggestions)
+        val search = vm.search
+        when {
+            focused && options.isNotEmpty() -> Suggestions(
+                options,
+                canClear = typed.isEmpty(),
+                onPick = {
+                    vm.runSearch(it)
+                    focus.clearFocus()
+                },
+                onClear = { vm.clearSearches() },
+            )
+            search == null -> Note(EMPTY_SEARCH)
             else -> Results(search, actions, onRetry = { vm.runSearch(search.query) })
+        }
+    }
+}
+
+@Composable
+private fun Suggestions(options: List<Pair<String, Boolean>>, canClear: Boolean, onPick: (String) -> Unit, onClear: () -> Unit) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
+        items(options, key = { it.first }) { (text, past) ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClickLabel = "Cari $text", role = Role.Button) { onPick(text) }
+                    .padding(horizontal = 20.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(if (past) Ikon.Riwayat else Ikon.Cari, contentDescription = null, tint = Warna.Samar, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(16.dp))
+                Text(text, style = gaya(15.sp, color = Warna.Teks), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (canClear) {
+            item(key = "hapus-riwayat") {
+                Text(
+                    "Hapus riwayat cari",
+                    style = gaya(13.5.sp, FontWeight.SemiBold, Warna.Aksen),
+                    modifier = Modifier
+                        .clickable(role = Role.Button, onClick = onClear)
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                )
+            }
         }
     }
 }

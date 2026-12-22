@@ -98,6 +98,8 @@ pub struct Snapshot {
     /// Volume, 0.0 (senyap) sampai 1.0 (penuh).
     pub volume: f32,
     pub trouble: Option<Trouble>,
+    /// Pemutar berhenti setelah lagu yang sedang diputar selesai.
+    pub stop_after_current: bool,
 }
 
 impl Default for Snapshot {
@@ -116,6 +118,7 @@ impl Default for Snapshot {
             downloaded: 0.0,
             volume: DEFAULT_VOLUME,
             trouble: None,
+            stop_after_current: false,
         }
     }
 }
@@ -142,6 +145,12 @@ enum Command {
     SetRepeat(Repeat),
     SetAutoplay(bool),
     SetNormalize(bool),
+    PlayNext(Song),
+    Enqueue(Song),
+    Remove(usize),
+    ClearUpcoming,
+    StopAfterCurrent(bool),
+    Restore { queue: Vec<Song>, index: usize, position: Duration },
     Shutdown,
 }
 
@@ -227,6 +236,7 @@ impl Player {
                 ended_at: None,
                 volume: DEFAULT_VOLUME,
                 trouble: None,
+                stop_after_current: false,
             }
             .run();
         });
@@ -296,6 +306,42 @@ impl Player {
     /// YouTube dipelankan sebanyak selisihnya.
     pub fn set_normalize(&self, on: bool) {
         self.send(Command::SetNormalize(on));
+    }
+
+    /// Memutar `song` sesudah lagu yang sedang diputar. Kalau antrean masih
+    /// kosong, lagu itu langsung diputar.
+    pub fn play_next(&self, song: Song) {
+        self.send(Command::PlayNext(song));
+    }
+
+    /// Menambahkan `song` di belakang antrean, kecuali kalau sudah ada. Kalau
+    /// antrean masih kosong, lagu itu langsung diputar.
+    pub fn enqueue(&self, song: Song) {
+        self.send(Command::Enqueue(song));
+    }
+
+    /// Menghapus lagu ke-`position` dalam urutan putar. Lagu yang sedang
+    /// diputar tidak bisa dihapus.
+    pub fn remove(&self, position: usize) {
+        self.send(Command::Remove(position));
+    }
+
+    /// Menghapus semua lagu sesudah lagu yang sedang diputar.
+    pub fn clear_upcoming(&self) {
+        self.send(Command::ClearUpcoming);
+    }
+
+    /// Berhenti setelah lagu yang sedang diputar selesai. Antrean pindah ke
+    /// lagu berikutnya, jadi tombol putar melanjutkan dari sana.
+    pub fn stop_after_current(&self, on: bool) {
+        self.send(Command::StopAfterCurrent(on));
+    }
+
+    /// Mengisi antrean tanpa memutar, untuk melanjutkan sesi terakhir. Tombol
+    /// putar memulai lagu ke-`index` dari `position`. Tidak berlaku kalau
+    /// pemutar sudah memegang antrean.
+    pub fn restore(&self, queue: Vec<Song>, index: usize, position: Duration) {
+        self.send(Command::Restore { queue, index, position });
     }
 
     fn send(&self, command: Command) {
@@ -373,6 +419,7 @@ struct Controller {
     ended_at: Option<Duration>,
     volume: f32,
     trouble: Option<Trouble>,
+    stop_after_current: bool,
 }
 
 impl Controller {
@@ -416,6 +463,7 @@ impl Controller {
     fn handle(&mut self, command: Command) {
         match command {
             Command::Play { queue, index } => {
+                self.resume = None;
                 if self.queue.replace(queue, index) {
                     // Lagu serupa yang masih dicari untuk antrean lama dibuang.
                     self.extending = None;
@@ -450,11 +498,13 @@ impl Controller {
                 self.apply_volume();
             }
             Command::Next => {
+                self.resume = None;
                 if self.queue.advance(self.repeat == Repeat::All) {
                     self.start_current();
                 }
             }
             Command::Previous => {
+                self.resume = None;
                 let playing = matches!(self.status, Status::Playing | Status::Paused);
                 if playing && (self.queue.index() == 0 || self.position() > RESTART_AFTER) {
                     self.seek_to(Duration::ZERO);
@@ -463,6 +513,7 @@ impl Controller {
                 }
             }
             Command::JumpTo(position) => {
+                self.resume = None;
                 if self.queue.jump(position) {
                     self.start_current();
                 }
@@ -483,6 +534,51 @@ impl Controller {
             Command::SetNormalize(on) => {
                 self.normalize = on;
                 self.apply_volume();
+            }
+            Command::PlayNext(song) | Command::Enqueue(song) if self.queue.is_empty() => {
+                self.resume = None;
+                if self.queue.replace(vec![song], 0) {
+                    self.queue_changed();
+                    self.start_current();
+                }
+            }
+            Command::PlayNext(song) => {
+                if self.queue.insert_next(song) {
+                    self.queue_changed();
+                }
+            }
+            Command::Enqueue(song) => {
+                if self.queue.append(vec![song]) > 0 {
+                    self.queue_changed();
+                }
+            }
+            Command::Remove(position) => {
+                if self.queue.remove(position) {
+                    self.queue_changed();
+                    self.maybe_extend();
+                }
+            }
+            Command::ClearUpcoming => {
+                if self.queue.clear_upcoming() > 0 {
+                    self.queue_changed();
+                }
+                // Lagu serupa tidak langsung mengisi lagi antrean yang baru
+                // dikosongkan.
+                self.extending = None;
+                self.extended_for = self.queue.current().map(|song| song.video_id.clone());
+            }
+            Command::StopAfterCurrent(on) => self.stop_after_current = on,
+            Command::Restore { queue, index, position } => {
+                if self.status != Status::Idle || !self.queue.is_empty() || !self.queue.replace(queue, index) {
+                    return;
+                }
+                self.queue_changed();
+                if let Some(song) = self.queue.current()
+                    && !position.is_zero()
+                {
+                    self.resume = Some((song.video_id.clone(), position));
+                    self.ended_at = Some(position);
+                }
             }
             Command::Shutdown => {}
         }
@@ -592,6 +688,15 @@ impl Controller {
         match download_error.or(decode_error) {
             Some(detail) if detail.contains("403") && self.reload_after_cut() => {}
             Some(detail) => self.fail(TroubleKind::Cut, detail),
+            // Berhenti di akhir lagu: antrean pindah ke lagu berikutnya tanpa
+            // memutarnya.
+            None if self.stop_after_current => {
+                self.stop_after_current = false;
+                let moved = self.repeat != Repeat::One && self.queue.advance(self.repeat == Repeat::All);
+                self.ended_at = if moved { None } else { self.output.as_ref().and_then(Output::duration) };
+                self.halt();
+                self.status = Status::Idle;
+            }
             None if self.repeat == Repeat::One => self.start_current(),
             None if self.queue.advance(self.repeat == Repeat::All) => self.start_current(),
             None => {
@@ -747,6 +852,7 @@ impl Controller {
             downloaded,
             volume: self.volume,
             trouble: self.trouble.clone(),
+            stop_after_current: self.stop_after_current,
         };
 
         let mut shared = lock(&self.shared);

@@ -78,7 +78,7 @@ private fun PageContent(page: Page, vm: AppVm, actions: Actions, library: LocalL
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (page.songs.isNotEmpty()) {
-                        Pill("Putar", icon = Ikon.Putar, description = "Putar ${page.title}") { vm.hub.play(page.songs, 0) }
+                        Pill("Putar", icon = Ikon.Putar, description = "Putar ${page.title}") { vm.play(page.songs, 0) }
                         Pill("Acak", icon = Ikon.Acak, look = PillLook.Outline, description = "Putar acak ${page.title}") {
                             vm.hub.playShuffled(page.songs)
                         }

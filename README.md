@@ -6,7 +6,9 @@ Status per 21 Desember 2026, versi 0.2.0. Versi Windows: jendelanya gelap dengan
 
 Versi Android baru di 0.2.0, dengan mesin Rust yang sama. Isinya Beranda dengan spanduk, Cari, halaman album, playlist, dan penyanyi, Koleksi, Pengaturan, masuk dengan akun Google, dan halaman Sedang diputar dengan lirik dan antrean. Musik tetap berjalan saat layar mati atau aplikasi ditutup, dengan notifikasi pemutar dan tombol headset. Rinciannya di bagian Versi Android.
 
-Build dan lint tanpa peringatan. 178 uji Rust dan 7 uji Kotlin lulus. Pemeriksaan yang butuh internet juga lulus pada tanggal itu: alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, HLS di sesi yang terpotong, jendela masuk Google sampai kolom email, dan APK Android di emulator. Masuk sampai selesai dengan akun sungguhan belum diuji, di Windows maupun Android. Pemutar mini di Windows dan putar tanpa internet belum ada.
+Kode di repo ini sudah lebih maju dari rilis 0.2.0. Sejak 22 Desember 2026 ada menu lagu (putar berikutnya, tambah ke antrean, radio lagu itu, buka album dan penyanyi, salin tautan), lagu yang bisa dihapus dari antrean, timer tidur, antrean terakhir yang kembali saat aplikasi dibuka lagi, dan saran serta riwayat cari. Semuanya ada di Windows dan Android, dan belum masuk rilis mana pun. Di Windows fitur itu lulus uji alur nyata pada 22 Desember 2026. Di Android baru uji Kotlin yang dijalankan, belum dicoba di emulator.
+
+Build dan lint tanpa peringatan. 190 uji Rust dan 12 uji Kotlin lulus. Pemeriksaan yang butuh internet juga lulus pada tanggal itu: alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, HLS di sesi yang terpotong, jendela masuk Google sampai kolom email, dan APK Android di emulator. Masuk sampai selesai dengan akun sungguhan belum diuji, di Windows maupun Android. Pemutar mini di Windows dan putar tanpa internet belum ada.
 
 ## Unduh
 
@@ -111,13 +113,28 @@ Jendela terbuka di Beranda. Di atasnya ada spanduk besar berisi kartu pertama da
 
 Di bawah spanduk ada rak-rak yang dikirim YouTube Music untuk pengunjung tanpa akun. Bentuknya mengikuti isinya: lagu tampil sebagai kolom berisi empat baris, video sebagai kartu lebar, sampai empat playlist sebagai ubin yang memenuhi baris, dan sisanya kartu bersampul. Tombol panah di kanan judul rak menggeser isinya. Klik lagu untuk memutarnya. Kartu album, playlist, dan penyanyi membuka halamannya, dan tombol putar yang muncul saat kartunya ditunjuk langsung memutar lagu-lagu di halaman itu. Di halaman album, playlist, dan penyanyi, tombol Putar memutar dari lagu pertama, dan klik satu baris memutar dari lagu itu.
 
-Untuk mencari, ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter. Kalau nama penyanyi atau judul album pertama cocok dengan kata kuncinya, ia tampil besar sebagai hasil teratas, dengan empat lagu di sampingnya. Kalau tidak, lima lagu pertama tampil selebar halaman. Tombol "Tampilkan semua lagu" membuka lagu sisanya. Di bawahnya ada rak Album, Penyanyi, dan Playlist.
+Untuk mencari, ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter. Mengklik kolom cari yang kosong menampilkan sepuluh pencarian terakhir. Selagi mengetik, pencarian terakhir yang cocok tampil di bawah kolom itu bersama saran dari YouTube Music. Panah bawah dan atas memilih saran, lalu Enter mencarinya, atau klik sarannya. Riwayat cari bisa dihapus dengan Hapus riwayat cari di bawah daftar itu. Kalau nama penyanyi atau judul album pertama cocok dengan kata kuncinya, ia tampil besar sebagai hasil teratas, dengan empat lagu di sampingnya. Kalau tidak, lima lagu pertama tampil selebar halaman. Tombol "Tampilkan semua lagu" membuka lagu sisanya. Di bawahnya ada rak Album, Penyanyi, dan Playlist.
 
 Daftar tempat lagu diklik menjadi antrean: setelah lagu itu habis, lagu berikutnya di daftar diputar, sampai yang terakhir. Kalau yang diklik lagu di rak, antreannya semua lagu di rak itu. Halaman Sedang diputar menampilkan sampul besar lagu itu di atas latar warna sampulnya, dan antreannya di samping. Halaman itu terbuka dari sisi kiri, dari sampul atau judul lagu di bilah bawah, dan dari sampul besar di dasar sisi kiri. Lagu yang sedang diputar ditandai dengan latar pink dan batang yang naik turun di mana pun ia tampil. Tombol lagu sebelumnya mengulang lagu dari awal kalau lagu sudah berjalan lebih dari 3 detik.
 
 Di kiri tombol lagu sebelumnya ada tombol acak, dan di kanan tombol lagu berikutnya ada tombol ulang. Tombol yang menyala berwarna pink dengan titik di bawahnya. Acak menaruh lagu yang sedang diputar di depan dan mengacak sisanya. Mematikannya mengembalikan urutan asli, mulai dari lagu yang sedang diputar. Tombol ulang berganti dari mati ke ulang semua, lalu ulang satu lagu, lalu mati lagi. Keduanya diingat setelah aplikasi ditutup. Klik lagu di tab Antrean memutar lagu itu tanpa mengganti antreannya.
 
 Setelah lagu terakhir di antrean selesai, lagu-lagu serupa dari radio YouTube Music untuk lagu itu ditambahkan ke antrean dan diputar, kecuali antrean sedang diulang. Lagu serupa diminta begitu lagu terakhir mulai, jadi tidak ada jeda. Lagu yang sudah ada di antrean tidak ditambahkan lagi.
+
+Tiap lagu punya menu. Klik kanan baris lagu, kartu lagu di rak, atau keterangan lagu di bilah bawah untuk membukanya, atau klik tombol tiga titik yang muncul saat baris lagu ditunjuk. Isinya:
+
+- Putar berikutnya: lagu itu diputar sesudah lagu yang sedang diputar. Kalau lagunya sudah ada di antrean, ia dipindah ke sana. Selama acak menyala pun lagu itu tetap diputar berikutnya.
+- Tambah ke antrean: lagu itu masuk di akhir antrean, kecuali sudah ada.
+- Hapus dari antrean: hanya di tab Antrean, dan tidak untuk lagu yang sedang diputar.
+- Putar radio lagu ini: antrean diganti dengan lagu itu, lalu lagu-lagu serupa dari radio YouTube Music, biasanya sekitar 50 lagu.
+- Buka album dan Buka nama penyanyi, kalau YouTube Music menautkan halamannya. Paling banyak tiga penyanyi.
+- Salin tautan: alamat lagu itu di music.youtube.com disalin.
+
+Kalau antrean masih kosong, Putar berikutnya dan Tambah ke antrean langsung memutar lagu itu. Setelah memilih, keterangan singkat muncul di atas bilah bawah, misalnya "Lagu ditambahkan di akhir antrean.". Di atas daftar di tab Antrean tertulis berapa lagu lagi, dengan tombol Hapus lagu berikutnya yang menghapus semua lagu sesudah lagu yang sedang diputar. Sesudah itu putar otomatis tidak langsung mengisinya lagi: lagu itu selesai lalu pemutar berhenti. Nama penyanyi di bilah bawah dan di halaman Sedang diputar, dan nama album di halaman Sedang diputar, bisa diklik untuk membuka halamannya.
+
+Tombol bulan di kiri pengeras suara memasang timer tidur: 15, 30, atau 45 menit, 1 jam, atau akhir lagu ini. Selama timer berjalan tombolnya pink, dan sisa waktunya tampil di sampingnya kalau jendelanya cukup lebar. Begitu waktunya habis musik dijeda. Timer akhir lagu menghentikan musik setelah lagu itu selesai, dan antrean menunggu di lagu berikutnya sampai tombol putar ditekan. Timer tidak diingat setelah aplikasi ditutup.
+
+Saat aplikasi dibuka lagi, antrean terakhir dan lagu yang terakhir diputar kembali di bilah bawah, tanpa langsung diputar. Tombol putar melanjutkan lagu itu dari posisi terakhirnya. Sesinya disimpan saat lagu berganti, saat dijeda, saat aplikasi ditutup, dan tiap 20 detik selama lagu berjalan. Antrean yang lebih panjang dari 500 lagu disimpan 500 lagu di sekitar lagu yang diputar.
 
 Halaman album, playlist, dan penyanyi yang dibuka tercatat di sisi kiri, di bawah Baru dibuka, yang terbaru di atas. Dua belas yang terakhir tetap diingat setelah aplikasi ditutup.
 
@@ -135,14 +152,16 @@ Halaman Pengaturan, dari sisi kiri, berisi empat sakelar: putar lagu serupa sete
 
 Bagian pertama halaman Pengaturan adalah Akun Google. Tombol Masuk dengan Google membuka jendela kecil berisi halaman masuk Google sendiri, lewat WebView2, mesin Edge yang sudah ada di Windows. Masuk di sana seperti di peramban: email, kata sandi, dan verifikasi dua langkah ditangani Google, dan BFTX Musik tidak melihatnya. Begitu alurnya sampai di music.youtube.com, jendela itu tertutup sendiri. Sesudahnya halaman Koleksi menampilkan playlist YouTube Music akun itu (termasuk Lagu yang disukai), album yang disimpan, penyanyi yang diikuti, dan riwayat putar YouTube Music, dan beranda berisi rak untuk akun itu. Playlist pribadi bisa dibuka dan diputar seperti playlist lain. Pengaturan menampilkan nama dan foto akunnya, dengan tombol Keluar yang menghapus sesinya dari komputer ini. Pustaka akun hanya dibaca: menyukai lagu atau menyimpan halaman di BFTX Musik tetap tercatat di koleksi komputer ini, tidak di akun.
 
-Pengaturan dan koleksi disimpan dalam dua berkas JSON. `pengaturan.json` berisi volume, ukuran jendela, apakah jendela sedang dibesarkan, acak dan ulang, dan ketiga sakelar di halaman Pengaturan. `koleksi.json` berisi lagu disukai, halaman tersimpan, riwayat putar, dan daftar Baru dibuka. Foldernya `%APPDATA%\BFTX Musik`. Kalau di sebelah `bftx-musik.exe` ada berkas `portabel.txt`, yang dipakai folder `data` di sebelah exe itu, jadi aplikasinya bisa dibawa di flashdisk bersama koleksinya. Variabel lingkungan `BFTX_MUSIK_DATA` mengganti keduanya. Berkas ditulis ke berkas sementara lalu diganti namanya, jadi berkas lama tidak rusak kalau penulisan terputus. Berkas yang tidak terbaca diberi akhiran `.rusak`, lalu aplikasi mulai dari kosong. Sesi akun Google disimpan di `akun.bin` di folder yang sama, dienkripsi dengan DPAPI Windows. Berkas itu hanya terbuka di akun Windows dan komputer yang membuatnya, dan dihapus saat Keluar.
+Pengaturan dan koleksi disimpan dalam tiga berkas JSON. `pengaturan.json` berisi volume, ukuran jendela, apakah jendela sedang dibesarkan, acak dan ulang, dan ketiga sakelar di halaman Pengaturan. `koleksi.json` berisi lagu disukai, halaman tersimpan, riwayat putar, daftar Baru dibuka, dan riwayat cari. `sesi.json` berisi antrean terakhir, lagu yang terakhir diputar, dan posisinya. Foldernya `%APPDATA%\BFTX Musik`. Kalau di sebelah `bftx-musik.exe` ada berkas `portabel.txt`, yang dipakai folder `data` di sebelah exe itu, jadi aplikasinya bisa dibawa di flashdisk bersama koleksinya. Variabel lingkungan `BFTX_MUSIK_DATA` mengganti keduanya. Berkas ditulis ke berkas sementara lalu diganti namanya, jadi berkas lama tidak rusak kalau penulisan terputus. Berkas yang tidak terbaca diberi akhiran `.rusak`, lalu aplikasi mulai dari kosong. Sesi akun Google disimpan di `akun.bin` di folder yang sama, dienkripsi dengan DPAPI Windows. Berkas itu hanya terbuka di akun Windows dan komputer yang membuatnya, dan dihapus saat Keluar.
 
 Pintasan papan ketik dan tetikus:
 
 | Tombol | Guna |
 | --- | --- |
 | Spasi | Jeda dan lanjut. Hanya saat tidak ada kolom atau tombol yang sedang dipilih. Saat baru dibuka kursor ada di kolom cari, jadi tekan Esc dulu. |
-| Ctrl+F | Pindah ke kolom cari. |
+| Ctrl+F | Pindah ke kolom cari dan menampilkan pencarian terakhir. |
+| Panah bawah dan atas | Memilih saran di bawah kolom cari. |
+| Esc | Menutup daftar saran atau menu. |
 | Alt+Panah Kiri, atau tombol kembali di tetikus | Kembali ke halaman sebelumnya. |
 | Alt+Panah Kanan, atau tombol maju di tetikus | Maju lagi ke halaman yang tadi ditinggalkan. |
 | Tab, Enter | Berpindah antar tombol, kartu, dan baris, lalu memilihnya. |
@@ -153,6 +172,8 @@ Kalau lagu gagal, baris kedua di bilah bawah menjelaskannya: "Lagu ini tidak bis
 ## Versi Android
 
 Aplikasi Android ada di folder `android/`. Tampilannya Jetpack Compose dengan warna dan huruf yang sama dengan versi Windows. Menu bawahnya Beranda, Cari, Koleksi, dan Pengaturan, dengan pemutar kecil di atasnya. Ketuk pemutar kecil itu untuk membuka halaman Sedang diputar: sampul besar, lirik, atau antrean, dengan batang posisi, acak, dan ulang. Lirik bertimer mengikuti lagu, baris yang diketuk melompat ke bagian itu, dan waktunya bisa digeser setengah detik seperti di Windows.
+
+Tiap baris lagu punya tombol tiga titik yang membuka menu lagu, sama seperti di Windows. Menu itu juga terbuka dengan menekan baris atau kartu lagu agak lama. Di halaman Sedang diputar, tombol tiga titik di samping judul membuka menu lagu yang sedang diputar, tombol bulan memasang timer tidur, dan nama penyanyi membuka halaman penyanyi itu. Selama timer berjalan, sisa waktunya tertulis di bawah nama penyanyi. Tab Antrean menampilkan berapa lagu lagi, dengan tombol Hapus lagu berikutnya. Kolom cari menampilkan pencarian terakhir dan saran YouTube Music selama kolom itu dipakai. Saat aplikasi dibuka lagi, antrean dan posisi lagu terakhir kembali di pemutar kecil tanpa langsung diputar. Di Android 13 ke atas, Salin tautan tidak memunculkan keterangan sendiri, karena Android sudah memberi tahu bahwa ada yang disalin.
 
 Musik diputar layanan latar Media3, jadi tetap berjalan saat layar mati atau aplikasi ditutup. Notifikasi pemutar, kontrol di panel Android, dan tombol headset atau Bluetooth ikut bekerja. Lagu dijeda sendiri saat headset dicabut atau saat aplikasi lain mengambil alih suara. Setelah antrean habis, lagu serupa ditambahkan seperti di Windows, dan kekerasan suara disamakan. Koleksi dan pengaturan disimpan di folder milik aplikasi di HP.
 
@@ -173,7 +194,7 @@ cd android; .\bangun.ps1
 
 Hasilnya ada di `android\app\build\outputs\apk\release`, satu APK per jenis prosesor. Gradle membangun mesin Rust lebih dulu lewat tugas `rustAndroid`. Untuk uji cepat di emulator x86_64 cukup `.\bangun.ps1 ":app:assembleDebug -Pabi=x86_64"`. APK rilis ditandatangani dengan kunci yang disebut di `android\keystore.properties`, yang tidak masuk git. Tanpa berkas itu dipakai kunci debug.
 
-Uji Kotlin (bentuk JSON, koleksi, ukuran gambar, baris lirik, dan kuki):
+Uji Kotlin (bentuk JSON, koleksi, riwayat cari, sesi terakhir, urutan putar saat antrean diubah, antrean radio, saran cari, ikon, ukuran gambar, baris lirik, dan kuki):
 
 ```powershell
 cd android; .\bangun.ps1 ":app:testDebugUnitTest"
@@ -369,7 +390,8 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 - Dekode dan pembacaan jaringan berjalan di utas suara milik rodio. Kalau jaringan macet, utas itu ikut menunggu (paling lama 40 detik) dan suara diam. Jendela tetap bisa dipakai selama itu. Jalan keluarnya memindahkan dekode ke utas sendiri dengan penyangga sampel.
 - Lompatan yang gagal tidak dilaporkan di jendela. Posisi hanya kembali ke tempat lagu sebenarnya berada.
 - Perangkat suara yang dicabut atau diganti saat aplikasi berjalan belum ditangani dan belum diuji.
-- Antrean berisi daftar tempat lagu diklik: hasil cari, rak, atau halaman, ditambah lagu serupa dari putar otomatis. Belum bisa menambah, menghapus, atau mengurutkan lagu sendiri.
+- Urutan antrean belum bisa diubah dengan menyeret. Sebuah lagu hanya bisa dipindah ke sesudah lagu yang sedang diputar, lewat Putar berikutnya.
+- Saran cari dikirim YouTube Music untuk teks yang sedang diketik, jadi teks itu terkirim ke YouTube seperti kata kunci pencarian. Permintaannya dikirim setelah pengetikan berhenti 180 milidetik.
 - Putar otomatis bergantung pada radio YouTube Music. Kalau permintaannya gagal, antrean berhenti seperti biasa dan tidak dicoba lagi untuk lagu yang sama.
 - Membuka exe untuk kedua kali selagi aplikasinya tersembunyi di baki membuka jendela kedua, bukan jendela yang tersembunyi.
 - Playlist hanya dibaca halaman pertamanya, paling banyak 100 lagu. Hasil cari juga hanya halaman pertama: 20 lagu, dan sampai kira-kira 20 album, penyanyi, dan playlist.
@@ -383,7 +405,7 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 - Spanduk berisi kartu pertama dari lima rak pertama yang bukan rak video. Hasil teratas di pencarian dipilih dari kecocokan nama saja.
 - Sebagian playlist tampil tanpa gambar, karena alamat gambar yang dikirim YouTube untuknya sudah mati (404).
 - Judul rak dan nama playlist ditampilkan apa adanya dari YouTube, termasuk emoji. Emoji digambar dengan font sistem. Di Windows, bendera tampil sebagai dua huruf kode negaranya.
-- Nama penyanyi dan album di baris lagu dan di bilah pemutar belum bisa diklik. Tanda lagu eksplisit sudah terbaca tetapi belum ditampilkan.
+- Nama penyanyi dan album di baris lagu belum bisa diklik. Halamannya bisa dibuka dari menu lagu. Tanda lagu eksplisit sudah terbaca tetapi belum ditampilkan.
 - Permintaan beranda, halaman, dan cari album, penyanyi, playlist tidak punya uji tanpa jaringan. Yang diuji tanpa jaringan adalah pembaca jawabannya. Uji alur nyata menjalankan semuanya.
 - Sampel hasil dekode bisa melewati 1,0 pada lagu yang keras (puncak 1,3 pada satu lagu uji). Belum ada pembatas.
 - TLS memakai penyedia kripto ring, yang oleh rustls ditandai usang sejak 0.23.48 karena tidak punya pertukaran kunci pasca-kuantum. Penggantinya, aws-lc-rs, butuh NASM untuk dibangun di Windows.

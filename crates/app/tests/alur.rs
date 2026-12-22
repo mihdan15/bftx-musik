@@ -23,13 +23,13 @@ use std::time::{Duration, Instant};
 
 use bftx_musik_app::App;
 use bftx_musik_app::store::{Settings, Store};
-use bftx_musik_app::view::{Load, Route, SearchResults};
+use bftx_musik_app::view::{self, Load, Route, SearchResults};
 use bftx_musik_core::lyrics::{Found, Lyrics, Source};
 use bftx_musik_core::model::{Link, Page, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
 use eframe::egui::{Key, Role, Vec2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 /// Ukuran jendela aplikasi saat baru dibuka. Potret diambil pada ukuran ini.
 const WINDOW: Vec2 = vec2(1180.0, 760.0);
@@ -157,8 +157,10 @@ fn portrait(harness: &mut Harness<'_, App>, folder: Option<&Path>, name: &str, s
 struct DataFolder(PathBuf);
 
 impl DataFolder {
-    fn new() -> DataFolder {
-        let path = std::env::temp_dir().join(format!("bftx-musik-alur-{}", std::process::id()));
+    /// Folder baru untuk satu uji. `name` membedakan uji yang berjalan
+    /// bersamaan.
+    fn new(name: &str) -> DataFolder {
+        let path = std::env::temp_dir().join(format!("bftx-musik-alur-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         DataFolder(path)
     }
@@ -232,7 +234,7 @@ fn browse_search_play_and_open_pages() {
     // Volume 0 sudah tercatat di pengaturan sebelum aplikasinya dibuat. Ikon
     // baki dimatikan, supaya tidak muncul di baki sistem selama uji. Putar
     // otomatis tetap menyala seperti bawaannya.
-    let data = DataFolder::new();
+    let data = DataFolder::new("jelajah");
     let settings = Settings { volume: 0.0, close_to_tray: false, ..Settings::default() };
     data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
     let store = data.store();
@@ -512,4 +514,210 @@ fn browse_search_play_and_open_pages() {
 
     let (covers, bytes) = harness.state().images().usage();
     println!("Gambar      : {covers} tersimpan di akhir uji, {:.1} MB di memori", megabytes(bytes));
+}
+
+/// Membuka aplikasi dengan folder data `data`, tanpa suara sejak awal.
+fn silent_app(data: &DataFolder) -> Harness<'static, App> {
+    let builder = Harness::builder().with_size(TALL).allow_missing_glyphs();
+    let store = data.store();
+    let mut harness = builder.build_eframe(move |creation| App::with_store(&creation.egui_ctx, store));
+    harness.state().player().set_volume(0.0);
+    pump(&mut harness, "senyap", Duration::from_secs(5), |app| app.player().snapshot().volume == 0.0);
+    harness
+}
+
+/// Membuka menu lagu dari klik kanan pada barisnya, lalu memilih `item`.
+fn from_menu(harness: &mut Harness<'_, App>, row: &str, item: &str) {
+    harness.get_by_role_and_label(Role::Button, row).click_secondary();
+    harness.step();
+    harness.step();
+    harness.get_by_role_and_label(Role::MenuItem, item).click();
+    harness.step();
+    harness.step();
+}
+
+fn ids(snapshot: &Snapshot) -> Vec<String> {
+    snapshot.queue.iter().map(|song| song.video_id.clone()).collect()
+}
+
+#[test]
+#[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
+fn queue_menu_sleep_timer_radio_and_last_session() {
+    let data = DataFolder::new("antrean");
+    let settings = Settings { volume: 0.0, close_to_tray: false, ..Settings::default() };
+    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    let mut harness = silent_app(&data);
+    pump(&mut harness, "memuat beranda", Duration::from_secs(40), |app| !app.home().is_loading());
+
+    // Mengetik di kolom cari meminta saran YouTube Music.
+    harness.get_by_role(Role::TextInput).click();
+    harness.step();
+    harness.get_by_role(Role::TextInput).type_text("hindia evaluasi");
+    let took = pump(&mut harness, "mendapat saran cari", Duration::from_secs(20), |app| {
+        app.suggestions().is_some_and(|(text, _)| text == "hindia evaluasi")
+    });
+    let found = harness.state().suggestions().map_or(0, |(_, found)| found.len());
+    println!("Saran cari  : {found} saran dalam {} ms", took.as_millis());
+    assert!(found > 0, "tidak ada saran untuk teks yang diketik");
+    harness.key_press(Key::Enter);
+    pump(&mut harness, "mendapat hasil cari", Duration::from_secs(40), |app| {
+        app.search().is_some_and(|search| !search.songs.is_loading())
+    });
+    assert_eq!(harness.state().library().searches, ["hindia evaluasi"], "pencarian tercatat di riwayat cari");
+    let songs = match &harness.state().search().expect("pencarian ada").songs {
+        Load::Ready(songs) => songs.clone(),
+        other => panic!("lagu tidak termuat: {other:?}"),
+    };
+    assert!(songs.len() >= 4, "butuh paling sedikit empat lagu");
+
+    // Putar lagu pertama, lalu lagu keempat diputar sesudahnya.
+    click(&mut harness, &row_label(&songs[0]));
+    pump(&mut harness, "memutar lagu pertama", Duration::from_secs(40), |app| {
+        let snapshot = app.player().snapshot();
+        snapshot.status == Status::Playing || snapshot.trouble.is_some()
+    });
+    assert_eq!(snapshot(&harness).trouble, None, "lagu pertama gagal dimuat");
+    from_menu(&mut harness, &row_label(&songs[3]), "Putar berikutnya");
+    pump(&mut harness, "memindah lagu keempat", Duration::from_secs(5), |app| {
+        app.player().snapshot().queue.get(1).is_some_and(|song| song.video_id == songs[3].video_id)
+    });
+    assert_eq!(harness.state().notice(), Some("Lagu ini diputar sesudah lagu yang sekarang."));
+    assert_eq!(snapshot(&harness).queue_len, songs.len(), "lagu dipindah, bukan digandakan");
+    println!("Berikutnya  : lagu keempat pindah ke urutan kedua");
+
+    // Di halaman Sedang diputar, lagu ketiga dihapus dari antrean, lalu semua
+    // lagu sesudah lagu yang diputar.
+    press(&mut harness, "Sedang diputar");
+    idle(&mut harness, Duration::from_millis(300));
+    press(&mut harness, "Antrean");
+    idle(&mut harness, Duration::from_millis(300));
+    let third = snapshot(&harness).queue[2].clone();
+    from_menu(&mut harness, &row_label(&third), "Hapus dari antrean");
+    pump(&mut harness, "menghapus lagu ketiga", Duration::from_secs(5), |app| {
+        app.player().snapshot().queue_len == songs.len() - 1
+    });
+    assert!(!ids(&snapshot(&harness)).contains(&third.video_id), "lagu ketiga masih ada");
+    press(&mut harness, "Hapus lagu berikutnya dari antrean");
+    pump(&mut harness, "mengosongkan lagu berikutnya", Duration::from_secs(5), |app| {
+        app.player().snapshot().queue_len == 1
+    });
+    // Putar otomatis tidak langsung mengisinya lagi.
+    idle(&mut harness, Duration::from_millis(1500));
+    assert_eq!(snapshot(&harness).queue_len, 1, "antrean terisi lagi sendiri");
+    println!("Antrean     : satu lagu dihapus, lalu semua lagu berikutnya");
+
+    // Kembali ke hasil cari dan tambahkan lagu kedua di akhir antrean.
+    press(&mut harness, "Kembali");
+    idle(&mut harness, Duration::from_millis(300));
+    from_menu(&mut harness, &row_label(&songs[1]), "Tambah ke antrean");
+    pump(&mut harness, "menambah lagu kedua", Duration::from_secs(5), |app| app.player().snapshot().queue_len == 2);
+    assert_eq!(ids(&snapshot(&harness)), [songs[0].video_id.clone(), songs[1].video_id.clone()]);
+    assert_eq!(harness.state().notice(), Some("Lagu ditambahkan di akhir antrean."));
+
+    // Timer tidur di akhir lagu: lagu habis, antrean pindah ke lagu kedua
+    // tanpa memutarnya.
+    press(&mut harness, "Timer tidur");
+    idle(&mut harness, Duration::from_millis(200));
+    harness.get_by_role_and_label(Role::MenuItem, "Akhir lagu ini").click();
+    pump(&mut harness, "memasang timer akhir lagu", Duration::from_secs(5), |app| {
+        app.player().snapshot().stop_after_current
+    });
+    harness.get_by_role_and_label(Role::Button, "Timer tidur: musik berhenti di akhir lagu ini");
+    let total = snapshot(&harness).duration.expect("panjang lagu terbaca");
+    harness.state().player().seek(total.saturating_sub(Duration::from_secs(2)));
+    let ended = Instant::now();
+    let stopped = loop {
+        idle(&mut harness, Duration::from_millis(300));
+        let now = snapshot(&harness);
+        if now.trouble.is_some() || (now.status == Status::Idle && now.index == 1) {
+            break now;
+        }
+        assert!(ended.elapsed() < Duration::from_secs(60), "tidak kunjung berhenti di akhir lagu: {now:?}");
+    };
+    if refused_by_youtube(&stopped) {
+        println!("Timer tidur : YouTube menolak sisa berkas (403), akhir lagu tidak bisa diuji di sesi ini");
+    } else {
+        assert_eq!(stopped.trouble, None);
+        idle(&mut harness, Duration::from_millis(1500));
+        let still = snapshot(&harness);
+        assert_eq!((still.status, still.index, still.stop_after_current), (Status::Idle, 1, false));
+        assert!(harness.state().sleep().is_none(), "timer selesai");
+        println!("Timer tidur : berhenti di akhir lagu, lagu berikutnya menunggu tombol putar");
+    }
+
+    // Timer menit: terpasang lalu dimatikan.
+    press(&mut harness, "Timer tidur");
+    idle(&mut harness, Duration::from_millis(200));
+    harness.get_by_role_and_label(Role::MenuItem, "15 menit").click();
+    idle(&mut harness, Duration::from_millis(200));
+    match harness.state().sleep() {
+        Some(view::SleepShown::Remaining(left)) => {
+            assert!(left > Duration::from_secs(14 * 60) && left <= Duration::from_secs(15 * 60), "sisa {left:?}");
+        }
+        other => panic!("timer 15 menit tidak terpasang: {other:?}"),
+    }
+    // Nama tombolnya memuat sisa waktu, yang terus berkurang.
+    let timer = harness
+        .get_all_by_role(Role::Button)
+        .find(|node| {
+            node.accesskit_node()
+                .label()
+                .is_some_and(|label| label.starts_with("Timer tidur: musik berhenti dalam 14:"))
+        })
+        .expect("tombol timer menyebut sisa waktunya");
+    timer.click();
+    idle(&mut harness, Duration::from_millis(200));
+    harness.get_by_role_and_label(Role::MenuItem, "Matikan timer").click();
+    idle(&mut harness, Duration::from_millis(200));
+    assert!(harness.state().sleep().is_none(), "timer dimatikan");
+    println!("Timer menit : 15 menit terpasang, lalu dimatikan");
+
+    // Radio lagu ketiga: lagu itu lebih dulu, lalu lagu serupa.
+    from_menu(&mut harness, &row_label(&songs[2]), "Putar radio lagu ini");
+    let took = pump(&mut harness, "memutar radio", Duration::from_secs(40), |app| {
+        let snapshot = app.player().snapshot();
+        snapshot.queue.first().is_some_and(|song| song.video_id == songs[2].video_id)
+            && snapshot.queue_len > 1
+            && (snapshot.status == Status::Playing || snapshot.trouble.is_some())
+    });
+    let radio = snapshot(&harness);
+    assert_eq!(radio.trouble, None, "radio gagal diputar");
+    assert!(radio.queue.iter().skip(1).all(|song| song.video_id != songs[2].video_id), "lagu asal terulang");
+    println!("Radio       : {} lagu dalam {} ms", radio.queue_len, took.as_millis());
+
+    // Jeda di tengah lagu menyimpan sesi.
+    idle(&mut harness, Duration::from_millis(1500));
+    press(&mut harness, "Jeda");
+    pump(&mut harness, "terjeda", Duration::from_secs(5), |app| app.player().snapshot().status == Status::Paused);
+    idle(&mut harness, Duration::from_millis(300));
+    let paused = snapshot(&harness);
+    let saved = data.store().load_session().expect("sesi tersimpan");
+    assert_eq!(saved.queue.len(), paused.queue_len);
+    assert_eq!(saved.queue[saved.index].video_id, songs[2].video_id);
+    assert!((saved.position - paused.position.as_secs_f64()).abs() < 0.5, "posisi sesi {}", saved.position);
+    drop(harness);
+
+    // Aplikasi yang dibuka lagi memegang antrean dan posisi itu tanpa memutar.
+    let mut harness = silent_app(&data);
+    pump(&mut harness, "memulihkan sesi", Duration::from_secs(5), |app| app.player().snapshot().queue_len > 0);
+    let restored = snapshot(&harness);
+    assert_eq!(restored.status, Status::Idle);
+    assert_eq!(restored.song.as_ref().map(|song| song.video_id.as_str()), Some(songs[2].video_id.as_str()));
+    assert_eq!(restored.queue_len, paused.queue_len);
+    assert!(restored.position.abs_diff(paused.position) < Duration::from_millis(500), "posisi {restored:?}");
+    // Tombol putar melanjutkan dari posisi itu.
+    press(&mut harness, "Putar");
+    let took = pump(&mut harness, "melanjutkan sesi", Duration::from_secs(40), |app| {
+        let snapshot = app.player().snapshot();
+        snapshot.trouble.is_some()
+            || (snapshot.status == Status::Playing && snapshot.position + Duration::from_secs(1) >= paused.position)
+    });
+    let resumed = snapshot(&harness);
+    assert_eq!(resumed.trouble, None, "sesi tidak bisa dilanjutkan");
+    println!("Sesi        : dilanjutkan dari {:.1} detik dalam {} ms", paused.position.as_secs_f64(), took.as_millis());
+    // Riwayat cari ikut kembali dan tampil di kolom cari yang kosong.
+    harness.get_by_role(Role::TextInput).click();
+    harness.step();
+    harness.step();
+    harness.get_by_role_and_label(Role::Button, "Cari hindia evaluasi");
 }

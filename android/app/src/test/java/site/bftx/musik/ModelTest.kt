@@ -7,13 +7,20 @@ import org.junit.Test
 import site.bftx.musik.data.Card
 import site.bftx.musik.data.Json
 import site.bftx.musik.data.Kind
+import site.bftx.musik.data.LastSession
 import site.bftx.musik.data.LocalLibrary
 import site.bftx.musik.data.LyricLine
+import site.bftx.musik.data.Song
 import site.bftx.musik.data.Store
 import site.bftx.musik.data.lyricLineAt
+import site.bftx.musik.data.radioQueue
+import site.bftx.musik.data.songLink
+import site.bftx.musik.play.PlayOrder
+import site.bftx.musik.ui.Ikon
 import site.bftx.musik.ui.Images
 import site.bftx.musik.ui.clock
 import site.bftx.musik.ui.parseCookies
+import site.bftx.musik.ui.suggestionList
 
 /** Data karangan: tidak ada lagu, akun, atau kuki sungguhan di uji ini. */
 class ModelTest {
@@ -56,11 +63,75 @@ class ModelTest {
     fun libraryFileRoundTrip() {
         val song = Json.song(JSONObject(songJson))!!
         val link = Json.link(JSONObject("""{"kind": "album", "id": "MPREb_x", "title": "Rumah Kayu", "subtitle": "Album"}"""))!!
-        val library = LocalLibrary(liked = listOf(song), saved = listOf(link), history = listOf(song), recent = listOf(link))
+        val library = LocalLibrary(
+            liked = listOf(song),
+            saved = listOf(link),
+            history = listOf(song),
+            recent = listOf(link),
+            searches = listOf("senja kala", "rana"),
+        )
         val text = Store.libraryJson(library).toString()
         val back = JSONObject(text)
         assertEquals(listOf(song), Json.songs(back.getJSONArray("liked")))
         assertEquals(listOf(link), Json.links(back.getJSONArray("saved")))
+        val searches = back.getJSONArray("searches")
+        assertEquals(listOf("senja kala", "rana"), (0 until searches.length()).map { searches.getString(it) })
+    }
+
+    private fun made(id: String): Song = Json.song(JSONObject(songJson))!!.copy(id = id, title = "Lagu $id")
+
+    @Test
+    fun lastSessionKeepsSongsAroundTheCurrentOne() {
+        val queue = (0 until 1200).map { made("lagu$it") }
+        val session = LastSession.of(queue, 1000, 61_000)!!
+        assertEquals(Store.SESSION_SONGS, session.queue.size)
+        assertEquals("lagu1000", session.queue[session.index].id)
+        assertEquals(61_000, session.positionMs)
+        // Antrean pendek disimpan utuh, dan berkasnya terbaca lagi.
+        val short = LastSession.of(queue.take(3), 2, 5_000)!!
+        assertEquals(short, Store.session(JSONObject(Store.sessionJson(short).toString())))
+        assertNull(LastSession.of(queue.take(3), 3, 0))
+        assertNull(Store.session(JSONObject("""{"queue": [], "index": 0, "positionMs": 0}""")))
+    }
+
+    @Test
+    fun playOrderFollowsQueueEdits() {
+        // Urutan acak 2, 0, 3, 1 dengan butir 0 sedang diputar.
+        val order = listOf(2, 0, 3, 1)
+        assertEquals(listOf(0, 2, 1), PlayOrder.afterRemove(order, 2))
+        // Butir baru di nomor 1 diputar tepat sesudah butir 0.
+        assertEquals(listOf(3, 0, 1, 4, 2), PlayOrder.afterInsert(order, 1, 0))
+        assertEquals(listOf(3, 1), PlayOrder.upcoming(order, 0))
+        assertEquals(emptyList<Int>(), PlayOrder.upcoming(order, 1))
+        assertEquals(emptyList<Int>(), PlayOrder.upcoming(order, 9))
+    }
+
+    @Test
+    fun radioStartsWithItsSongOnce() {
+        val similar = listOf(made("a"), made("b"), made("a"), made("c"))
+        assertEquals(listOf("a", "b", "c"), radioQueue(made("a"), similar).map { it.id })
+        assertEquals("https://music.youtube.com/watch?v=aaaaaaaaaa1", songLink("aaaaaaaaaa1"))
+    }
+
+    @Test
+    fun suggestionsPutPastSearchesFirst() {
+        val past = listOf("senja kala", "rana", "senja hari")
+        // Kolom kosong: riwayat cari saja.
+        assertEquals(past.map { it to true }, suggestionList("", past, null))
+        // Riwayat yang cocok dulu, lalu saran untuk teks yang sama, tanpa kembar.
+        val found = "Senja" to listOf("senja", "SENJA KALA", "senja di pelabuhan")
+        assertEquals(
+            listOf("senja kala" to true, "senja hari" to true, "senja" to false, "senja di pelabuhan" to false),
+            suggestionList("senja", past, found),
+        )
+        // Saran untuk teks lain tidak dipakai.
+        assertEquals(listOf("rana" to true), suggestionList("ra", past, found))
+    }
+
+    @Test
+    fun iconsParse() {
+        assertEquals(29, Ikon.all.size)
+        assert(Ikon.all.all { it.root.size > 0 })
     }
 
     @Test

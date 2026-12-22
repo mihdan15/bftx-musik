@@ -116,7 +116,7 @@ fn text(node: &Value) -> String {
 /// Menelusuri `node` dari atas ke bawah. `found` dipanggil untuk tiap isian
 /// objek, dengan nama dan isinya. Isian yang ditangani (`found` menjawab
 /// benar) tidak ditelusuri lebih dalam.
-fn visit<'a>(node: &'a Value, depth: usize, found: &mut impl FnMut(&str, &'a Value) -> bool) {
+pub(super) fn visit<'a>(node: &'a Value, depth: usize, found: &mut impl FnMut(&str, &'a Value) -> bool) {
     if depth > MAX_DEPTH {
         return;
     }

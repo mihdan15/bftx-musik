@@ -2,13 +2,16 @@ package site.bftx.musik.play
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -19,6 +22,8 @@ import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlin.math.pow
@@ -26,11 +31,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import site.bftx.musik.MainActivity
 import site.bftx.musik.MusikApp
 import site.bftx.musik.R
+import site.bftx.musik.data.Json
+import site.bftx.musik.data.LastSession
 import site.bftx.musik.data.Repo
+import site.bftx.musik.data.Song
 
 /**
  * Pemutar yang tetap berjalan saat aplikasi tertutup atau layar mati, dengan notifikasi, kontrol
@@ -50,6 +61,9 @@ class PlaybackService : MediaSessionService() {
     /** Lagu yang sudah dimuat ulang sekali karena alamatnya ditolak server. */
     private var reloaded: String? = null
 
+    /** Pemeriksaan timer tidur menit. */
+    private val sleepCheck = Runnable { sleepTick() }
+
     override fun onCreate() {
         super.onCreate()
         val upstream = OkHttpDataSource.Factory(Net.media).setUserAgent(MusikApp.instance.userAgent)
@@ -64,6 +78,7 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(listener)
+        restoreSession()
         Streams.onResolved = { stream -> main.post { applyLoudness(stream.id) } }
 
         val open = PendingIntent.getActivity(
@@ -77,6 +92,13 @@ class PlaybackService : MediaSessionService() {
             DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(R.drawable.ic_notif) },
         )
         scope.launch { store.settings.collect { applyLoudness(player.currentMediaItem?.mediaId) } }
+        // Selama lagu berjalan, posisinya di sesi terakhir diperbarui tiap beberapa detik.
+        scope.launch {
+            while (isActive) {
+                delay(SESSION_EVERY_MS)
+                if (player.isPlaying) saveSession()
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -92,6 +114,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        saveSession()
+        main.removeCallbacks(sleepCheck)
+        SleepTimer.current.value = null
         Streams.onResolved = null
         scope.cancel()
         session?.run {
@@ -110,6 +135,51 @@ class PlaybackService : MediaSessionService() {
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> =
             Futures.immediateFuture(mediaItems.map { item -> Items.song(item)?.let { Items.of(it) } ?: item }.toMutableList())
+
+        /** Perintah antrean dan timer tidur hanya untuk tampilan aplikasi ini sendiri. */
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            val result = super.onConnect(session, controller)
+            if (!result.isAccepted || controller.packageName != packageName) return result
+            val commands = result.availableSessionCommands.buildUpon()
+            QueueCommands.all.forEach { commands.add(SessionCommand(it, Bundle.EMPTY)) }
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                .setAvailableSessionCommands(commands.build())
+                .setAvailablePlayerCommands(result.availablePlayerCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            val song = args.getString(QueueCommands.SONG)?.let { runCatching { Json.song(JSONObject(it)) }.getOrNull() }
+            val done = when (customCommand.customAction) {
+                QueueCommands.PLAY_NEXT -> song != null && playNext(song)
+                QueueCommands.ENQUEUE -> song != null && enqueue(song)
+                QueueCommands.REMOVE -> remove(args.getInt(QueueCommands.ITEM, -1), args.getString(QueueCommands.ID))
+                QueueCommands.CLEAR_UPCOMING -> clearUpcoming()
+                QueueCommands.SLEEP -> setSleep(args.getInt(QueueCommands.MINUTES, 0))
+                else -> false
+            }
+            return Futures.immediateFuture(
+                SessionResult(if (done) SessionResult.RESULT_SUCCESS else SessionResult.RESULT_INFO_SKIPPED),
+            )
+        }
+
+        /** Tombol putar dari luar aplikasi saat antrean kosong: sesi terakhir dilanjutkan. */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val last = store.loadSession()
+                ?: return Futures.immediateFailedFuture(UnsupportedOperationException("belum ada sesi"))
+            return Futures.immediateFuture(
+                MediaSession.MediaItemsWithStartPosition(last.queue.map { Items.of(it) }, last.index, last.positionMs),
+            )
+        }
     }
 
     private val listener = object : Player.Listener {
@@ -118,13 +188,29 @@ class PlaybackService : MediaSessionService() {
             PlayNotes.error.value = null
             applyLoudness(mediaItem?.mediaId)
             maybeAutoplay()
+            saveSession()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 PlayNotes.error.value = null
                 Items.song(player.currentMediaItem)?.let(store::played)
+            } else {
+                saveSession()
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) maybeAutoplay()
+            // Timer akhir lagu selesai begitu pemutar berhenti di akhir lagu.
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && SleepTimer.current.value == Sleep.EndOfSong) {
+                player.pauseAtEndOfMediaItems = false
+                SleepTimer.current.value = null
+            }
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) saveSession()
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) = maybeAutoplay()
@@ -141,6 +227,8 @@ class PlaybackService : MediaSessionService() {
 
     /** Begitu lagu terakhir di antrean mulai, lagu serupa dari radio YouTube Music ditambahkan. */
     private fun maybeAutoplay() {
+        // Antrean sesi terakhir yang belum diputar tidak perlu ditambah.
+        if (!player.playWhenReady) return
         if (!store.settings.value.autoplay || player.repeatMode != Player.REPEAT_MODE_OFF) return
         if (player.mediaItemCount == 0 || player.hasNextMediaItem()) return
         val current = player.currentMediaItem?.mediaId ?: return
@@ -163,6 +251,109 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Antrean dan posisi terakhir kembali tanpa diputar. Tombol putar melanjutkannya. */
+    private fun restoreSession() {
+        if (player.mediaItemCount > 0) return
+        val last = store.loadSession() ?: return
+        player.setMediaItems(last.queue.map { Items.of(it) }, last.index, last.positionMs)
+    }
+
+    /** Menyimpan antrean dalam urutan putar dan posisi lagu, untuk dilanjutkan lain kali. */
+    private fun saveSession() {
+        if (player.mediaItemCount == 0) return
+        val order = playOrder()
+        val songs = order.mapNotNull { Items.song(player.getMediaItemAt(it)) }
+        if (songs.size != order.size) return
+        LastSession.of(songs, order.indexOf(player.currentMediaItemIndex), player.currentPosition)?.let(store::saveSession)
+    }
+
+    /** Antrean masih kosong: lagu itu langsung diputar. */
+    private fun startWith(song: Song): Boolean {
+        player.setMediaItems(listOf(Items.of(song)))
+        player.prepare()
+        player.play()
+        return true
+    }
+
+    /** Lagu [song] diputar sesudah lagu yang sekarang. Lagu yang sudah ada di antrean dipindah ke sana. */
+    private fun playNext(song: Song): Boolean {
+        if (player.mediaItemCount == 0) return startWith(song)
+        if (player.currentMediaItem?.mediaId == song.id) return false
+        val existing = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == song.id }
+        val item = existing?.let { player.getMediaItemAt(it) } ?: Items.of(song)
+        if (existing != null) player.removeMediaItem(existing)
+        val current = player.currentMediaItemIndex
+        val order = playOrder()
+        val at = current + 1
+        player.addMediaItem(at, item)
+        // Saat acak menyala, butir baru diletakkan Media3 di urutan acak. Urutannya diatur lagi.
+        if (player.shuffleModeEnabled) setOrder(PlayOrder.afterInsert(order, at, current))
+        return true
+    }
+
+    /** Lagu [song] ditambahkan di akhir antrean, kecuali kalau sudah ada. */
+    private fun enqueue(song: Song): Boolean {
+        if (player.mediaItemCount == 0) return startWith(song)
+        if ((0 until player.mediaItemCount).any { player.getMediaItemAt(it).mediaId == song.id }) return false
+        val order = playOrder()
+        val at = player.mediaItemCount
+        player.addMediaItem(Items.of(song))
+        if (player.shuffleModeEnabled) setOrder(order + at)
+        return true
+    }
+
+    /** Menghapus butir nomor [item] kalau isinya lagu [id]. Lagu yang sedang diputar tidak bisa dihapus. */
+    private fun remove(item: Int, id: String?): Boolean {
+        if (item !in 0 until player.mediaItemCount || item == player.currentMediaItemIndex) return false
+        if (player.getMediaItemAt(item).mediaId != id) return false
+        player.removeMediaItem(item)
+        return true
+    }
+
+    /** Menghapus semua lagu sesudah lagu yang sedang diputar menurut urutan putar. */
+    private fun clearUpcoming(): Boolean {
+        val upcoming = PlayOrder.upcoming(playOrder(), player.currentMediaItemIndex)
+        if (upcoming.isEmpty()) return false
+        // Putar otomatis tidak langsung mengisinya lagi untuk lagu ini.
+        radioFor = player.currentMediaItem?.mediaId
+        for (item in upcoming.sortedDescending()) player.removeMediaItem(item)
+        return true
+    }
+
+    private fun setOrder(order: List<Int>) {
+        player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime()))
+    }
+
+    /** Memasang timer tidur. [minutes] lebih dari nol, [QueueCommands.END_OF_SONG], atau nol untuk mematikannya. */
+    private fun setSleep(minutes: Int): Boolean {
+        main.removeCallbacks(sleepCheck)
+        player.pauseAtEndOfMediaItems = false
+        SleepTimer.current.value = when {
+            minutes > 0 -> {
+                main.postDelayed(sleepCheck, minutes * 60_000L)
+                Sleep.At(SystemClock.elapsedRealtime() + minutes * 60_000L)
+            }
+            minutes == QueueCommands.END_OF_SONG -> {
+                player.pauseAtEndOfMediaItems = true
+                Sleep.EndOfSong
+            }
+            else -> null
+        }
+        return true
+    }
+
+    /** Menjeda musik kalau waktunya sudah habis, atau memeriksa lagi saat waktunya tiba. */
+    private fun sleepTick() {
+        val at = (SleepTimer.current.value as? Sleep.At)?.atMs ?: return
+        val left = at - SystemClock.elapsedRealtime()
+        if (left > 0) {
+            main.postDelayed(sleepCheck, left)
+            return
+        }
+        player.pause()
+        SleepTimer.current.value = null
+    }
+
     /** Urutan putar antrean sekarang, sebagai nomor butir. */
     private fun playOrder(): List<Int> {
         val timeline = player.currentTimeline
@@ -175,6 +366,11 @@ class PlaybackService : MediaSessionService() {
             index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, shuffle)
         }
         return order
+    }
+
+    companion object {
+        /** Selama lagu berjalan, posisinya di sesi terakhir diperbarui sesering ini. */
+        private const val SESSION_EVERY_MS = 20_000L
     }
 
     private fun handleError(error: PlaybackException) {

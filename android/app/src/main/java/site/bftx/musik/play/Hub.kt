@@ -2,10 +2,12 @@ package site.bftx.musik.play
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -14,13 +16,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import site.bftx.musik.data.Json
 import site.bftx.musik.data.Song
 
 /** Keadaan pemutar yang digambar tampilan. */
 data class PlayState(
     val song: Song? = null,
+    /** Urutan lagu yang sedang diputar di [queue]. */
     val index: Int = 0,
+    /** Antrean dalam urutan putar, juga saat acak menyala. */
     val queue: List<Song> = emptyList(),
+    /** Nomor butir pemutar untuk tiap lagu di [queue]. */
+    val items: List<Int> = emptyList(),
     val playing: Boolean = false,
     /** Lagu sedang dimuat atau menunggu data. */
     val loading: Boolean = false,
@@ -124,11 +131,48 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
 
     fun seekTo(positionMs: Long) = withController { c -> c.seekTo(positionMs.coerceAtLeast(0)) }
 
-    /** Memutar lagu ke-[index] di antrean sekarang. */
-    fun jumpTo(index: Int) = withController { c ->
-        if (index !in 0 until c.mediaItemCount) return@withController
-        c.seekTo(index, 0)
-        resume(c)
+    /** Memutar lagu ke-[position] dalam urutan putar antrean sekarang. */
+    fun jumpTo(position: Int) {
+        val item = _state.value.items.getOrNull(position) ?: return
+        withController { c ->
+            if (item !in 0 until c.mediaItemCount) return@withController
+            c.seekTo(item, 0)
+            resume(c)
+        }
+    }
+
+    /** Lagu [song] diputar sesudah lagu yang sekarang. Kalau antrean masih kosong, lagu itu langsung diputar. */
+    fun playNext(song: Song) {
+        if (_state.value.queue.isEmpty()) return play(listOf(song), 0)
+        send(QueueCommands.PLAY_NEXT) { putString(QueueCommands.SONG, Json.songJson(song).toString()) }
+    }
+
+    /** Lagu [song] ditambahkan di akhir antrean. Kalau antrean masih kosong, lagu itu langsung diputar. */
+    fun enqueue(song: Song) {
+        if (_state.value.queue.isEmpty()) return play(listOf(song), 0)
+        send(QueueCommands.ENQUEUE) { putString(QueueCommands.SONG, Json.songJson(song).toString()) }
+    }
+
+    /** Menghapus lagu ke-[position] dalam urutan putar. Lagu yang sedang diputar tidak bisa dihapus. */
+    fun removeAt(position: Int) {
+        val now = _state.value
+        val item = now.items.getOrNull(position) ?: return
+        val song = now.queue.getOrNull(position) ?: return
+        send(QueueCommands.REMOVE) {
+            putInt(QueueCommands.ITEM, item)
+            putString(QueueCommands.ID, song.id)
+        }
+    }
+
+    /** Menghapus semua lagu sesudah lagu yang sedang diputar. */
+    fun clearUpcoming() = send(QueueCommands.CLEAR_UPCOMING) {}
+
+    /** Timer tidur: [minutes] lebih dari nol, [QueueCommands.END_OF_SONG], atau nol untuk mematikannya. */
+    fun setSleep(minutes: Int) = send(QueueCommands.SLEEP) { putInt(QueueCommands.MINUTES, minutes) }
+
+    private fun send(action: String, fill: Bundle.() -> Unit) {
+        val args = Bundle().apply(fill)
+        withController { c -> c.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args) }
     }
 
     fun toggleShuffle() = withController { c -> c.shuffleModeEnabled = !c.shuffleModeEnabled }
@@ -155,12 +199,13 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
 
     private fun publish() {
         val c = controller ?: return
-        val queue = (0 until c.mediaItemCount).mapNotNull { Items.song(c.getMediaItemAt(it)) }
-        val index = c.currentMediaItemIndex
+        val pairs = playOrder(c).mapNotNull { item -> Items.song(c.getMediaItemAt(item))?.let { item to it } }
+        val items = pairs.map { it.first }
         _state.value = PlayState(
             song = Items.song(c.currentMediaItem),
-            index = if (queue.size == c.mediaItemCount) index else 0,
-            queue = queue,
+            index = items.indexOf(c.currentMediaItemIndex).coerceAtLeast(0),
+            queue = pairs.map { it.second },
+            items = items,
             playing = c.isPlaying,
             loading = c.playbackState == Player.STATE_BUFFERING && c.playWhenReady,
             positionMs = c.currentPosition.coerceAtLeast(0),
@@ -175,6 +220,20 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
             ticker?.cancel()
             ticker = null
         }
+    }
+
+    /** Nomor butir antrean dalam urutan putar, mengikuti acak. */
+    private fun playOrder(c: Player): List<Int> {
+        val timeline = c.currentTimeline
+        if (timeline.isEmpty) return emptyList()
+        val shuffle = c.shuffleModeEnabled
+        val order = ArrayList<Int>(timeline.windowCount)
+        var index = timeline.getFirstWindowIndex(shuffle)
+        while (index != C.INDEX_UNSET && order.size < timeline.windowCount) {
+            order.add(index)
+            index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, shuffle)
+        }
+        return order
     }
 
     /** Posisi lagu diperbarui dua kali sedetik selama lagu berjalan. */

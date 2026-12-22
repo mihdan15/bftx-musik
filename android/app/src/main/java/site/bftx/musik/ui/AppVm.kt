@@ -1,6 +1,9 @@
 package site.bftx.musik.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -9,6 +12,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import site.bftx.musik.EngineError
@@ -18,13 +23,17 @@ import site.bftx.musik.data.AccountLibrary
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Link
 import site.bftx.musik.data.Lyrics
+import site.bftx.musik.data.Named
 import site.bftx.musik.data.Page
 import site.bftx.musik.data.Repo
 import site.bftx.musik.data.SavedAccount
 import site.bftx.musik.data.Shelf
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Store
+import site.bftx.musik.data.radioQueue
+import site.bftx.musik.data.songLink
 import site.bftx.musik.play.Hub
+import site.bftx.musik.play.QueueCommands
 
 /** Keadaan sesuatu yang diambil dari jaringan. */
 sealed interface Load<out T> {
@@ -99,6 +108,19 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     var account by mutableStateOf<AccountUi>(AccountUi.SignedOut)
         private set
 
+    /** Keterangan singkat, misalnya setelah lagu masuk antrean. Hilang sendiri. */
+    var notice by mutableStateOf<String?>(null)
+        private set
+    private var noticeJob: Job? = null
+
+    /** Saran pencarian YouTube Music: teks yang dimintai saran dan sarannya. */
+    var suggestions by mutableStateOf<Pair<String, List<String>>?>(null)
+        private set
+    private var suggestJob: Job? = null
+
+    /** Bertambah tiap radio diminta atau lagu lain dipilih, supaya radio yang datang terlambat dilewati. */
+    private var radioToken = 0
+
     /** Bertambah tiap sesi akun berganti, supaya jawaban untuk sesi lama dilewati. */
     private var generation = 0
     private var searchId = 0
@@ -165,9 +187,33 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Isi kolom cari berubah. Saran untuk teks itu diminta setelah pengetikan berhenti sebentar. */
+    fun typed(text: String) {
+        query = text
+        val trimmed = text.trim()
+        suggestJob?.cancel()
+        if (trimmed.isEmpty() || suggestions?.first == trimmed) return
+        suggestJob = viewModelScope.launch {
+            delay(SUGGEST_WAIT_MS)
+            // Saran yang gagal dimuat tidak perlu diberitahukan: kolom cari tetap bisa dipakai.
+            val found = try {
+                Repo.suggest(trimmed)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                emptyList()
+            }
+            if (query.trim() == trimmed) suggestions = trimmed to found
+        }
+    }
+
+    fun clearSearches() = store.clearSearches()
+
     fun runSearch(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        query = trimmed
+        store.searched(trimmed)
         val id = ++searchId
         search = SearchUi(id, trimmed)
         viewModelScope.launch {
@@ -232,9 +278,97 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     /** Memutar lagu-lagu sebuah halaman dari lagu pertama. Halamannya dimuat dulu kalau belum. */
     fun playLink(link: Link, shuffle: Boolean = false) {
+        radioToken++
         val ready = pages[pageKey(link.kind, link.id)] as? Load.Ready
         val start: (Page) -> Unit = { page -> if (shuffle) hub.playShuffled(page.songs) else hub.play(page.songs, 0) }
         if (ready != null) start(ready.value) else loadPage(link.kind, link.id, start)
+    }
+
+    // Antrean, radio, dan timer tidur.
+
+    fun play(songs: List<Song>, index: Int) {
+        radioToken++
+        hub.play(songs, index)
+    }
+
+    fun jumpTo(position: Int) {
+        radioToken++
+        hub.jumpTo(position)
+    }
+
+    fun playNext(song: Song) {
+        val now = hub.state.value
+        hub.playNext(song)
+        when {
+            now.queue.isEmpty() -> {}
+            now.song?.id == song.id -> notify("Lagu ini sedang diputar.")
+            else -> notify("Lagu ini diputar sesudah lagu yang sekarang.")
+        }
+    }
+
+    fun enqueue(song: Song) {
+        val now = hub.state.value
+        val queued = now.queue.any { it.id == song.id }
+        hub.enqueue(song)
+        when {
+            queued -> notify("Lagu ini sudah ada di antrean.")
+            now.queue.isNotEmpty() -> notify("Lagu ditambahkan di akhir antrean.")
+        }
+    }
+
+    fun removeFromQueue(position: Int) = hub.removeAt(position)
+
+    fun clearUpcoming() = hub.clearUpcoming()
+
+    /** Memutar lagu [song], lalu lagu-lagu serupa dari radio YouTube Music. */
+    fun startRadio(song: Song) {
+        val token = ++radioToken
+        notify("Memuat radio lagu ini.")
+        viewModelScope.launch {
+            val found = attempt { Repo.radio(song.id) }
+            if (token != radioToken) return@launch
+            if (found is Load.Ready) {
+                notice = null
+                hub.play(radioQueue(song, found.value), 0)
+            } else {
+                notify("Radio lagu ini tidak bisa dimuat. Coba lagi sebentar lagi.")
+            }
+        }
+    }
+
+    /** Membuka halaman penyanyi atau album yang disebut di sebuah lagu. */
+    fun openNamed(kind: Kind, named: Named) {
+        val id = named.id ?: return
+        openLink(Link(kind, id, named.name, "", null))
+    }
+
+    fun copyLink(song: Song) {
+        val clipboard = getApplication<Application>().getSystemService(ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("Tautan lagu", songLink(song.id)))
+        // Android 13 ke atas sudah memberi tahu sendiri bahwa ada yang disalin.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) notify("Tautan lagu disalin.")
+    }
+
+    /** Timer tidur: [minutes] lebih dari nol, [QueueCommands.END_OF_SONG], atau nol untuk mematikannya. */
+    fun setSleep(minutes: Int) {
+        hub.setSleep(minutes)
+        notify(
+            when {
+                minutes == QueueCommands.END_OF_SONG -> "Musik berhenti di akhir lagu ini."
+                minutes <= 0 -> "Timer tidur dimatikan."
+                minutes % 60 == 0 -> "Musik berhenti dalam ${minutes / 60} jam."
+                else -> "Musik berhenti dalam $minutes menit."
+            },
+        )
+    }
+
+    fun notify(text: String) {
+        notice = text
+        noticeJob?.cancel()
+        noticeJob = viewModelScope.launch {
+            delay(NOTICE_SHOWN_MS)
+            notice = null
+        }
     }
 
     // Lirik.
@@ -370,5 +504,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     private suspend fun checkRejected() {
         if (account is AccountUi.SignedIn && runCatching { Repo.sessionRejected() }.getOrDefault(false)) sessionEnded()
+    }
+
+    companion object {
+        /** Saran pencarian diminta setelah pengetikan berhenti selama ini. */
+        private const val SUGGEST_WAIT_MS = 180L
+
+        /** Lama keterangan singkat tampil. */
+        private const val NOTICE_SHOWN_MS = 2600L
     }
 }

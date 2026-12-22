@@ -25,6 +25,12 @@ use serde::{Deserialize, Serialize};
 const FOLDER: &str = "BFTX Musik";
 const SETTINGS: &str = "pengaturan.json";
 const LIBRARY: &str = "koleksi.json";
+/// Antrean dan posisi lagu saat aplikasi terakhir dipakai.
+const SESSION: &str = "sesi.json";
+/// Lagu antrean yang diingat paling banyak, di sekitar lagu yang diputar.
+const SESSION_SONGS: usize = 500;
+/// Kata kunci yang diingat di riwayat pencarian.
+const SEARCHES_KEPT: usize = 10;
 /// Sesi akun Google, terenkripsi.
 const ACCOUNT: &str = "akun.bin";
 /// Penanda mode portabel di sebelah program.
@@ -90,6 +96,8 @@ pub struct Library {
     pub history: Vec<Song>,
     /// Halaman album, playlist, dan penyanyi yang baru dibuka.
     pub recent: Vec<Link>,
+    /// Kata kunci yang baru dicari, tanpa kembar.
+    pub searches: Vec<String>,
 }
 
 impl Library {
@@ -143,9 +151,49 @@ impl Library {
         self.recent.truncate(RECENT_KEPT);
     }
 
+    /// Mencatat kata kunci di urutan teratas riwayat pencarian. Kata kunci
+    /// yang sama (huruf besar dan kecil tidak dibedakan) pindah ke atas.
+    pub fn searched(&mut self, query: &str) {
+        let query = query.trim();
+        if query.is_empty() {
+            return;
+        }
+        self.searches.retain(|kept| !kept.eq_ignore_ascii_case(query));
+        self.searches.insert(0, query.to_owned());
+        self.searches.truncate(SEARCHES_KEPT);
+    }
+
+    pub fn clear_searches(&mut self) {
+        self.searches.clear();
+    }
+
     /// Lagu-lagunya bisa ditampilkan di halaman Koleksi.
     pub fn is_empty(&self) -> bool {
         self.liked.is_empty() && self.saved.is_empty() && self.history.is_empty()
+    }
+}
+
+/// Antrean yang dilanjutkan saat aplikasi dibuka lagi.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    /// Lagu-lagu antrean dalam urutan putar.
+    pub queue: Vec<Song>,
+    /// Lagu yang terakhir diputar.
+    pub index: usize,
+    /// Posisi di lagu itu, dalam detik.
+    pub position: f64,
+}
+
+impl Session {
+    /// Sesi dari antrean pemutar. Antrean yang sangat panjang dipotong di
+    /// sekitar lagu yang diputar. Kosong kalau antreannya kosong.
+    pub fn of(queue: &[Song], index: usize, position: std::time::Duration) -> Option<Session> {
+        if index >= queue.len() {
+            return None;
+        }
+        let start = index.saturating_sub(SESSION_SONGS / 2).min(queue.len().saturating_sub(SESSION_SONGS));
+        let end = (start + SESSION_SONGS).min(queue.len());
+        Some(Session { queue: queue[start..end].to_vec(), index: index - start, position: position.as_secs_f64() })
     }
 }
 
@@ -229,6 +277,25 @@ impl Store {
 
     pub fn save_library(&self, library: &Library) -> Result<(), String> {
         self.save(LIBRARY, library)
+    }
+
+    /// Antrean terakhir, kalau ada dan masih utuh.
+    pub fn load_session(&self) -> Option<Session> {
+        let folder = self.folder.as_ref()?;
+        let bytes = fs::read(folder.join(SESSION)).ok()?;
+        let session: Session = serde_json::from_slice(&bytes).ok()?;
+        (session.index < session.queue.len() && session.position.is_finite() && session.position >= 0.0)
+            .then_some(session)
+    }
+
+    pub fn save_session(&self, session: &Session) -> Result<(), String> {
+        self.save(SESSION, session)
+    }
+
+    pub fn clear_session(&self) {
+        if let Some(folder) = &self.folder {
+            let _ = fs::remove_file(folder.join(SESSION));
+        }
     }
 
     /// Sesi akun Google yang tersimpan. Kosong kalau belum pernah masuk,
@@ -409,6 +476,39 @@ mod tests {
         assert!(portable.wants_start_menu(&Settings { start_menu: Some(true), ..Settings::default() }));
         assert!(!normal.wants_start_menu(&Settings { start_menu: Some(false), ..Settings::default() }));
         assert!(portable.is_portable() && !normal.is_portable());
+    }
+
+    #[test]
+    fn searches_and_sessions() {
+        let mut library = Library::default();
+        for query in ["hindia", "tulus", " ", "Hindia"] {
+            library.searched(query);
+        }
+        assert_eq!(library.searches, ["Hindia", "tulus"], "terbaru di atas, tanpa kembar");
+        for number in 0..SEARCHES_KEPT + 5 {
+            library.searched(&format!("kata {number}"));
+        }
+        assert_eq!(library.searches.len(), SEARCHES_KEPT);
+        library.clear_searches();
+        assert!(library.searches.is_empty());
+
+        let folder = scratch("sesi");
+        let store = Store::at(folder.clone());
+        assert_eq!(store.load_session(), None);
+        let songs: Vec<Song> = (0..3).map(|number| song(&format!("lagu{number:07}"))).collect();
+        assert_eq!(Session::of(&songs, 3, std::time::Duration::ZERO), None, "urutan di luar antrean");
+        let session = Session::of(&songs, 1, std::time::Duration::from_millis(61_500)).unwrap();
+        store.save_session(&session).unwrap();
+        assert_eq!(store.load_session(), Some(session));
+        store.clear_session();
+        assert_eq!(store.load_session(), None);
+
+        // Antrean yang panjang dipotong di sekitar lagu yang diputar.
+        let many: Vec<Song> = (0..SESSION_SONGS + 100).map(|number| song(&format!("x{number:010}"))).collect();
+        let cut = Session::of(&many, SESSION_SONGS + 90, std::time::Duration::ZERO).unwrap();
+        assert_eq!(cut.queue.len(), SESSION_SONGS);
+        assert_eq!(cut.queue[cut.index], many[SESSION_SONGS + 90]);
+        let _ = fs::remove_dir_all(&folder);
     }
 
     #[test]

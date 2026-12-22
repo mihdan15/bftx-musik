@@ -25,6 +25,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -54,13 +56,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import kotlin.math.abs
+import kotlinx.coroutines.delay
+import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Lyrics
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.lyricLineAt
 import site.bftx.musik.play.PlayState
+import site.bftx.musik.play.QueueCommands
+import site.bftx.musik.play.Sleep
+import site.bftx.musik.play.SleepTimer
 
 const val NOTHING_PLAYING = "Belum ada lagu yang diputar. Pilih lagu dari Beranda atau dari hasil pencarian."
 
@@ -128,11 +136,38 @@ private fun TabPill(label: String, active: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, actions: Actions) {
-    Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp)) {
+    val sleep by SleepTimer.state.collectAsStateWithLifecycle()
+    val left = secondsLeft(sleep)
+    Column(Modifier.padding(start = 24.dp, end = 12.dp, bottom = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(song.title, style = gaya(21.sp, FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(song.artistLine, style = gaya(15.sp, color = Warna.Redup), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Nama penyanyi membuka halaman penyanyi pertama yang punya halaman.
+                val artist = song.artists.firstOrNull { it.id != null }
+                Text(
+                    song.artistLine,
+                    style = gaya(15.sp, color = Warna.Redup),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (artist != null) {
+                        Modifier.clickable(onClickLabel = "Buka ${artist.name}") { actions.openNamed(Kind.ARTIST, artist) }
+                    } else {
+                        Modifier
+                    },
+                )
+                when (val timer = sleep) {
+                    null -> {}
+                    Sleep.EndOfSong -> Text("Musik berhenti di akhir lagu ini", style = Gaya.Kecil.copy(color = Warna.Aksen))
+                    is Sleep.At -> Text("Musik berhenti dalam ${clock(left)}", style = Gaya.Kecil.copy(color = Warna.Aksen))
+                }
+            }
+            SleepButton(vm, sleep, left)
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Ikon.Lainnya, contentDescription = "Menu lagu yang sedang diputar", tint = Warna.Redup)
+                }
+                SongMenu(song, actions, menu, onDismiss = { menu = false })
             }
             val liked = actions.isLiked(song.id)
             IconButton(onClick = { actions.like(song) }) {
@@ -196,6 +231,70 @@ private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, act
                     },
                     tint = if (play.repeat != Player.REPEAT_MODE_OFF) Warna.Pink else Warna.Redup,
                 )
+            }
+        }
+    }
+}
+
+/** Detik yang tersisa sebelum timer tidur menjeda musik, diperbarui tiap detik. */
+@Composable
+private fun secondsLeft(sleep: Sleep?): Long {
+    val at = (sleep as? Sleep.At)?.atMs
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(at) {
+        while (at != null) {
+            now = SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    return if (at == null) 0 else ((at - now + 999) / 1000).coerceAtLeast(0)
+}
+
+/** Tombol timer tidur dan menunya. */
+@Composable
+private fun SleepButton(vm: AppVm, sleep: Sleep?, left: Long) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(
+                Ikon.Tidur,
+                contentDescription = when (sleep) {
+                    null -> "Timer tidur"
+                    Sleep.EndOfSong -> "Timer tidur: musik berhenti di akhir lagu ini"
+                    is Sleep.At -> "Timer tidur: musik berhenti dalam ${clock(left)}"
+                },
+                tint = if (sleep != null) Warna.Pink else Warna.Redup,
+            )
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            shape = RoundedCornerShape(14.dp),
+            containerColor = Warna.Permukaan,
+        ) {
+            MenuNote(
+                when (sleep) {
+                    null -> "Hentikan musik setelah"
+                    Sleep.EndOfSong -> "Musik berhenti di akhir lagu ini"
+                    is Sleep.At -> "Musik berhenti dalam ${clock(left)}"
+                },
+            )
+            for ((minutes, label) in listOf(15 to "15 menit", 30 to "30 menit", 45 to "45 menit", 60 to "1 jam")) {
+                MenuItem(label, Ikon.Timer) {
+                    open = false
+                    vm.setSleep(minutes)
+                }
+            }
+            MenuItem("Akhir lagu ini", Ikon.Nada) {
+                open = false
+                vm.setSleep(QueueCommands.END_OF_SONG)
+            }
+            if (sleep != null) {
+                MenuLine()
+                MenuItem("Matikan timer", Ikon.Tutup) {
+                    open = false
+                    vm.setSleep(0)
+                }
             }
         }
     }
@@ -345,15 +444,32 @@ private fun QueueView(vm: AppVm, play: PlayState, actions: Actions) {
         Note("Antrean kosong.")
         return
     }
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = (play.index - 2).coerceAtLeast(0))
+    // Lagu sesudah lagu yang diputar bisa dihapus sekaligus.
+    val upcoming = play.queue.size - play.index - 1
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = (play.index - 1).coerceAtLeast(0))
     LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
+        item(key = "kepala") {
+            if (upcoming > 0) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("$upcoming lagu lagi", style = Gaya.Biasa, modifier = Modifier.weight(1f))
+                    Pill("Hapus lagu berikutnya", look = PillLook.Quiet, description = "Hapus lagu berikutnya dari antrean") {
+                        vm.clearUpcoming()
+                    }
+                }
+            }
+        }
         itemsIndexed(play.queue, key = { index, song -> "$index:${song.id}" }) { index, song ->
             SongRow(
                 song = song,
                 current = index == play.index,
                 liked = actions.isLiked(song.id),
-                onClick = { vm.hub.jumpTo(index) },
+                onClick = { vm.jumpTo(index) },
                 onLike = { actions.like(song) },
+                actions = actions,
+                queued = index.takeIf { it != play.index },
             )
         }
         item(key = "jarak") { Spacer(Modifier.width(1.dp).height(8.dp)) }
