@@ -10,13 +10,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,9 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
@@ -107,6 +112,33 @@ fun Cover(url: String?, side: Dp, modifier: Modifier = Modifier, round: Boolean 
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+    }
+}
+
+/** Gambar playlist buatan sendiri dari [covers]: satu sampul, empat sampul, atau nada kalau belum ada. */
+@Composable
+fun Mosaic(covers: List<String>, side: Dp, corner: Dp = 12.dp) {
+    if (covers.size < 4) {
+        Box(contentAlignment = Alignment.Center) {
+            Cover(covers.firstOrNull(), side, corner = corner)
+            if (covers.isEmpty()) Icon(Ikon.Nada, contentDescription = null, tint = Warna.Samar, modifier = Modifier.size(side * 0.4f))
+        }
+        return
+    }
+    val px = pixels(side / 2)
+    Column(Modifier.size(side).clip(RoundedCornerShape(corner)).background(Warna.Permukaan)) {
+        for (pair in covers.chunked(2)) {
+            Row(Modifier.weight(1f)) {
+                for (url in pair) {
+                    AsyncImage(
+                        model = Images.sized(url, px),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
+            }
         }
     }
 }
@@ -168,7 +200,14 @@ fun SectionNote(text: String, busy: Boolean = false) {
     }
 }
 
-enum class PillLook { Primary, Outline, Quiet }
+enum class PillLook {
+    Primary,
+    Outline,
+    Quiet,
+
+    /** Merah, untuk menghapus sesuatu yang tidak bisa dikembalikan. */
+    Danger,
+}
 
 @Composable
 fun Pill(
@@ -177,18 +216,24 @@ fun Pill(
     icon: ImageVector? = null,
     look: PillLook = PillLook.Primary,
     description: String = label,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(50)
-    val base = modifier.height(40.dp).clip(shape)
+    val base = modifier.height(40.dp).alpha(if (enabled) 1f else 0.45f).clip(shape)
     val styled = when (look) {
         PillLook.Primary -> base.background(Warna.Aksen)
         PillLook.Outline -> base.border(1.dp, Warna.Samar, shape)
         PillLook.Quiet -> base.background(Warna.Permukaan)
+        PillLook.Danger -> base.background(Warna.Bahaya)
     }
-    val ink = if (look == PillLook.Primary) Warna.DiAksen else Warna.Teks
+    val ink = when (look) {
+        PillLook.Primary -> Warna.DiAksen
+        PillLook.Danger -> Color.White
+        else -> Warna.Teks
+    }
     Row(
-        styled.clickable(onClick = onClick).semantics { contentDescription = description }.padding(horizontal = 18.dp),
+        styled.clickable(enabled, onClick = onClick).semantics { contentDescription = description }.padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -263,20 +308,12 @@ fun Logo(side: Dp) {
     }
 }
 
-/** Tombol gerigi di kanan atas halaman utama. */
-@Composable
-fun SettingsButton(vm: AppVm, modifier: Modifier = Modifier) {
-    IconButton(onClick = { vm.openSettings() }, modifier = modifier) {
-        Icon(Ikon.Pengaturan, contentDescription = "Pengaturan", tint = Warna.Redup)
-    }
-}
-
-/** Judul halaman utama dengan tombol Pengaturan di kanannya. */
+/** Judul halaman utama dengan tombol akun di kanannya. */
 @Composable
 fun RootTitle(vm: AppVm, title: String, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = Gaya.Judul, modifier = Modifier.weight(1f))
-        SettingsButton(vm)
+        AccountButton(vm)
     }
 }
 
@@ -292,6 +329,23 @@ fun TopOnTap(vm: AppVm, list: LazyListState) {
     }
 }
 
+/**
+ * Peredup di belakang lembar dan dialog. Mengetuknya menutup lembar itu. Pembaca layar memakai tombol
+ * silangnya, jadi peredup ini bukan tombol.
+ */
+@Composable
+fun Scrim(onTap: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = if (LocalPalet.current.dark) 0.62f else 0.42f))
+            .pointerInput(Unit) { detectTapGestures { onTap() } },
+    )
+}
+
+/** Ketukan di sela-sela isi lembar atau dialog tidak menembus ke peredup dan halaman di bawahnya. */
+fun Modifier.holdTaps(): Modifier = pointerInput(Unit) { detectTapGestures {} }
+
 /** Membuka [url] di peramban. */
 fun openUrl(context: Context, url: String) {
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -300,7 +354,8 @@ fun openUrl(context: Context, url: String) {
 /**
  * Satu baris lagu: sampul atau nomor, judul, penyanyi, tanda hati, dan tombol menu lagu. Menu
  * juga terbuka dengan menekan barisnya lama. [queued] berisi urutan lagu itu di antrean kalau
- * lagunya bisa dihapus dari sana.
+ * lagunya bisa dihapus dari sana. Di playlist buatan sendiri, [onRemove] mengeluarkan lagunya, dan
+ * [handle] pegangan untuk menggeser barisnya, sebagai ganti tanda hati.
  */
 @Composable
 fun SongRow(
@@ -313,6 +368,8 @@ fun SongRow(
     number: Int? = null,
     actions: Actions? = null,
     queued: Int? = null,
+    onRemove: (() -> Unit)? = null,
+    handle: (@Composable () -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     // Sorotan lagu yang diputar berpindah perlahan dari baris ke baris.
@@ -354,37 +411,58 @@ fun SongRow(
             val detail = listOfNotNull(song.artistLine.ifEmpty { null }, song.duration?.let { clock(it.toLong()) })
             Text(detail.joinToString(" \u00B7 "), style = Gaya.Kecil, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onClick = onLike) {
-            HeartIcon(
-                liked = liked,
-                description = if (liked) "Batal menyukai ${song.title}" else "Sukai ${song.title}",
-                tint = if (liked) Warna.Aksen else Warna.Samar,
-                size = 20.dp,
-            )
+        if (handle != null) {
+            handle()
+        } else {
+            IconButton(onClick = onLike) {
+                HeartIcon(
+                    liked = liked,
+                    description = if (liked) "Batal menyukai ${song.title}" else "Sukai ${song.title}",
+                    tint = if (liked) Warna.Aksen else Warna.Samar,
+                    size = 20.dp,
+                )
+            }
         }
         if (actions != null) {
             Box {
                 IconButton(onClick = { menu = true }) {
                     Icon(Ikon.Lainnya, contentDescription = "Menu ${song.title}", tint = Warna.Samar, modifier = Modifier.size(20.dp))
                 }
-                SongMenu(song, actions, menu, onDismiss = { menu = false }, queued = queued)
+                SongMenu(song, actions, menu, onDismiss = { menu = false }, queued = queued, onRemove = onRemove, like = handle != null)
             }
         }
     }
 }
 
-/**
- * Menu sebuah lagu: putar berikutnya, tambah ke antrean, radio, album, penyanyi, dan tautannya.
- * [queued] berisi urutan lagu itu di antrean kalau lagunya bisa dihapus dari sana.
- */
+/** Menu yang muncul di dekat tombolnya. */
 @Composable
-fun SongMenu(song: Song, actions: Actions, expanded: Boolean, onDismiss: () -> Unit, queued: Int? = null) {
+fun Menu(expanded: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(14.dp),
         containerColor = Warna.Permukaan,
-    ) {
+        content = content,
+    )
+}
+
+/**
+ * Menu sebuah lagu: putar berikutnya, tambah ke antrean atau playlist, radio, album, penyanyi, dan
+ * tautannya. [queued] berisi urutan lagu itu di antrean kalau lagunya bisa dihapus dari sana, dan
+ * [onRemove] mengeluarkannya dari playlist buatan sendiri. [like] benar kalau di barisnya tidak ada
+ * tanda hati.
+ */
+@Composable
+fun SongMenu(
+    song: Song,
+    actions: Actions,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    queued: Int? = null,
+    onRemove: (() -> Unit)? = null,
+    like: Boolean = false,
+) {
+    Menu(expanded, onDismiss) {
         val choose = { action: () -> Unit ->
             onDismiss()
             action()
@@ -392,6 +470,14 @@ fun SongMenu(song: Song, actions: Actions, expanded: Boolean, onDismiss: () -> U
         MenuItem("Putar berikutnya", Ikon.Berikutnya) { choose { actions.playNext(song) } }
         MenuItem("Tambah ke antrean", Ikon.Tambah) { choose { actions.enqueue(song) } }
         if (queued != null) MenuItem("Hapus dari antrean", Ikon.Tutup) { choose { actions.remove(queued) } }
+        MenuItem(ADD_TO_PLAYLIST, Ikon.KePlaylist) { choose { actions.addToPlaylist(listOf(song)) } }
+        if (onRemove != null) MenuItem("Hapus dari playlist", Ikon.Tutup) { choose(onRemove) }
+        if (like) {
+            val liked = actions.isLiked(song.id)
+            MenuItem(if (liked) "Batal menyukai" else "Sukai", if (liked) Ikon.Hati else Ikon.HatiKosong) {
+                choose { actions.like(song) }
+            }
+        }
         MenuItem("Putar radio lagu ini", Ikon.Radio) { choose { actions.radio(song) } }
         val album = song.album?.takeIf { it.id != null }
         val artists = song.artists.filter { it.id != null }.take(3)
@@ -430,7 +516,10 @@ fun MenuLine() {
     HorizontalDivider(color = Warna.Garis, modifier = Modifier.padding(vertical = 4.dp))
 }
 
-/** Kartu bersampul untuk album, playlist, penyanyi, atau lagu, dengan tombol putar di sampulnya. */
+/**
+ * Kartu bersampul untuk album, playlist, penyanyi, atau lagu, dengan tombol putar di sampulnya.
+ * [covers] sampul playlist buatan sendiri, sebagai ganti [thumb].
+ */
 @Composable
 fun CoverCard(
     title: String,
@@ -442,6 +531,7 @@ fun CoverCard(
     modifier: Modifier = Modifier,
     width: Dp = 148.dp,
     onLongClick: (() -> Unit)? = null,
+    covers: List<String>? = null,
 ) {
     Column(
         modifier
@@ -452,7 +542,7 @@ fun CoverCard(
             .padding(6.dp),
     ) {
         Box {
-            Cover(thumb, width - 12.dp, round = round, corner = 12.dp)
+            if (covers != null) Mosaic(covers, width - 12.dp) else Cover(thumb, width - 12.dp, round = round, corner = 12.dp)
             if (onPlay != null) {
                 Box(
                     Modifier
@@ -524,6 +614,8 @@ class Actions(
     val remove: (Int) -> Unit = {},
     val openNamed: (Kind, Named) -> Unit = { _, _ -> },
     val copyLink: (Song) -> Unit = {},
+    /** Menanyakan playlist mana yang menerima lagu-lagu itu. */
+    val addToPlaylist: (List<Song>) -> Unit = {},
 )
 
 /** Kartu tautan untuk album, playlist, dan penyanyi. */

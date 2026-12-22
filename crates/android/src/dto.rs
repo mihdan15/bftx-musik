@@ -207,6 +207,7 @@ fn colors(palette: &Palette) -> Value {
         "muted": color(palette.muted),
         "faint": color(palette.faint),
         "warn": color(palette.warn),
+        "danger": color(palette.danger),
         "shade": color(palette.shade),
     })
 }

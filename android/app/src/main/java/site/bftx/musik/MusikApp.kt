@@ -1,9 +1,11 @@
 package site.bftx.musik
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
+import coil.imageLoader
 import coil.memory.MemoryCache
 import java.io.File
 import site.bftx.musik.data.Store
@@ -25,6 +27,15 @@ class MusikApp : Application(), ImageLoaderFactory {
         instance = this
         store = Store(filesDir)
         vault = Vault(File(filesDir, "akun.bin"))
+    }
+
+    /**
+     * Begitu aplikasinya tidak tampil, sampul yang tidak sedang dipakai dilepas dari memori. Musiknya
+     * tetap berjalan, dan sampulnya dibaca lagi dari penyimpanan HP saat dibutuhkan.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) imageLoader.memoryCache?.clear()
     }
 
     /** Sampul dari server gambar YouTube, disimpan paling banyak 60 MB di HP. */

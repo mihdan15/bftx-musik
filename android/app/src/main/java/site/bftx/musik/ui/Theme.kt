@@ -50,6 +50,9 @@ object Warna {
     val AksenTeks: Color @Composable @ReadOnlyComposable get() = LocalPalet.current.accentText
     val Peringatan: Color @Composable @ReadOnlyComposable get() = LocalPalet.current.warn
 
+    /** Tombol yang menghapus sesuatu untuk seterusnya. */
+    val Bahaya: Color @Composable @ReadOnlyComposable get() = LocalPalet.current.danger
+
     /** Peredup gambar supaya tulisan terang di atasnya terbaca. */
     val Bayang: Color @Composable @ReadOnlyComposable get() = LocalPalet.current.shade
 }

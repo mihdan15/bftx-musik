@@ -18,7 +18,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +44,6 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -79,7 +77,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -234,13 +231,7 @@ fun SettingsLayer(vm: AppVm) {
         BackHandler(enabled = open && wide) { vm.closeSettings() }
         BackHandler(enabled = open && finder.query.isNotEmpty() && (wide || section == null)) { finder.query = "" }
         AnimatedVisibility(open, enter = fadeIn(tween(Gerak.HALAMAN)), exit = fadeOut(tween(Gerak.LEMBAR))) {
-            // Pembaca layar memakai tombol silang, jadi tirainya bukan tombol.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (LocalPalet.current.dark) 0.62f else 0.42f))
-                    .pointerInput(Unit) { detectTapGestures { vm.closeSettings() } },
-            )
+            Scrim { vm.closeSettings() }
         }
         AnimatedVisibility(
             open,
@@ -253,9 +244,6 @@ fun SettingsLayer(vm: AppVm) {
         }
     }
 }
-
-/** Ketukan di sela-sela baris Pengaturan tidak menembus ke tirai dan halaman di bawahnya. */
-private fun Modifier.holdTaps(): Modifier = pointerInput(Unit) { detectTapGestures {} }
 
 /** Lembar untuk layar HP: daftar bagian, lalu isi bagian yang dipilih menggantikannya. */
 @Composable
@@ -838,7 +826,7 @@ private fun AccountSection(vm: AppVm) {
     when (val account = vm.account) {
         is AccountUi.SignedIn -> {
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Cover(account.account.photo, 52.dp, round = true)
+                Avatar(account.account, 52.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Masuk sebagai ${account.account.name}", style = Gaya.Utama, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -70,7 +70,7 @@ class TampilanTest {
         val o = JSONObject().put("dark", dark).put("picture", picture ?: JSONObject.NULL)
         val names = listOf(
             "accent", "onAccent", "accentText", "bg", "panel", "surface", "surfaceHigh", "line", "strong", "text", "muted",
-            "faint", "warn", "shade",
+            "faint", "warn", "danger", "shade",
         )
         names.forEachIndexed { index, name -> o.put(name, tint + index) }
         return o

@@ -8,7 +8,11 @@ import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -56,13 +60,18 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import site.bftx.musik.data.Account
 import site.bftx.musik.data.AccountLibrary
+import site.bftx.musik.data.OwnPlaylists
 import site.bftx.musik.data.Settings
+import site.bftx.musik.data.Song
 import site.bftx.musik.play.Hub
+import site.bftx.musik.play.Moment
 import site.bftx.musik.play.PlayState
 import site.bftx.musik.ui.AccountUi
 import site.bftx.musik.ui.AppVm
+import site.bftx.musik.ui.Ask
 import site.bftx.musik.ui.Ikon
 import site.bftx.musik.ui.Load
+import site.bftx.musik.ui.Screen
 import site.bftx.musik.ui.SearchUi
 import site.bftx.musik.ui.Section
 import site.bftx.musik.ui.Tab
@@ -96,6 +105,11 @@ class PotretTest {
         Scene("9-mendatar", "w860dp-h400dp-xhdpi", 0.45f) { mendatar() },
         Scene("10-koleksi") { koleksi() },
         Scene("11-ikon", scale = 1f) { ikon() },
+        Scene("12-playlist") { playlist() },
+        Scene("13-playlist-geser", scale = 0.4f) { playlistGeser() },
+        Scene("14-playlist-dialog") { playlistDialog() },
+        Scene("15-akun") { akun() },
+        Scene("16-playlist-sempit", "w320dp-h640dp-xhdpi", 0.6f) { playlistSempit() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -114,6 +128,7 @@ class PotretTest {
             controller = Robolectric.buildActivity(MainActivity::class.java).setup()
             vm = ViewModelProvider(controller.get())[AppVm::class.java]
             settings { Settings() }
+            vm.store.updatePlaylists { OwnPlaylists() }
             settle()
             put("home", Load.Ready(Contoh.shelves))
             scene.draw(this)
@@ -122,39 +137,57 @@ class PotretTest {
         }
     }
 
-    /** Menjalankan [ms] milidetik waktu aplikasi, dan memberi utas latar waktu untuk selesai. */
+    /** Kanvas satu piksel, supaya bingkai yang tidak dilihat cepat digambar. */
+    private val scrap = Canvas(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
+
+    /**
+     * Menjalankan [ms] milidetik waktu aplikasi, dan memberi utas latar waktu untuk selesai. Compose
+     * menata ulang isinya sewaktu digambar, jadi tiap bingkainya digambar.
+     */
     private fun settle(ms: Int = 700) {
         val looper = shadowOf(Looper.getMainLooper())
         repeat(ms / 16) { frame ->
             looper.idleFor(16, TimeUnit.MILLISECONDS)
+            windows().forEach { it.draw(scrap) }
             if (frame % 8 == 0) Thread.sleep(6)
         }
     }
 
-    /** Mengisi keadaan yang hanya boleh diubah AppVm sendiri. */
+    /**
+     * Mengisi keadaan yang hanya boleh diubah AppVm sendiri. Yang sedang dimuat ditunggu sampai
+     * gagal, supaya contohnya tidak tertimpa pesan gagal itu.
+     */
     private fun put(name: String, value: Any?) {
-        val setter = AppVm::class.java.declaredMethods.first {
-            it.name == "set" + name.replaceFirstChar(Char::uppercase) && it.parameterCount == 1
+        val suffix = name.replaceFirstChar(Char::uppercase)
+        val getter = AppVm::class.java.getMethod("get$suffix")
+        val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (getter.invoke(vm) == Load.Loading) {
+            check(System.nanoTime() < limit) { "$name tidak selesai dimuat" }
+            settle(48)
         }
+        val setter = AppVm::class.java.declaredMethods.first { it.name == "set$suffix" && it.parameterCount == 1 }
         setter.isAccessible = true
         setter.invoke(vm, value)
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun play(state: PlayState) {
-        val field = Hub::class.java.getDeclaredField("_state")
-        field.isAccessible = true
-        (field.get(vm.hub) as MutableStateFlow<PlayState>).value = state
+        flow<Moment>("_moment").value = Moment(43_000, (state.song?.duration ?: 0) * 1000L)
+        flow<PlayState>("_state").value = state
     }
 
-    private fun playing(index: Int = 4, positionMs: Long = 43_000) = PlayState(
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> flow(name: String): MutableStateFlow<T> {
+        val field = Hub::class.java.getDeclaredField(name)
+        field.isAccessible = true
+        return field.get(vm.hub) as MutableStateFlow<T>
+    }
+
+    private fun playing(index: Int = 4) = PlayState(
         song = Contoh.songs[index],
         index = index,
         queue = Contoh.songs,
         items = Contoh.songs.indices.toList(),
         playing = true,
-        positionMs = positionMs,
-        durationMs = Contoh.songs[index].duration!! * 1000L,
         hasNext = true,
     )
 
@@ -162,10 +195,25 @@ class PotretTest {
 
     private fun shot(name: String) {
         settle()
-        val view = controller.get().window.decorView
-        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(bitmap))
+        val page = controller.get().window.decorView
+        val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        for (view in windows()) {
+            val place = view.layoutParams as WindowManager.LayoutParams
+            canvas.save()
+            if (view !== page) canvas.translate(place.x.toFloat(), place.y.toFloat())
+            view.draw(canvas)
+            canvas.restore()
+        }
         shots += name to bitmap
+    }
+
+    /** Semua jendela aplikasi dari yang paling bawah: halamannya, lalu menu yang sedang terbuka. */
+    @Suppress("UNCHECKED_CAST", "PrivateApi")
+    private fun windows(): List<View> {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val views = global.getDeclaredField("mViews").apply { isAccessible = true }
+        return (views.get(global.getMethod("getInstance").invoke(null)) as List<View>).toList()
     }
 
     /** Menyusun semua potret yang terkumpul bersebelahan dalam satu gambar. */
@@ -333,19 +381,193 @@ class PotretTest {
         Contoh.songs.take(6).reversed().forEach { vm.store.toggleLike(it) }
         Contoh.albums.take(3).forEach { vm.store.toggleSave(it) }
         Contoh.songs.reversed().forEach { vm.store.played(it) }
-        put(
-            "account",
-            AccountUi.SignedIn(
-                Account("Akun Contoh", "@contoh", null),
-                Load.Ready(AccountLibrary(Contoh.playlists, Contoh.albums, Contoh.artists, Contoh.songs)),
-            ),
-        )
+        signIn()
         shot("koleksi")
         put("update", UpdateUi.Newer("0.9.0"))
         vm.selectTab(Tab.BERANDA)
         shot("versi baru")
         put("home", Load.Failed(true, ""))
         shot("beranda gagal")
+    }
+
+    /** Playlist sendiri berisi [songs]. Mengembalikan pengenalnya. */
+    private fun make(name: String, songs: List<Song>): Long {
+        var id = 0L
+        vm.store.updatePlaylists { list -> list.created(name, songs, 1_000)!!.also { id = it.second }.first }
+        return id
+    }
+
+    private fun order(id: Long) = vm.store.playlists.value.get(id)!!.songs.map { it.title }
+
+    private fun playlist() {
+        play(playing())
+        val empty = make("Kosong", emptyList())
+        make("Lari Pagi", Contoh.songs.drop(5).take(3))
+        val evening = make("Sore di Teras Rumah", Contoh.songs)
+        vm.selectTab(Tab.KOLEKSI)
+        shot("koleksi")
+        vm.openOwn(evening)
+        shot("halaman playlist")
+        press("Menu Jalan Pulang")
+        shot("menu lagu")
+        press("Hapus dari playlist")
+        check("Jalan Pulang" !in order(evening)) { "lagunya masih ada" }
+        vm.back()
+        vm.openOwn(empty)
+        shot("belum ada lagu")
+    }
+
+    /** Menggeser baris lagu dengan sentuhan sungguhan, lalu memeriksa urutan yang tersimpan. */
+    private fun playlistGeser() {
+        val many = (1..40).map { Contoh.songs[it % 10].copy(id = "lagu$it", title = "Lagu nomor $it") }
+        val id = make("Empat puluh lagu", many)
+        val titles = many.map { it.title }
+        vm.openOwn(id)
+        settle()
+        val row = 60 * controller.get().resources.displayMetrics.density
+
+        // Turun dua baris lebih sedikit: lagu 2 sampai di bawah lagu 4.
+        touch("Ubah urutan Lagu nomor 2") { finger ->
+            finger.by(2.2f * row)
+            shot("digeser turun")
+        }
+        settle()
+        val lower = titles.toMutableList().apply { add(3, removeAt(1)) }
+        check(order(id) == lower) { "setelah turun: ${order(id).take(6)}" }
+        // Naik ke paling atas dalam satu gerakan cepat.
+        touch("Ubah urutan Lagu nomor 5") { finger -> finger.by(-9f * row, steps = 2) }
+        settle()
+        val higher = lower.toMutableList().apply { add(0, removeAt(4)) }
+        check(order(id) == higher) { "setelah naik: ${order(id).take(6)}" }
+        // Ditahan di tepi bawah: daftarnya menggulung sampai akhir.
+        touch("Ubah urutan Lagu nomor 3") { finger ->
+            finger.to(controller.get().window.decorView.height - 90f * controller.get().resources.displayMetrics.density)
+            settle(1_500)
+            shot("menggulung ke bawah")
+            settle(4_000)
+        }
+        settle()
+        check(order(id).last() == "Lagu nomor 3") { "setelah ke bawah: ${order(id).takeLast(4)}" }
+        shot("di paling bawah")
+        // Sentuhan sebentar tidak mengubah apa pun, dan pembaca layar punya pilihan sendiri.
+        val before = order(id)
+        touch("Ubah urutan Lagu nomor 40") {}
+        settle()
+        check(order(id) == before) { "sentuhan sebentar mengubah urutan" }
+        val handle = nodes().first { "Ubah urutan Lagu nomor 40" in names(it) }
+        handle.config[SemanticsActions.CustomActions].first { it.label == "Pindah ke bawah" }.action()
+        settle()
+        check(order(id).last() == "Lagu nomor 40") { "setelah pilihan pembaca layar: ${order(id).takeLast(4)}" }
+        shot("setelah dipindah")
+    }
+
+    private fun playlistDialog() {
+        play(playing())
+        make("Lari Pagi", Contoh.songs.drop(5).take(3))
+        val evening = make("Sore di Teras Rumah", Contoh.songs)
+        vm.pages[vm.pageKey(Contoh.albumPage.kind, Contoh.albumPage.id)] = Load.Ready(Contoh.albumPage)
+        vm.openLink(Contoh.albumPage.link())
+        settle()
+        press("Tambah semua lagu ke playlist")
+        shot("pilih playlist")
+        press("Lari Pagi")
+        shot("sudah ditambahkan")
+        check(order(vm.store.playlists.value.list.last().id).size == 8) { "lagu album tidak masuk" }
+        vm.ask(Ask.Choose(listOf(Contoh.songs[2])))
+        settle()
+        press("Playlist baru")
+        settle()
+        type("Nama playlist", "Teman menyetir")
+        shot("playlist baru")
+        press("Buat")
+        settle()
+        check(vm.store.playlists.value.list.first().name == "Teman menyetir")
+        vm.ask(Ask.Rename(evening))
+        shot("ganti nama")
+        vm.ask(Ask.Delete(evening))
+        shot("hapus")
+        press("Hapus")
+        settle()
+        check(vm.store.playlists.value.get(evening) == null) { "playlistnya masih ada" }
+    }
+
+    private fun signIn() = put(
+        "account",
+        AccountUi.SignedIn(
+            Account("Akun Contoh", "@contoh", null),
+            Load.Ready(AccountLibrary(Contoh.playlists, Contoh.albums, Contoh.artists, Contoh.songs)),
+        ),
+    )
+
+    private fun akun() {
+        play(playing())
+        signIn()
+        shot("beranda")
+        press("Akun Akun Contoh")
+        shot("menu akun")
+        press("Pengaturan")
+        check(vm.screen is Screen.Settings) { "Pengaturan tidak terbuka" }
+        vm.closeSettings()
+        val photo = Account("Akun Contoh dengan Nama yang Panjang Sekali", "@contoh", "https://yt3.ggpht.com/foto=s88-c-k")
+        put("account", AccountUi.SignedIn(photo, Load.Loading))
+        vm.selectTab(Tab.CARI)
+        settle()
+        press("Akun ${photo.name}")
+        shot("foto akun")
+        press("Keluar")
+        settle()
+        check(vm.account == AccountUi.SignedOut) { "belum keluar" }
+        put("account", AccountUi.Checking)
+        shot("sedang masuk")
+        signIn()
+        vm.openSection(Section.ACCOUNT)
+        shot("bagian akun")
+    }
+
+    private fun playlistSempit() {
+        settings { it.copy(theme = "terang") }
+        play(playing())
+        Contoh.songs.take(6).forEach { vm.store.toggleLike(it) }
+        make("Lari Pagi", Contoh.songs.drop(5).take(3))
+        val long = make("Lagu untuk Perjalanan Jauh Naik Kereta Malam ke Rumah Nenek", Contoh.songs)
+        vm.selectTab(Tab.KOLEKSI)
+        shot("koleksi")
+        vm.openOwn(long)
+        shot("halaman playlist")
+        vm.ask(Ask.Choose(Contoh.songs.takeLast(1)))
+        shot("pilih playlist")
+        vm.ask(Ask.Delete(long))
+        shot("hapus")
+    }
+
+    /** Jari yang menyentuh layar, mulai dari ([x], [y]). */
+    private inner class Finger(private val x: Float, private var y: Float) {
+        private val start = SystemClock.uptimeMillis()
+
+        fun send(action: Int) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0)
+            controller.get().window.decorView.dispatchTouchEvent(event)
+            event.recycle()
+            settle(32)
+        }
+
+        fun by(distance: Float, steps: Int = 12) = repeat(steps) {
+            y += distance / steps
+            send(MotionEvent.ACTION_MOVE)
+        }
+
+        fun to(target: Float) = by(target - y)
+    }
+
+    /** Menyentuh bagian bernama [label], menjalankan [move], lalu mengangkat jarinya. */
+    private fun touch(label: String, move: (Finger) -> Unit) {
+        val all = nodes()
+        val node = all.firstOrNull { label in names(it) } ?: error("tidak ada \"$label\" di antara ${all.map(::names)}")
+        val center = node.boundsInRoot.center
+        val finger = Finger(center.x, center.y)
+        finger.send(MotionEvent.ACTION_DOWN)
+        move(finger)
+        finger.send(MotionEvent.ACTION_UP)
     }
 
     private fun ikon() {
@@ -372,10 +594,13 @@ class PotretTest {
         shot("ikon")
     }
 
-    private fun nodes(): List<SemanticsNode> {
-        val content = controller.get().findViewById<ViewGroup>(android.R.id.content)
-        val root = (content.getChildAt(0) as ViewGroup).getChildAt(0) as RootForTest
-        return root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+    private fun nodes(): List<SemanticsNode> =
+        windows().flatMap(::roots).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+
+    private fun roots(view: View): List<RootForTest> = when (view) {
+        is RootForTest -> listOf(view)
+        is ViewGroup -> (0 until view.childCount).flatMap { roots(view.getChildAt(it)) }
+        else -> emptyList()
     }
 
     private fun names(node: SemanticsNode): List<String> =

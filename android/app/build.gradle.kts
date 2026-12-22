@@ -83,9 +83,23 @@ android {
         compose = true
     }
 
+    // Tulisan bawaan pustaka, seperti yang dibaca pembaca layar, hanya dalam bahasa Indonesia dan
+    // Inggris.
+    androidResources {
+        localeFilters += listOf("in", "en")
+    }
+
+    // Daftar pustaka terenkripsi yang hanya bisa dibaca Google Play.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     packaging {
         resources {
             excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1", "META-INF/*.version", "DebugProbesKt.bin")
+            // Hanya dibaca kotlin-reflect, dan daftar domain untuk kuki OkHttp. Keduanya tidak dipakai.
+            excludes += setOf("kotlin/**", "okhttp3/internal/publicsuffix/**")
         }
     }
 
@@ -114,7 +128,7 @@ val rust = tasks.register<Exec>("rustAndroid") {
     val target = abiDipilih.flatMap { listOf("-t", it) }
     commandLine(
         listOf("cargo", "ndk") + target +
-            listOf("-P", "26", "-o", jniLibs.asFile.absolutePath, "build", "--release", "-p", "bftx-musik-android"),
+            listOf("-P", "26", "-o", jniLibs.asFile.absolutePath, "build", "--profile", "apk", "-p", "bftx-musik-android"),
     )
 }
 tasks.named("preBuild") { dependsOn(rust) }
@@ -128,12 +142,15 @@ if (potret != null) {
     tasks.withType<Test>().configureEach {
         dependsOn(rustJvm)
         maxHeapSize = "900m"
+        // Satu proses per kelas uji, karena mesinnya hanya bisa dimuat sekali di satu proses.
+        forkEvery = 1
         systemProperty("potret", potret)
         providers.gradleProperty("potretHanya").orNull?.let { systemProperty("potretHanya", it) }
         systemProperty("java.library.path", rootProject.file("../target/release").absolutePath)
         systemProperty("maven.repo.local", gradle.gradleUserHomeDir.resolve("robolectric").absolutePath)
-        // Isinya buatan semua, jadi mesin tidak boleh sampai ke internet.
-        environment("ALL_PROXY", "http://127.0.0.1:9")
+        // Isinya buatan semua, jadi mesin tidak boleh sampai ke internet. Sambungan ke porta 0
+        // gagal saat itu juga, sedangkan Windows mencoba porta lain yang tertutup selama dua detik.
+        environment("ALL_PROXY", "http://127.0.0.1:0")
         outputs.upToDateWhen { false }
     }
 }

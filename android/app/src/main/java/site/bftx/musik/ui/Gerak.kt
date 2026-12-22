@@ -17,6 +17,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CoroutineScope
 
 /**
  * Lama animasi kecil di aplikasi. Semuanya pendek supaya terasa halus tanpa membuat pengguna
@@ -38,6 +42,16 @@ object Gerak {
 
     /** Warna seluruh aplikasi yang berganti tema. */
     const val TEMA = 350
+}
+
+/**
+ * Menjalankan [block] selama aplikasinya tampil di layar. Dihentikan saat layar mati atau aplikasi
+ * lain dibuka, dan dimulai lagi dari awal saat tampil lagi.
+ */
+@Composable
+fun WhileShown(vararg keys: Any?, block: suspend CoroutineScope.() -> Unit) {
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, *keys) { owner.repeatOnLifecycle(Lifecycle.State.STARTED, block) }
 }
 
 /** Tanda hati yang membesar sesaat setiap kali disukai atau batal disukai. */

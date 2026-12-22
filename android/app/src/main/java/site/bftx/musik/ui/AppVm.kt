@@ -38,6 +38,7 @@ import site.bftx.musik.data.Shelf
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Store
 import site.bftx.musik.data.Translation
+import site.bftx.musik.data.addedText
 import site.bftx.musik.data.radioQueue
 import site.bftx.musik.data.songLink
 import site.bftx.musik.play.Hub
@@ -90,12 +91,30 @@ sealed interface Screen {
 
     data class OfMood(val mood: Mood) : Screen
 
+    /** Playlist buatan sendiri. */
+    data class OfOwn(val id: Long) : Screen
+
     /** Pengaturan di atas halaman yang sedang dibuka. [section] kosong untuk daftar bagiannya. */
     data class Settings(val section: Section?) : Screen
 
     data object Playing : Screen
 
     data object Login : Screen
+}
+
+/** Yang ditanyakan dialog playlist. */
+sealed interface Ask {
+    /** Playlist mana yang menerima [songs]. */
+    data class Choose(val songs: List<Song>) : Ask
+
+    /** Nama playlist baru yang berisi [songs]. */
+    data class Create(val songs: List<Song>) : Ask
+
+    /** Nama baru untuk sebuah playlist. */
+    data class Rename(val id: Long) : Ask
+
+    /** Yakin menghapus sebuah playlist. */
+    data class Delete(val id: Long) : Ask
 }
 
 sealed interface AccountUi {
@@ -168,6 +187,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val choosingTheme = MutableStateFlow(false)
 
     var account by mutableStateOf<AccountUi>(AccountUi.SignedOut)
+        private set
+
+    /** Dialog playlist yang sedang terbuka. */
+    var asking by mutableStateOf<Ask?>(null)
         private set
 
     /** Keterangan singkat, misalnya setelah lagu masuk antrean. Hilang sendiri. */
@@ -593,6 +616,56 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun toggleSave(link: Link) {
         store.toggleSave(link)
+    }
+
+    // Playlist buatan sendiri.
+
+    fun openOwn(id: Long) = push(Screen.OfOwn(id))
+
+    fun ask(ask: Ask) {
+        // Belum ada playlist yang bisa dipilih, jadi langsung dibuat.
+        asking = if (ask is Ask.Choose && store.playlists.value.list.isEmpty()) Ask.Create(ask.songs) else ask
+    }
+
+    fun closeAsk() {
+        asking = null
+    }
+
+    /** Membuat playlist berisi [songs]. Playlist yang masih kosong langsung dibuka. */
+    fun createPlaylist(name: String, songs: List<Song>) {
+        asking = null
+        val (next, id) = store.playlists.value.created(name, songs, System.currentTimeMillis()) ?: return
+        val made = store.updatePlaylists { next }.get(id) ?: return
+        if (made.songs.isEmpty()) openOwn(id) else notify(addedText(made.name, made.songs.size, made.songs.size))
+    }
+
+    fun renamePlaylist(id: Long, name: String) {
+        asking = null
+        store.updatePlaylists { it.renamed(id, name) }
+    }
+
+    fun deletePlaylist(id: Long) {
+        asking = null
+        val gone = store.playlists.value.get(id) ?: return
+        stack = stack.filter { it != Screen.OfOwn(id) }.ifEmpty { listOf(Screen.Root(Tab.KOLEKSI)) }
+        store.updatePlaylists { it.without(id) }
+        notify("Playlist ${gone.name} dihapus.")
+    }
+
+    fun addToPlaylist(id: Long, songs: List<Song>) {
+        asking = null
+        val before = store.playlists.value.get(id) ?: return
+        val after = store.updatePlaylists { it.added(id, songs) }.get(id) ?: return
+        notify(addedText(after.name, after.songs.size - before.songs.size, songs.size))
+    }
+
+    fun removeFromPlaylist(id: Long, song: Song) {
+        store.updatePlaylists { it.removed(id, song.id) }
+    }
+
+    /** Memindahkan lagu [songId] supaya menjadi lagu ke-[to] di playlistnya. */
+    fun moveInPlaylist(id: Long, songId: String, to: Int) {
+        store.updatePlaylists { it.moved(id, songId, to) }
     }
 
     // Akun Google.

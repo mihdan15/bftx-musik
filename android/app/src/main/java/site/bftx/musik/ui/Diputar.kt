@@ -26,7 +26,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -206,7 +205,7 @@ private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, act
         if (error != null) {
             Text(error, style = Gaya.Kecil.copy(color = Warna.Peringatan))
         }
-        SeekBar(play) { vm.hub.seekTo(it) }
+        SeekBar(vm)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -274,7 +273,7 @@ private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, act
 private fun secondsLeft(sleep: Sleep?): Long {
     val at = (sleep as? Sleep.At)?.atMs
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(at) {
+    WhileShown(at) {
         while (at != null) {
             now = SystemClock.elapsedRealtime()
             delay(1000)
@@ -299,12 +298,7 @@ private fun SleepButton(vm: AppVm, sleep: Sleep?, left: Long) {
                 tint = if (sleep != null) Warna.Aksen else Warna.Redup,
             )
         }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            shape = RoundedCornerShape(14.dp),
-            containerColor = Warna.Permukaan,
-        ) {
+        Menu(open, onDismiss = { open = false }) {
             MenuNote(
                 when (sleep) {
                     null -> "Hentikan musik setelah"
@@ -335,11 +329,12 @@ private fun SleepButton(vm: AppVm, sleep: Sleep?, left: Long) {
 
 /** Batang posisi. Posisi yang baru dipilih tetap tampil sampai pemutar sampai di sana. */
 @Composable
-private fun SeekBar(play: PlayState, onSeek: (Long) -> Unit) {
-    val duration = play.durationMs
+private fun SeekBar(vm: AppVm) {
+    val moment by vm.hub.moment.collectAsStateWithLifecycle()
+    val duration = moment.durationMs
     var dragging by remember { mutableStateOf<Float?>(null) }
     var sent by remember { mutableStateOf<Pair<Float, Long>?>(null) }
-    val actual = if (duration > 0) (play.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    val actual = moment.fraction
     val pending = sent?.takeIf { (target, at) -> abs(target - actual) > 0.01f && SystemClock.uptimeMillis() - at < 2_000 }
     val shown = dragging ?: pending?.first ?: actual
     Slider(
@@ -348,7 +343,7 @@ private fun SeekBar(play: PlayState, onSeek: (Long) -> Unit) {
         onValueChangeFinished = {
             dragging?.let { target ->
                 sent = target to SystemClock.uptimeMillis()
-                onSeek((target * duration).toLong())
+                vm.hub.seekTo((target * duration).toLong())
             }
             dragging = null
         },

@@ -113,7 +113,7 @@ fun SearchScreen(vm: AppVm, actions: Actions) {
                 ),
                 modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
             )
-            SettingsButton(vm)
+            AccountButton(vm)
         }
         val typed = vm.query.trim()
         val options = suggestionList(typed, library.searches, vm.suggestions)

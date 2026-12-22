@@ -3,6 +3,7 @@ package site.bftx.musik.play
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.LruCache
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -139,9 +140,13 @@ object Items {
         .setExtras(Bundle().apply { putString(EXTRA_SONG, Json.songJson(song).toString()) })
         .build()
 
+    /** Data lagu yang sudah dibaca, supaya antrean panjang tidak diurai lagi di tiap perubahan pemutar. */
+    private val read = LruCache<String, Song>(500)
+
     fun song(item: MediaItem?): Song? {
         val text = item?.mediaMetadata?.extras?.getString(EXTRA_SONG) ?: return null
-        return runCatching { Json.song(JSONObject(text)) }.getOrNull()
+        read[text]?.let { return it }
+        return runCatching { Json.song(JSONObject(text)) }.getOrNull()?.also { read.put(text, it) }
     }
 
     fun isHls(item: MediaItem): Boolean = item.localConfiguration?.uri?.host == HLS

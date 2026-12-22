@@ -14,6 +14,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,31 +72,37 @@ fun AppRoot(vm: AppVm) {
     val error by PlayNotes.error.collectAsStateWithLifecycle()
     val library by vm.store.library.collectAsStateWithLifecycle()
     val settings by vm.store.settings.collectAsStateWithLifecycle()
-    val actions = Actions(
-        playing = play.song?.id,
-        isLiked = { library.isLiked(it) },
-        play = { songs, index -> vm.play(songs, index) },
-        like = { vm.toggleLike(it) },
-        open = { vm.openLink(it) },
-        playLink = { vm.playLink(it) },
-        playNext = { vm.playNext(it) },
-        enqueue = { vm.enqueue(it) },
-        radio = { vm.startRadio(it) },
-        remove = { vm.removeFromQueue(it) },
-        openNamed = { kind, named -> vm.openNamed(kind, named) },
-        copyLink = { vm.copyLink(it) },
-    )
+    // Tetap sama selama lagu dan koleksinya tidak berganti, supaya halaman tidak ikut disusun ulang.
+    val playing = play.song?.id
+    val actions = remember(vm, playing, library) {
+        Actions(
+            playing = playing,
+            isLiked = { library.isLiked(it) },
+            play = { songs, index -> vm.play(songs, index) },
+            like = { vm.toggleLike(it) },
+            open = { vm.openLink(it) },
+            playLink = { vm.playLink(it) },
+            playNext = { vm.playNext(it) },
+            enqueue = { vm.enqueue(it) },
+            radio = { vm.startRadio(it) },
+            remove = { vm.removeFromQueue(it) },
+            openNamed = { kind, named -> vm.openNamed(kind, named) },
+            copyLink = { vm.copyLink(it) },
+            addToPlaylist = { vm.ask(Ask.Choose(it)) },
+        )
+    }
     BackHandler(enabled = vm.stack.size > 1 || vm.tab != Tab.BERANDA) { vm.back() }
 
     // Halaman utama yang terakhir terbuka: tetap digambar selama halaman Sedang diputar atau
     // halaman masuk menutupinya, juga saat keduanya bergeser masuk atau keluar.
-    val main = vm.stack.lastOrNull { it is Screen.Root || it is Screen.OfPage || it is Screen.OfMood } ?: Screen.Root(Tab.BERANDA)
+    val main = vm.stack.lastOrNull { it is Screen.Root || it.isPage } ?: Screen.Root(Tab.BERANDA)
     val layer = when (vm.stack.lastOrNull { it !is Screen.Settings }) {
         Screen.Playing -> Layer.PLAYING
         Screen.Login -> Layer.LOGIN
         else -> Layer.MAIN
     }
     val settingsOpen = vm.screen is Screen.Settings
+    val asking = vm.asking != null
 
     // Letak gulungan tiap halaman diingat sampai halamannya keluar dari tumpukan.
     val kept = rememberSaveableStateHolder()
@@ -104,24 +111,24 @@ fun AppRoot(vm: AppVm) {
         val gone = opened.filter { it !in vm.stack }
         gone.forEach { kept.removeState(it.toString()) }
         opened.removeAll(gone.toSet())
-        opened.addAll(vm.stack.filter { it is Screen.OfPage || it is Screen.OfMood })
+        opened.addAll(vm.stack.filter { it.isPage })
     }
 
-    // Di atas sampul yang kabur dan di atas tirai Pengaturan ikon bilah sistemnya selalu terang.
+    // Di atas sampul yang kabur dan di atas peredup ikon bilah sistemnya selalu terang.
     // Di HP lembar Pengaturan sampai ke tepi bawah, jadi ikon bilah navigasinya mengikuti tema.
     val light = !LocalPalet.current.dark
     val overCover = layer == Layer.PLAYING && overCover(settings, play)
     val sheet = settingsOpen && LocalConfiguration.current.screenWidthDp.dp < WIDE
     SystemBarIcons(
-        darkStatus = light && !overCover && !settingsOpen,
-        darkNavigation = light && (if (settingsOpen) sheet else !overCover),
+        darkStatus = light && !overCover && !settingsOpen && !asking,
+        darkNavigation = light && !asking && (if (settingsOpen) sheet else !overCover),
     )
 
     Box(Modifier.fillMaxSize().background(Warna.Latar)) {
         AnimatedContent(
             targetState = layer,
-            // Selama Pengaturan terbuka, pembaca layar hanya membaca Pengaturan.
-            modifier = if (settingsOpen) Modifier.clearAndSetSemantics {} else Modifier,
+            // Selama Pengaturan atau sebuah dialog terbuka, pembaca layar hanya membaca itu.
+            modifier = if (settingsOpen || asking) Modifier.clearAndSetSemantics {} else Modifier,
             transitionSpec = {
                 // Sedang diputar naik dari bawah dan turun lagi saat ditutup.
                 when {
@@ -160,6 +167,7 @@ fun AppRoot(vm: AppVm) {
                                     }
                                     is Screen.OfPage -> PageScreen(vm, screen, actions, library)
                                     is Screen.OfMood -> MoodScreen(vm, screen.mood, actions)
+                                    is Screen.OfOwn -> OwnScreen(vm, screen.id, actions)
                                     else -> {}
                                 }
                             }
@@ -177,6 +185,7 @@ fun AppRoot(vm: AppVm) {
             }
         }
         SettingsLayer(vm)
+        PlaylistLayer(vm)
 
         // Keterangan singkat: di atas pemutar kecil, atau di bawah bilah atas halaman Sedang diputar.
         // Teks terakhirnya diingat supaya keterangan bisa memudar keluar.
@@ -198,6 +207,9 @@ fun AppRoot(vm: AppVm) {
         }
     }
 }
+
+/** Halaman yang dibuka dari salah satu tab dan tetap menampilkan menu bawah. */
+private val Screen.isPage: Boolean get() = this is Screen.OfPage || this is Screen.OfMood || this is Screen.OfOwn
 
 /** Lapisan layar: halaman utama dengan menu bawah, Sedang diputar, atau halaman masuk. */
 private enum class Layer { MAIN, PLAYING, LOGIN }
@@ -236,9 +248,12 @@ private fun NoticePill(text: String, modifier: Modifier) {
 private fun MiniPlayer(play: PlayState, error: String?, vm: AppVm) {
     val song = play.song ?: return
     Column(Modifier.fillMaxWidth().background(Warna.Panel).clickable { vm.openPlaying() }) {
-        val fraction = if (play.durationMs > 0) (play.positionMs.toFloat() / play.durationMs).coerceIn(0f, 1f) else 0f
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Warna.Garis)) {
-            Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Warna.Aksen))
+        // Letak lagu dibaca saat menggambar, jadi yang digambar ulang hanya garis ini.
+        val moment = vm.hub.moment.collectAsStateWithLifecycle()
+        val (rail, done) = Warna.Garis to Warna.Aksen
+        Canvas(Modifier.fillMaxWidth().height(2.dp)) {
+            drawRect(rail)
+            drawRect(done, size = size.copy(width = size.width * moment.value.fraction))
         }
         Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(song.thumb, 44.dp, corner = 8.dp)

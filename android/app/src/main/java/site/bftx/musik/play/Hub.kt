@@ -14,7 +14,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import site.bftx.musik.data.Json
 import site.bftx.musik.data.Song
@@ -31,13 +33,17 @@ data class PlayState(
     val playing: Boolean = false,
     /** Lagu sedang dimuat atau menunggu data. */
     val loading: Boolean = false,
-    val positionMs: Long = 0,
-    val durationMs: Long = 0,
     val shuffle: Boolean = false,
     val repeat: Int = Player.REPEAT_MODE_OFF,
     /** Masih ada lagu berikutnya menurut urutan putar, termasuk saat acak dan ulang. */
     val hasNext: Boolean = false,
 )
+
+/** Letak lagu yang sedang diputar. */
+data class Moment(val positionMs: Long = 0, val durationMs: Long = 0) {
+    /** Bagian lagu yang sudah lewat, 0 sampai 1. */
+    val fraction: Float get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+}
 
 /**
  * Sambungan tampilan ke layanan pemutar lewat MediaController. Perintah yang datang sebelum
@@ -51,6 +57,14 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
 
     private val _state = MutableStateFlow(PlayState())
     val state: StateFlow<PlayState> = _state
+
+    private val _moment = MutableStateFlow(Moment())
+
+    /**
+     * Letak lagu, diperbarui dua kali sedetik selama lagu berjalan dan ada yang menampilkannya.
+     * Terpisah dari [state] supaya halaman tidak disusun ulang tiap setengah detik.
+     */
+    val moment: StateFlow<Moment> = _moment
 
     fun connect() {
         if (controller != null || connecting) return
@@ -131,8 +145,8 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
 
     fun seekTo(positionMs: Long) = withController { c -> c.seekTo(positionMs.coerceAtLeast(0)) }
 
-    /** Posisi lagu saat ini juga. Posisi di [state] hanya diperbarui dua kali sedetik. */
-    fun positionMs(): Long = controller?.currentPosition?.coerceAtLeast(0) ?: _state.value.positionMs
+    /** Posisi lagu saat ini juga. Posisi di [moment] hanya diperbarui dua kali sedetik. */
+    fun positionMs(): Long = controller?.currentPosition?.coerceAtLeast(0) ?: _moment.value.positionMs
 
     /** Memutar lagu ke-[position] dalam urutan putar antrean sekarang. */
     fun jumpTo(position: Int) {
@@ -197,13 +211,18 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
     }
 
     private val listener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) = publish()
+        override fun onEvents(player: Player, events: Player.Events) {
+            // Potongan lagu yang mulai atau selesai diunduh tidak mengubah apa pun di tampilan.
+            if (events.size() == 1 && events.contains(Player.EVENT_IS_LOADING_CHANGED)) return
+            publish()
+        }
     }
 
     private fun publish() {
         val c = controller ?: return
         val pairs = playOrder(c).mapNotNull { item -> Items.song(c.getMediaItemAt(item))?.let { item to it } }
         val items = pairs.map { it.first }
+        _moment.value = momentOf(c)
         _state.value = PlayState(
             song = Items.song(c.currentMediaItem),
             index = items.indexOf(c.currentMediaItemIndex).coerceAtLeast(0),
@@ -211,8 +230,6 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
             items = items,
             playing = c.isPlaying,
             loading = c.playbackState == Player.STATE_BUFFERING && c.playWhenReady,
-            positionMs = c.currentPosition.coerceAtLeast(0),
-            durationMs = duration(c),
             shuffle = c.shuffleModeEnabled,
             repeat = c.repeatMode,
             hasNext = c.hasNextMediaItem(),
@@ -239,14 +256,17 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
         return order
     }
 
-    /** Posisi lagu diperbarui dua kali sedetik selama lagu berjalan. */
+    /** Memperbarui [moment] selama lagu berjalan. Berhenti selama aplikasinya tidak tampil. */
     private suspend fun tick() {
-        while (scope.isActive) {
-            delay(500)
-            val c = controller ?: return
-            _state.value = _state.value.copy(positionMs = c.currentPosition.coerceAtLeast(0), durationMs = duration(c))
+        _moment.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { shown ->
+            while (shown) {
+                _moment.value = momentOf(controller ?: break)
+                delay(500)
+            }
         }
     }
+
+    private fun momentOf(c: MediaController) = Moment(c.currentPosition.coerceAtLeast(0), duration(c))
 
     /**
      * Panjang lagu menurut pemutar. Sebelum pemutar tahu, dipakai panjang dari jawaban YouTube,

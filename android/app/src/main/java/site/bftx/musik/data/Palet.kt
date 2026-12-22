@@ -31,6 +31,8 @@ data class Palet(
     val muted: Color,
     val faint: Color,
     val warn: Color,
+    /** Tombol yang menghapus sesuatu untuk seterusnya. */
+    val danger: Color,
     /** Warna gelap untuk meredupkan gambar, juga di tema terang. */
     val shade: Color,
     /** Warna untuk isi di atas gambar. Kosong kalau sama dengan tema ini. */
@@ -55,6 +57,7 @@ data class Palet(
             muted = lerp(muted, to.muted, t),
             faint = lerp(faint, to.faint, t),
             warn = lerp(warn, to.warn, t),
+            danger = lerp(danger, to.danger, t),
             shade = lerp(shade, to.shade, t),
             picture = if (picture == null && to.picture == null) null else (picture ?: this).toward(to.picture ?: to, t),
         )
@@ -87,6 +90,7 @@ object PaletJson {
             muted = color("muted"),
             faint = color("faint"),
             warn = color("warn"),
+            danger = color("danger"),
             shade = color("shade"),
             picture = o.optJSONObject("picture")?.let(::palet),
         )

@@ -88,7 +88,8 @@ data class Settings(
 }
 
 /**
- * Pengaturan dan koleksi di folder aplikasi, sebagai `pengaturan.json` dan `koleksi.json`.
+ * Pengaturan, koleksi, dan playlist buatan sendiri di folder aplikasi, sebagai `pengaturan.json`,
+ * `koleksi.json`, dan `playlist.json`.
  * Diubah dari utas tampilan saja. Berkas ditulis di utas lain, lewat berkas sementara yang lalu
  * diganti namanya, supaya berkas lama tidak rusak kalau penulisan terputus.
  */
@@ -100,6 +101,9 @@ class Store(private val folder: File) {
 
     private val _library = MutableStateFlow(readLibrary())
     val library: StateFlow<LocalLibrary> = _library
+
+    private val _playlists = MutableStateFlow(read(PLAYLISTS)?.let { OwnPlaylists.of(it) } ?: OwnPlaylists())
+    val playlists: StateFlow<OwnPlaylists> = _playlists
 
     private val _settings = MutableStateFlow(readSettings())
     val settings: StateFlow<Settings> = _settings
@@ -148,11 +152,18 @@ class Store(private val folder: File) {
 
     fun clearSearches() = updateLibrary(_library.value.copy(searches = emptyList()))
 
-    /** Menyimpan sesi terakhir. Ditulis di utas penyimpan. */
-    fun saveSession(session: LastSession) {
-        val text = sessionJson(session).toString()
-        writer.execute { write(SESSION, text) }
+    /** Mengubah playlist buatan sendiri. Mengembalikan isinya sesudah diubah. */
+    fun updatePlaylists(change: (OwnPlaylists) -> OwnPlaylists): OwnPlaylists {
+        val next = change(_playlists.value)
+        if (next != _playlists.value) {
+            _playlists.value = next
+            writer.execute { write(PLAYLISTS, OwnPlaylists.json(next).toString()) }
+        }
+        return next
     }
+
+    /** Menyimpan sesi terakhir. Disusun dan ditulis di utas penyimpan. */
+    fun saveSession(session: LastSession) = writer.execute { write(SESSION, sessionJson(session).toString()) }
 
     /** Sesi terakhir, kalau ada. Membaca berkas, jadi sebaiknya tidak sering dipanggil. */
     fun loadSession(): LastSession? = read(SESSION)?.let(::session)
@@ -175,8 +186,7 @@ class Store(private val folder: File) {
 
     private fun updateLibrary(next: LocalLibrary) {
         _library.value = next
-        val text = libraryJson(next).toString()
-        writer.execute { write(LIBRARY, text) }
+        writer.execute { write(LIBRARY, libraryJson(next).toString()) }
     }
 
     private fun write(name: String, text: String) {
@@ -218,6 +228,7 @@ class Store(private val folder: File) {
 
     companion object {
         const val LIBRARY = "koleksi.json"
+        const val PLAYLISTS = "playlist.json"
         const val SETTINGS = "pengaturan.json"
         const val SESSION = "sesi.json"
         const val SEARCHES_KEPT = 10

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,7 +63,7 @@ private const val LINE_CHECK_MS = 80L
 @Composable
 fun LyricsView(vm: AppVm, song: Song, play: PlayState) {
     val missing = vm.lyrics[song.id] == null
-    LaunchedEffect(song.id, missing) { if (missing) vm.needLyrics(song, play.durationMs) }
+    LaunchedEffect(song.id, missing) { if (missing) vm.needLyrics(song, vm.hub.moment.value.durationMs) }
     when (val load = vm.lyrics[song.id]) {
         null, Load.Loading -> Busy("Mencari lirik")
         is Load.Failed -> Note(
@@ -158,12 +159,15 @@ private fun SyncedLyrics(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState,
     val shift = vm.lyricShift[song.id] ?: 0
     val lineNow = { lyricLineAt(lyrics.lines, vm.hub.positionMs() + shift * 100L) }
     var current by remember { mutableIntStateOf(lineNow()) }
-    // Selama dijeda, posisinya hanya berubah kalau digeser.
-    LaunchedEffect(play.playing, shift, if (play.playing) 0L else play.positionMs) {
-        current = lineNow()
-        while (play.playing) {
-            delay(LINE_CHECK_MS)
-            current = lineNow()
+    WhileShown(play.playing, shift) {
+        if (play.playing) {
+            while (true) {
+                current = lineNow()
+                delay(LINE_CHECK_MS)
+            }
+        } else {
+            // Selama dijeda, posisinya hanya berubah kalau digeser.
+            vm.hub.moment.collect { current = lineNow() }
         }
     }
     val state = rememberLazyListState()
@@ -190,7 +194,8 @@ private fun SyncedLyrics(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState,
         }
     }
     val last = lyrics.lines.lastOrNull()?.ms ?: 0
-    val longer = play.durationMs > 0 && last > play.durationMs
+    val moment = vm.hub.moment.collectAsStateWithLifecycle()
+    val longer by remember(last) { derivedStateOf { moment.value.durationMs in 1 until last } }
     LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         itemsIndexed(lyrics.lines) { index, line ->
             SyncedLine(line, index == current, index < current, extras, index) {

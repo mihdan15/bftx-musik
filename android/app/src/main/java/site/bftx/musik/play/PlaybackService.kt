@@ -1,7 +1,6 @@
 package site.bftx.musik.play
 
 import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -17,11 +16,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -33,6 +29,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlin.math.pow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -82,12 +79,15 @@ class PlaybackService : MediaSessionService() {
     /** Alamat lagu yang sedang diputar sedang diganti: urutan acaknya dipertahankan. */
     private var replacing = false
 
+    /** Memperbarui posisi di sesi terakhir tiap beberapa detik, selama lagu berjalan saja. */
+    private var saving: Job? = null
+
     override fun onCreate() {
         super.onCreate()
         val upstream = OkHttpDataSource.Factory(Net.media).setUserAgent(MusikApp.instance.userAgent)
         val data = ResolvingDataSource.Factory(upstream, SongResolver())
-        player = ExoPlayer.Builder(this, EqualizedRenderers(this, equalizer))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(data))
+        player = ExoPlayer.Builder(this, SoundOnly(this, equalizer), SongSources(data))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(LOAD_BELOW_MS, LOAD_UNTIL_MS, START_MS, RESUME_MS).build())
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 true,
@@ -115,13 +115,6 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             store.settings.map { it.appliedGains(Repo.catalog.bands.size).toList() }.distinctUntilChanged().drop(1).collect {
                 applyGains(it.toFloatArray())
-            }
-        }
-        // Selama lagu berjalan, posisinya di sesi terakhir diperbarui tiap beberapa detik.
-        scope.launch {
-            while (isActive) {
-                delay(SESSION_EVERY_MS)
-                if (player.isPlaying) saveSession()
             }
         }
     }
@@ -224,9 +217,16 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            saving?.cancel()
             if (isPlaying) {
                 PlayNotes.error.value = null
                 Items.song(player.currentMediaItem)?.let(store::played)
+                saving = scope.launch {
+                    while (isActive) {
+                        delay(SESSION_EVERY_MS)
+                        saveSession()
+                    }
+                }
             } else {
                 saveSession()
             }
@@ -433,6 +433,18 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        /**
+         * Lagu diunduh lagi begitu simpanannya tinggal [LOAD_BELOW_MS], lalu sekaligus sampai
+         * [LOAD_UNTIL_MS]. Bawaan Media3 mengunduh sepotong tiap lima detik, sehingga radio HP
+         * tidak pernah sempat istirahat.
+         */
+        private const val LOAD_BELOW_MS = 45_000
+        private const val LOAD_UNTIL_MS = 105_000
+
+        /** Lagu mulai terdengar setelah tersimpan sebanyak ini, atau sebanyak [RESUME_MS] sesudah tersendat. */
+        private const val START_MS = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS
+        private const val RESUME_MS = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+
         /** Selama lagu berjalan, posisinya di sesi terakhir diperbarui sesering ini. */
         private const val SESSION_EVERY_MS = 20_000L
 
@@ -487,18 +499,4 @@ class PlaybackService : MediaSessionService() {
             else -> "Lagu berhenti sebelum selesai."
         }
     }
-}
-
-/** Pemutar Media3 biasa, dengan [equalizer] di jalur suaranya. */
-@UnstableApi
-private class EqualizedRenderers(context: Context, private val equalizer: Penyama) : DefaultRenderersFactory(context) {
-    override fun buildAudioSink(
-        context: Context,
-        enableFloatOutput: Boolean,
-        enableAudioOutputPlaybackParams: Boolean,
-    ): AudioSink = DefaultAudioSink.Builder(context)
-        .setEnableFloatOutput(enableFloatOutput)
-        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-        .setAudioProcessors(arrayOf(equalizer))
-        .build()
 }

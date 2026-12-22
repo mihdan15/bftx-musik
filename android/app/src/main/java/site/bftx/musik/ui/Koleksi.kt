@@ -3,6 +3,7 @@ package site.bftx.musik.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,15 +19,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.bftx.musik.data.AccountLibrary
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.LocalLibrary
 import site.bftx.musik.data.Song
 
 const val EMPTY_LIBRARY =
-    "Koleksi masih kosong. Tekan tanda hati di baris lagu, atau Simpan di halaman album, playlist, dan penyanyi."
+    "Koleksi masih kosong. Tekan tanda hati di baris lagu, Simpan di halaman album atau penyanyi, atau buat playlist sendiri."
 const val EMPTY_LIBRARY_ACCOUNT =
     "Playlist dan riwayat YouTube Music Anda bisa tampil di sini setelah masuk dengan akun Google di Pengaturan."
 const val SESSION_EXPIRED =
@@ -38,10 +42,11 @@ private const val LIBRARY_SONGS = 8
 @Composable
 fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary) {
     val account = vm.account
-    if (library.isEmpty && account == AccountUi.SignedOut) {
+    val own by vm.store.playlists.collectAsStateWithLifecycle()
+    if (library.isEmpty && own.list.isEmpty() && account == AccountUi.SignedOut) {
         Column(Modifier.fillMaxSize()) {
             RootTitle(vm, "Koleksi")
-            Note("$EMPTY_LIBRARY\n\n$EMPTY_LIBRARY_ACCOUNT", action = "Buka pengaturan akun") { vm.openSection(Section.ACCOUNT) }
+            Empty(onNew = { vm.ask(Ask.Create(emptyList())) }, onAccount = { vm.openSection(Section.ACCOUNT) })
         }
         return
     }
@@ -53,8 +58,14 @@ fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary) {
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 16.dp)) {
         item(key = "kepala") {
             RootTitle(vm, "Koleksi")
-            Header(library, onPlayLiked = { vm.play(library.liked, 0) })
+            Header(
+                library,
+                own.list.size,
+                onPlayLiked = { vm.play(library.liked, 0) },
+                onNew = { vm.ask(Ask.Create(emptyList())) },
+            )
         }
+        ownShelf(vm, own.list)
 
         if (account is AccountUi.SignedIn) {
             youtube(account.library, actions, allYoutube, onShowAll = { allYoutube = true }, onRetry = { vm.loadAccount() })
@@ -88,19 +99,37 @@ fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary) {
     }
 }
 
+/** Isi halaman Koleksi sebelum ada apa pun di dalamnya. */
 @Composable
-private fun Header(library: LocalLibrary, onPlayLiked: () -> Unit) {
+private fun Empty(onNew: () -> Unit, onAccount: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("$EMPTY_LIBRARY\n\n$EMPTY_LIBRARY_ACCOUNT", style = Gaya.Biasa, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(16.dp))
+        Pill(NEW_PLAYLIST, icon = Ikon.Tambah, onClick = onNew)
+        Spacer(Modifier.height(10.dp))
+        Pill("Buka pengaturan akun", look = PillLook.Quiet, onClick = onAccount)
+    }
+}
+
+@Composable
+private fun Header(library: LocalLibrary, own: Int, onPlayLiked: () -> Unit, onNew: () -> Unit) {
     val artists = library.saved.count { it.kind == Kind.ARTIST }
     val counts = listOf(
         library.liked.size to "lagu disukai",
+        own to "playlist sendiri",
         library.saved.size - artists to "album dan playlist",
         artists to "penyanyi",
     ).filter { it.first > 0 }.joinToString(", ") { "${it.first} ${it.second}" }
     Column(Modifier.padding(horizontal = 16.dp)) {
         if (counts.isNotEmpty()) Text(counts, style = Gaya.Biasa)
-        if (library.liked.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            Pill("Putar lagu disukai", icon = Ikon.Putar, onClick = onPlayLiked)
+        Spacer(Modifier.height(12.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (library.liked.isNotEmpty()) Pill("Putar lagu disukai", icon = Ikon.Putar, onClick = onPlayLiked)
+            Pill(NEW_PLAYLIST, icon = Ikon.Tambah, look = PillLook.Quiet, onClick = onNew)
         }
     }
 }

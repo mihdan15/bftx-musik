@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -100,7 +99,7 @@ private fun AppTitle(vm: AppVm) {
                 style = gaya(22.sp, FontWeight.Bold),
                 modifier = Modifier.weight(1f),
             )
-            SettingsButton(vm)
+            AccountButton(vm)
         }
         if (update is UpdateUi.Newer && settings.checkUpdates) UpdateRow(update.version)
     }
@@ -131,7 +130,7 @@ private fun UpdateRow(version: String) {
 @Composable
 private fun Banner(features: List<Feature>, actions: Actions) {
     val pager = rememberPagerState(pageCount = { features.size })
-    LaunchedEffect(pager, features.size) {
+    WhileShown(pager, features.size) {
         while (true) {
             delay(8_000)
             if (!pager.isScrollInProgress && features.size > 1) {
