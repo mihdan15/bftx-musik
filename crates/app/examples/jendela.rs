@@ -17,6 +17,10 @@
 //! beberapa baris contoh aksara, dengan font yang sama seperti judul dan
 //! keterangan lagu, supaya terlihat aksara mana yang bisa ditampilkan komputer
 //! ini. Potretnya disimpan ke `jendela-aksara.png`.
+//!
+//! Dengan kata `mini`, setelah berandanya dimuat jendelanya dikecilkan
+//! menjadi mini player dengan Ctrl+M, dipotret ke `jendela-mini.png`, lalu
+//! dibesarkan lagi. Ukuran dan letak jendela di tiap tahap dicetak.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,7 +31,7 @@ use std::time::{Duration, Instant};
 use bftx_musik_app::store::Store;
 use bftx_musik_app::view::Load;
 use bftx_musik_app::{App, NAME, theme};
-use eframe::egui::{self, Align2, Rect, pos2};
+use eframe::egui::{self, Align2, Event, Key, Modifiers, Rect, pos2};
 
 /// Bingkai yang dilewatkan dulu, supaya font sistem sempat dimuat.
 const WARM_UP_FRAMES: u32 = 12;
@@ -49,11 +53,36 @@ const SAMPLES: [&str; 5] = [
     "Emoji: Hujan + Perasaan \u{1f327}\u{fe0f}\u{1f3b6}   Favorit selamanya! \u{1faf6}   \u{1f525} \u{2764}\u{fe0f} \u{2728} \u{1f3a7} \u{1f1ee}\u{1f1e9} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
 ];
 
+/// Lama menunggu jendela selesai berubah ukuran.
+const RESIZE_TIME: Duration = Duration::from_millis(900);
+
+/// Yang diperiksa.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Window,
+    /// Contoh aksara ikut digambar.
+    Samples,
+    /// Mini player dibuka lalu ditutup lagi.
+    Mini,
+}
+
+/// Tahap pemeriksaan mini player, dan sejak kapan.
+#[derive(Clone, Copy)]
+enum Stage {
+    Big,
+    Mini(Instant),
+    BigAgain(Instant),
+}
+
 struct Probe {
     app: App,
     target: PathBuf,
-    /// Contoh aksara ikut digambar.
-    samples: bool,
+    check: Check,
+    stage: Stage,
+    /// Tekan Ctrl+M pada bingkai berikutnya.
+    press: bool,
+    /// Ukuran dan letak jendela di tiap tahap.
+    sizes: Vec<String>,
     started: Instant,
     frames: u32,
     /// Bingkai berturut-turut dengan beranda sudah dimuat dan tanpa gambar
@@ -68,12 +97,15 @@ struct Probe {
 }
 
 impl Probe {
-    fn new(ctx: &egui::Context, target: PathBuf, samples: bool, outcome: Sender<Result<String, String>>) -> Probe {
+    fn new(ctx: &egui::Context, target: PathBuf, check: Check, outcome: Sender<Result<String, String>>) -> Probe {
         let (for_shots, shots) = mpsc::channel();
         Probe {
             app: App::with_store(ctx, Store::nowhere()),
             target,
-            samples,
+            check,
+            stage: Stage::Big,
+            press: false,
+            sizes: Vec::new(),
             started: Instant::now(),
             frames: 0,
             calm: 0,
@@ -94,7 +126,11 @@ impl Probe {
         }
 
         std::fs::create_dir_all(&self.target).map_err(|err| format!("{}: {err}", self.target.display()))?;
-        let name = if self.samples { "jendela-aksara.png" } else { "jendela-nyata.png" };
+        let name = match self.check {
+            Check::Window => "jendela-nyata.png",
+            Check::Samples => "jendela-aksara.png",
+            Check::Mini => "jendela-mini.png",
+        };
         let file = self.target.join(name);
         let (width, height) = (image.width() as u32, image.height() as u32);
         let picture = image::RgbaImage::from_raw(width, height, raw.to_vec())
@@ -123,6 +159,15 @@ impl Probe {
         ))
     }
 
+    /// Mencatat ukuran dan letak jendela di tahap `stage`.
+    fn measure(&mut self, ctx: &egui::Context, stage: &str) {
+        let (inner, outer) = ctx.input(|input| (input.viewport().inner_rect, input.viewport().outer_rect));
+        let size =
+            inner.map_or("tidak diketahui".to_owned(), |inner| format!("{} x {}", inner.width(), inner.height()));
+        let place = outer.map_or("tidak diketahui".to_owned(), |outer| format!("{}, {}", outer.left(), outer.top()));
+        self.sizes.push(format!("{stage}: {size} di {place}, mini player: {}", self.app.is_mini()));
+    }
+
     fn finish(&mut self, ctx: &egui::Context, outcome: Result<String, String>) {
         self.done = true;
         let _ = self.outcome.send(outcome);
@@ -148,7 +193,26 @@ impl eframe::App for Probe {
 
         if let Ok(image) = self.shots.try_recv() {
             let outcome = self.write_picture(&image, ctx.pixels_per_point());
-            self.finish(ctx, outcome);
+            if self.check == Check::Mini {
+                match outcome {
+                    Ok(report) => self.sizes.insert(0, report),
+                    Err(problem) => return self.finish(ctx, Err(problem)),
+                }
+                self.measure(ctx, "Kecil");
+                self.press = true;
+                self.stage = Stage::BigAgain(Instant::now());
+                ctx.request_repaint();
+            } else {
+                self.finish(ctx, outcome);
+            }
+            return;
+        }
+        if let Stage::BigAgain(since) = self.stage {
+            if since.elapsed() > RESIZE_TIME {
+                self.measure(ctx, "Kembali");
+                self.finish(ctx, Ok(self.sizes.join("\n")));
+            }
+            ctx.request_repaint_after(Duration::from_millis(50));
             return;
         }
         let waited = self.started.elapsed();
@@ -161,7 +225,18 @@ impl eframe::App for Probe {
         let settled = !self.app.home().is_loading() && self.app.images().waiting() == 0;
         self.calm = if settled { self.calm + 1 } else { 0 };
         let warm = self.frames >= WARM_UP_FRAMES && waited >= WARM_UP_TIME;
-        if !self.asked && warm && (self.calm >= CALM_FRAMES || waited >= PATIENCE) {
+        let ready = warm && (self.calm >= CALM_FRAMES || waited >= PATIENCE);
+        let ready = match self.stage {
+            Stage::Big if ready && self.check == Check::Mini => {
+                self.measure(ctx, "Besar");
+                self.press = true;
+                self.stage = Stage::Mini(Instant::now());
+                false
+            }
+            Stage::Mini(since) => since.elapsed() > RESIZE_TIME,
+            _ => ready,
+        };
+        if !self.asked && ready {
             self.asked = true;
             let sender = self.for_shots.clone();
             let repaint = ctx.clone();
@@ -173,21 +248,28 @@ impl eframe::App for Probe {
         ctx.request_repaint_after(Duration::from_millis(50));
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if std::mem::take(&mut self.press) {
+            let (key, modifiers) = (Key::M, Modifiers::COMMAND);
+            raw.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frames += 1;
         eframe::App::ui(&mut self.app, ui, frame);
-        if !self.samples {
+        if self.check != Check::Samples {
             return;
         }
 
         let window = ui.ctx().content_rect();
         let top = window.bottom() - 24.0 - SAMPLES.len() as f32 * 46.0;
         let painter = ui.painter();
-        painter.rect_filled(Rect::from_min_max(pos2(window.left(), top - 16.0), window.max), 0, theme::BG);
+        painter.rect_filled(Rect::from_min_max(pos2(window.left(), top - 16.0), window.max), 0, theme::bg());
         let mut y = top;
         for sample in SAMPLES {
-            painter.text(pos2(40.0, y), Align2::LEFT_TOP, sample, theme::semibold(15.0), theme::TEXT);
-            painter.text(pos2(40.0, y + 21.0), Align2::LEFT_TOP, sample, theme::regular(13.0), theme::MUTED);
+            painter.text(pos2(40.0, y), Align2::LEFT_TOP, sample, theme::semibold(15.0), theme::text());
+            painter.text(pos2(40.0, y + 21.0), Align2::LEFT_TOP, sample, theme::regular(13.0), theme::muted());
             y += 46.0;
         }
     }
@@ -196,10 +278,14 @@ impl eframe::App for Probe {
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let Some(target) = arguments.next().map(PathBuf::from) else {
-        eprintln!("Pemakaian: cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret> [aksara]");
+        eprintln!("Pemakaian: cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret> [aksara|mini]");
         return ExitCode::from(2);
     };
-    let samples = arguments.next().is_some_and(|word| word == "aksara");
+    let check = match arguments.next() {
+        Some(word) if word == "aksara" => Check::Samples,
+        Some(word) if word == "mini" => Check::Mini,
+        _ => Check::Window,
+    };
 
     let mut options = bftx_musik_app::options_for(&Store::nowhere());
     // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
@@ -209,7 +295,7 @@ fn main() -> ExitCode {
     let run = eframe::run_native(
         NAME,
         options,
-        Box::new(move |creation| Ok(Box::new(Probe::new(&creation.egui_ctx, target, samples, outcome)))),
+        Box::new(move |creation| Ok(Box::new(Probe::new(&creation.egui_ctx, target, check, outcome)))),
     );
     if let Err(err) = run {
         eprintln!("Jendela tidak bisa dibuka: {err}");

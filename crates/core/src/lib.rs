@@ -16,6 +16,7 @@ pub mod lyrics;
 pub mod model;
 #[cfg(feature = "playback")]
 pub mod output;
+pub mod palette;
 #[cfg(feature = "playback")]
 pub mod player;
 pub mod queue;

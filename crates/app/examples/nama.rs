@@ -82,7 +82,7 @@ mod windows_check {
         }
 
         fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-            ui.painter().rect_filled(ui.max_rect(), 0, theme::BG);
+            ui.painter().rect_filled(ui.max_rect(), 0, theme::bg());
         }
     }
 

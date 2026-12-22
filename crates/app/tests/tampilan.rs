@@ -10,7 +10,8 @@
 //! ```
 //!
 //! Dengan `BFTX_MUSIK_POTRET_SKALA=2` gambarnya dua kali lebih rapat, seperti
-//! di layar beresolusi tinggi.
+//! di layar beresolusi tinggi. `BFTX_MUSIK_POTRET_HANYA=22,29` menggambar
+//! adegan yang namanya berawalan itu saja.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
@@ -20,15 +21,19 @@ use std::thread;
 use std::time::Duration;
 
 use bftx_musik_app::images::{Fetcher, Images};
-use bftx_musik_app::store::{Library, Settings};
+use bftx_musik_app::store::{Library, LyricsSize, Settings};
 use bftx_musik_app::theme;
 use bftx_musik_app::view::{
-    self, AccountState, Action, Content, Load, Route, SearchResults, SleepChoice, SleepShown, ViewState, WindowAction,
+    self, AccountState, Action, Content, Load, Route, SearchResults, Setting, SleepChoice, SleepShown, UpdateState,
+    ViewState, WindowAction,
 };
+use bftx_musik_core::equalizer::{FLAT, PRESETS};
 use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
-use bftx_musik_core::model::{Account, AccountLibrary, Card, Link, Named, Page, Shelf, Song, Target};
+use bftx_musik_core::model::{Account, AccountLibrary, Card, Explore, Link, Mood, Named, Page, Shelf, Song, Target};
+use bftx_musik_core::palette::{self, THEMES};
 use bftx_musik_core::player::{Snapshot, Status, Trouble, TroubleKind};
 use bftx_musik_core::queue::Repeat;
+use bftx_musik_core::translate::Translation;
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, Vec2, pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, HarnessBuilder};
@@ -41,6 +46,8 @@ const TALL: Vec2 = vec2(1180.0, 1600.0);
 /// Jendela untuk gambar di situs (`web/`). Lebih kecil dari biasanya, jadi
 /// tulisannya masih terbaca saat gambarnya dikecilkan.
 const SITE: Vec2 = vec2(1040.0, 680.0);
+/// Jendela mini player dengan baris lirik.
+const MINI: Vec2 = vec2(392.0, 174.0);
 
 const OFFLINE: &str = "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.";
 
@@ -53,13 +60,19 @@ struct Setup {
     home: Load<Vec<Shelf>>,
     search: Option<SearchResults>,
     page: Option<Load<Page>>,
+    explore: Option<Load<Explore>>,
+    mood: Option<Load<Vec<Shelf>>>,
     queue: Vec<Song>,
     library: Library,
     lyrics: Option<Load<Option<Found>>>,
+    translation: Option<Load<Translation>>,
+    latin: Option<Load<Vec<Option<String>>>>,
     settings: Settings,
     start_menu: bool,
     data_folder: Option<PathBuf>,
     account: AccountState,
+    update: UpdateState,
+    mini: bool,
     player: Snapshot,
     suggestions: Option<(String, Vec<String>)>,
     sleep: Option<SleepShown>,
@@ -77,15 +90,21 @@ impl Default for Setup {
             home: Load::Ready(Vec::new()),
             search: None,
             page: None,
+            explore: None,
+            mood: None,
             queue: Vec::new(),
             library: Library::default(),
             // Lirik yang sudah dicari dan tidak ada, supaya halaman Sedang
             // diputar tidak terus memintanya.
             lyrics: Some(Load::Ready(None)),
+            translation: None,
+            latin: None,
             settings: Settings::default(),
             start_menu: true,
             data_folder: None,
             account: AccountState::SignedOut,
+            update: UpdateState::Unknown,
+            mini: false,
             player: Snapshot::default(),
             suggestions: None,
             sleep: None,
@@ -116,14 +135,20 @@ impl eframe::App for Scene {
             home: &setup.home,
             search: setup.search.as_ref(),
             page: setup.page.as_ref(),
+            explore: setup.explore.as_ref(),
+            mood: setup.mood.as_ref(),
             queue: &setup.queue,
             recent: &setup.recent,
             library: &setup.library,
             lyrics: setup.lyrics.as_ref(),
+            translation: setup.translation.as_ref(),
+            latin: setup.latin.as_ref(),
             settings: &setup.settings,
             start_menu: setup.start_menu,
             data_folder: setup.data_folder.as_deref(),
             account: &setup.account,
+            update: &setup.update,
+            mini: setup.mini,
             player: &setup.player,
             suggestions: setup.suggestions.as_ref(),
             sleep: setup.sleep,
@@ -165,6 +190,26 @@ fn taken(harness: &mut Harness<'_, Scene>) -> Vec<Action> {
 /// yang sedang ditunjuk juga menampilkan namanya sebagai keterangan.
 fn press(harness: &mut Harness<'_, Scene>, label: &str) {
     harness.get_by_role_and_label(Role::Button, label).click();
+    harness.run();
+}
+
+/// Pilihan atau sakelar bernama `label` sedang menyala.
+fn is_on(harness: &Harness<'_, Scene>, role: Role, label: &str) -> bool {
+    harness.get_by_role_and_label(role, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// Mengeklik sakelar bernama `label`.
+fn flip(harness: &mut Harness<'_, Scene>, label: &str) {
+    harness.get_by_role_and_label(Role::Switch, label).click();
+    harness.run();
+}
+
+/// Membuka dialog Pengaturan di bagian `section`.
+fn open_settings(harness: &mut Harness<'_, Scene>, section: &str) {
+    if harness.query_by_role_and_label(Role::Dialog, "Pengaturan").is_none() {
+        press(harness, "Pengaturan");
+    }
+    harness.get_by_role_and_label(Role::Tab, section).click();
     harness.run();
 }
 
@@ -944,24 +989,26 @@ fn shuffle_and_repeat_buttons_follow_the_player() {
 }
 
 #[test]
-fn settings_page_switches_send_their_choices() {
+fn settings_switches_send_their_choices() {
     let settings = Settings { autoplay: true, normalize: false, close_to_tray: true, ..Settings::default() };
     let folder = PathBuf::from("C:\\Data\\BFTX Musik");
-    let setup = Setup { route: Route::Settings, settings, data_folder: Some(folder.clone()), ..Setup::default() };
-    let mut harness = harness_sized(setup, TALL);
+    let mut library = Library::default();
+    library.played(&songs()[0]);
+    library.searched("rana");
+    let setup = Setup { settings, data_folder: Some(folder.clone()), library, ..Setup::default() };
+    let mut harness = harness(setup);
     harness.run();
-    harness.get_by_role_and_label(Role::Button, "Pengaturan");
-    harness.get_by_label(&format!("Koleksi dan pengaturan tersimpan di {}.", folder.display()));
-    for switch in [
-        "Putar lagu serupa setelah antrean habis",
-        "Samakan kekerasan suara",
-        "Tutup ke baki sistem",
-        "Pintasan di menu Start",
+    for (section, switches) in [
+        ("Pemutaran", ["Putar lagu serupa setelah antrean habis", "Samakan kekerasan suara"]),
+        ("Jendela", ["Tutup ke baki sistem", "Pintasan di menu Start"]),
+        ("Tampilan", ["Latar dari sampul lagu", "Sampul di sisi kiri"]),
+        ("Mini player", ["Tetap di atas jendela lain", "Baris lirik di mini player"]),
     ] {
-        harness.get_by_role_and_label(Role::Switch, switch).click();
-        harness.run();
+        open_settings(&mut harness, section);
+        for switch in switches {
+            flip(&mut harness, switch);
+        }
     }
-    press(&mut harness, "Buka folder data");
     assert_eq!(
         taken(&mut harness),
         [
@@ -969,16 +1016,260 @@ fn settings_page_switches_send_their_choices() {
             Action::SetNormalize(true),
             Action::SetCloseToTray(false),
             Action::SetStartMenu(false),
-            Action::OpenDataFolder
+            Action::Set(Setting::BlurredBackdrop(false)),
+            Action::Set(Setting::SideCover(false)),
+            Action::Set(Setting::MiniOnTop(false)),
+            Action::Set(Setting::MiniLyrics(false)),
         ]
     );
-    harness.get_by_role_and_label(Role::Button, "Buka halaman BFTX Musik di GitHub");
+
+    open_settings(&mut harness, "Data");
+    for text in [
+        format!("Koleksi dan pengaturan tersimpan di {}.", folder.display()),
+        "1 lagu terakhir, tampil di Koleksi.".to_owned(),
+        "1 kata kunci terakhir, tampil di bawah kolom cari.".to_owned(),
+    ] {
+        harness.get_by_label_contains(&text);
+    }
+    press(&mut harness, "Buka folder data");
+    press(&mut harness, "Hapus riwayat putar");
+    press(&mut harness, "Hapus riwayat pencarian");
+    assert_eq!(taken(&mut harness), [Action::OpenDataFolder, Action::ClearHistory, Action::ClearSearches]);
 
     // Tanpa folder data tidak ada yang bisa dibuka.
-    let mut harness = harness_sized(Setup { route: Route::Settings, ..Setup::default() }, TALL);
+    let mut harness = harness_sized(Setup::default(), WINDOW);
     harness.run();
+    open_settings(&mut harness, "Data");
     harness.get_by_label("Koleksi dan pengaturan tidak disimpan di komputer ini.");
     assert!(harness.query_by_label("Buka folder data").is_none());
+    // Riwayat yang kosong tidak punya tombol hapus.
+    harness.get_by_label_contains("Belum ada lagu di riwayat putar.");
+    harness.get_by_label_contains("Belum ada kata kunci yang diingat.");
+    assert!(harness.query_by_label("Hapus riwayat putar").is_none());
+}
+
+/// Dialog Pengaturan sedang terbuka.
+fn settings_open(harness: &Harness<'_, Scene>) -> bool {
+    harness.query_by_role_and_label(Role::Dialog, "Pengaturan").is_some()
+}
+
+#[test]
+fn settings_open_over_the_page_and_close_again() {
+    let setup = Setup { route: Route::Library, can_go_back: true, ..Setup::default() };
+    let mut harness = harness(setup);
+    harness.run();
+    assert!(!settings_open(&harness));
+
+    // Tombol di sisi kiri membukanya tanpa berpindah halaman, dan Esc
+    // menutupnya. Bagian yang terakhir dilihat diingat.
+    open_settings(&mut harness, "Pintasan");
+    harness.get_by_label("Putar atau jeda: Spasi");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(!settings_open(&harness));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    harness.run();
+    assert!(settings_open(&harness), "Ctrl+Koma membuka Pengaturan");
+    harness.get_by_label("Putar atau jeda: Spasi");
+
+    // Halaman di belakangnya tidak ikut berpindah.
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+    harness.run();
+    press(&mut harness, "Tutup pengaturan");
+    assert!(!settings_open(&harness));
+
+    // Klik di luar dialog juga menutupnya, tanpa menekan yang ada di sana.
+    press(&mut harness, "Pengaturan");
+    let outside = harness.get_by_role_and_label(Role::Button, "Beranda").rect().center();
+    harness.hover_at(outside);
+    harness.drag_at(outside);
+    harness.drop_at(outside);
+    harness.run();
+    assert!(!settings_open(&harness));
+    assert!(taken(&mut harness).is_empty());
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Back], "sesudah tertutup, pintasannya berlaku lagi");
+}
+
+#[test]
+fn settings_are_found_by_searching() {
+    let mut harness = harness(Setup::default());
+    harness.run();
+    open_settings(&mut harness, "Tentang");
+    // Garis miring membuka kolom cari dan tidak ikut terketik.
+    harness.event(Event::Text("/".to_owned()));
+    harness.run();
+    harness.event(Event::Text("romaji".to_owned()));
+    harness.run();
+    assert!(harness.query_by_role_and_label(Role::Tab, "Tema").is_none(), "daftar bagiannya diganti hasil pencarian");
+    press(&mut harness, "Bacaan Latin, Lirik");
+    harness.get_by_role_and_label(Role::Switch, "Bacaan Latin");
+
+    // Esc mengosongkan kolom cari dulu, lalu menutup dialognya.
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(settings_open(&harness));
+    harness.get_by_role_and_label(Role::Tab, "Lirik");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(!settings_open(&harness));
+
+    // Enter membuka hasil pertama.
+    press(&mut harness, "Pengaturan");
+    harness.event(Event::Text("/".to_owned()));
+    harness.run();
+    harness.event(Event::Text("aksen".to_owned()));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    harness.get_by_role_and_label(Role::RadioButton, "Aksen Bawaan tema");
+    harness.key_press(Key::Escape);
+    harness.run();
+
+    harness.event(Event::Text("/".to_owned()));
+    harness.run();
+    harness.event(Event::Text("kulkas".to_owned()));
+    harness.run();
+    harness.get_by_label("Tidak ada pengaturan yang cocok dengan \"kulkas\".");
+}
+
+#[test]
+fn themes_and_accents_are_picked_from_cards() {
+    let settings = Settings { theme: "laut".to_owned(), accent: Some("hijau".to_owned()), ..Settings::default() };
+    let mut harness = harness(Setup { settings, player: playing(1), ..Setup::default() });
+    harness.run();
+    open_settings(&mut harness, "Tema");
+    for theme in THEMES {
+        let on = is_on(&harness, Role::RadioButton, &format!("Tema {}", theme.name));
+        assert_eq!(on, theme.id == "laut", "{}", theme.name);
+    }
+    assert!(is_on(&harness, Role::RadioButton, "Aksen Hijau"));
+    assert!(!is_on(&harness, Role::RadioButton, "Aksen Bawaan tema"));
+    assert_eq!(theme::current(), palette::resolve("laut", Some("hijau"), None));
+    harness.get_by_role_and_label(Role::RadioButton, "Tema Hutan").click();
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Set(Setting::Theme("hutan"))]);
+
+    // Warnanya langsung dipakai begitu pengaturannya berganti.
+    harness.state_mut().setup.settings.theme = "terang".to_owned();
+    harness.run();
+    assert_eq!(theme::current(), palette::resolve("terang", Some("hijau"), None));
+    assert!(is_on(&harness, Role::RadioButton, "Tema Terang"));
+
+    for (label, id) in [("Aksen Biru", Some("biru")), ("Aksen Bawaan tema", None)] {
+        harness.get_by_role_and_label(Role::RadioButton, label).click();
+        harness.run();
+        assert_eq!(taken(&mut harness), [Action::Set(Setting::Accent(id))]);
+    }
+}
+
+#[test]
+fn equalizer_has_presets_and_ten_bands() {
+    let mut harness = harness(Setup::default());
+    harness.run();
+    open_settings(&mut harness, "Equalizer");
+    assert!(!is_on(&harness, Role::Switch, "Equalizer"));
+    flip(&mut harness, "Equalizer");
+    let (name, gains) = PRESETS[1];
+    flip(&mut harness, name);
+    assert_eq!(taken(&mut harness), [Action::Set(Setting::Equalizer(true)), Action::Set(Setting::Gains(gains))]);
+
+    harness.state_mut().setup.settings.equalizer = true;
+    harness.state_mut().setup.settings.gains = gains;
+    harness.run();
+    assert!(is_on(&harness, Role::Switch, name), "setelan yang sedang dipakai menyala");
+    // Sepuluh pita. Tombol panah menggeser pita yang dipilih.
+    let bands = ["31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"];
+    for band in bands {
+        harness.get_by_role_and_label(Role::Slider, band);
+    }
+    harness.get_by_role_and_label(Role::Slider, "1 kHz").focus();
+    harness.run();
+    harness.key_press(Key::ArrowUp);
+    harness.run();
+    let actions = taken(&mut harness);
+    let [Action::Set(Setting::Gains(moved))] = actions.as_slice() else { panic!("satu geseran: {actions:?}") };
+    for (band, (now, before)) in moved.iter().zip(gains).enumerate() {
+        if band == 5 {
+            assert!(*now > before, "1 kHz naik dari {before} ke {now}");
+        } else {
+            assert_eq!(*now, before, "pita {band} tetap");
+        }
+    }
+
+    // Klik dua kali mengembalikan satu pita ke nol, klik di atas menaikkannya.
+    harness.state_mut().setup.settings.gains = [6.0; 10];
+    harness.run();
+    let fader = harness.get_by_role_and_label(Role::Slider, "31 Hz").rect();
+    harness.hover_at(fader.center_top() + vec2(0.0, 8.0));
+    harness.drag_at(fader.center_top() + vec2(0.0, 8.0));
+    harness.run();
+    harness.drop_at(fader.center_top() + vec2(0.0, 8.0));
+    harness.run();
+    let actions = taken(&mut harness);
+    let Some(Action::Set(Setting::Gains(moved))) = actions.first() else { panic!("pitanya bergeser: {actions:?}") };
+    assert!(moved[0] > 9.0, "klik di atas menaikkan penguatan: {}", moved[0]);
+    assert_eq!(moved[1..], [6.0; 9]);
+    assert_ne!(*moved, FLAT);
+}
+
+#[test]
+fn translation_language_and_lyrics_size_are_chosen_in_settings() {
+    let mut harness = harness(Setup::default());
+    harness.run();
+    open_settings(&mut harness, "Lirik");
+    flip(&mut harness, "Terjemahkan lirik");
+    flip(&mut harness, "Bacaan Latin");
+    press(&mut harness, "Bahasa terjemahan: Indonesia");
+    choose(&mut harness, "Inggris");
+    assert_eq!(
+        taken(&mut harness),
+        [
+            Action::Set(Setting::Translate(true)),
+            Action::Set(Setting::Latin(true)),
+            Action::Set(Setting::TranslateTo("en")),
+        ]
+    );
+    assert!(settings_open(&harness), "memilih di menu tidak menutup dialognya");
+    assert!(is_on(&harness, Role::RadioButton, "Ukuran tulisan lirik: Sedang"));
+    harness.get_by_role_and_label(Role::RadioButton, "Ukuran tulisan lirik: Besar").click();
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Set(Setting::LyricsSize(LyricsSize::Large))]);
+}
+
+#[test]
+fn new_versions_are_announced() {
+    let mut harness = harness(Setup::default());
+    harness.run();
+    open_settings(&mut harness, "Tentang");
+    press(&mut harness, "Cek versi baru");
+    flip(&mut harness, "Beri tahu kalau ada versi baru");
+    assert_eq!(taken(&mut harness), [Action::CheckUpdate, Action::Set(Setting::CheckUpdates(false))]);
+    harness.get_by_role_and_label(Role::Button, "Buka halaman BFTX Musik di GitHub");
+    harness.get_by_role_and_label(Role::Button, "Buka situs BFTX Musik");
+
+    for (update, text) in [
+        (UpdateState::Checking, "Mencari versi baru di GitHub."),
+        (UpdateState::Latest, "Ini versi terbaru."),
+        (UpdateState::Failed, "Versi baru tidak bisa dicek. Periksa sambungan internet."),
+        (UpdateState::Newer("9.9.9".to_owned()), "Versi 9.9.9 sudah bisa diunduh."),
+    ] {
+        harness.state_mut().setup.update = update;
+        harness.run();
+        harness.get_by_label_contains(text);
+    }
+    harness.get_by_role_and_label(Role::Button, "Buka halaman unduhan");
+    harness.key_press(Key::Escape);
+    harness.run();
+    // Pemberitahuannya ada di sisi kiri, dan membuka halaman unduhan.
+    harness.get_by_role_and_label(Role::Button, "Versi 9.9.9 tersedia").click();
+    harness.step();
+    let opened =
+        harness.output().platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == "https://musik.bftx.site"),
+        );
+    assert!(opened, "halaman unduhan dibuka: {:?}", harness.output().platform_output.commands);
 }
 
 #[test]
@@ -1488,17 +1779,16 @@ fn signed_in(library: Load<AccountLibrary>) -> AccountState {
 }
 
 #[test]
-fn settings_page_signs_in_and_out() {
-    let mut harness = harness_sized(Setup { route: Route::Settings, ..Setup::default() }, TALL);
+fn settings_sign_in_and_out() {
+    let mut harness = harness(Setup::default());
     harness.run();
-    harness.get_by_label("Akun Google");
+    open_settings(&mut harness, "Akun Google");
     harness.get_by_label_contains("BFTX Musik tidak melihat kata sandi Anda");
     harness.get_by_label_contains("terenkripsi untuk akun Windows ini");
     press(&mut harness, "Masuk dengan Google");
     assert_eq!(taken(&mut harness), [Action::SignIn]);
 
-    let setup = Setup { route: Route::Settings, account: signed_in(Load::Loading), ..Setup::default() };
-    let mut harness = harness_sized(setup, TALL);
+    harness.state_mut().setup.account = signed_in(Load::Loading);
     harness.run();
     harness.get_by_label("Masuk sebagai Nama Rekaan");
     harness.get_by_label("@namarekaan");
@@ -1507,8 +1797,7 @@ fn settings_page_signs_in_and_out() {
     assert_eq!(taken(&mut harness), [Action::SignOut]);
 
     // Selama jendela masuk terbuka, tombolnya tidak ada.
-    let setup = Setup { route: Route::Settings, account: AccountState::SigningIn, ..Setup::default() };
-    let mut harness = harness_sized(setup, TALL);
+    harness.state_mut().setup.account = AccountState::SigningIn;
     // Lingkaran tunggu terus bergerak, jadi tampilannya tidak pernah tenang.
     harness.run_steps(4);
     harness.get_by_label("Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai.");
@@ -1524,7 +1813,7 @@ fn settings_page_signs_in_and_out() {
             "Masuk belum berhasil. WebView2 tidak bisa dibuka.",
         ),
     ] {
-        let mut harness = harness_sized(Setup { route: Route::Settings, account, ..Setup::default() }, TALL);
+        harness.state_mut().setup.account = account;
         harness.run();
         harness.get_by_label(text);
         press(&mut harness, "Masuk dengan Google");
@@ -1671,6 +1960,295 @@ fn lyrics_follow_the_song() {
     assert_eq!(taken(&mut harness), [Action::Retry]);
 }
 
+/// Lirik karangan berhuruf Jepang dengan satu baris berhuruf Latin, dan
+/// bacaan Latinnya.
+fn made_up_japanese() -> (Found, Vec<Option<String>>) {
+    let rows = [
+        (10, "\u{3042}\u{3081}\u{306e}\u{3088}\u{308b}", Some("Ame no yoru")),
+        (40, "\u{307e}\u{3061}\u{306e}\u{3042}\u{304b}\u{308a}", Some("Machi no akari")),
+        (55, "One small light", None),
+    ];
+    let lines = rows.map(|(seconds, text, _)| Line { at: Duration::from_secs(seconds), text: text.to_owned() });
+    let latin = rows.map(|(_, _, latin)| latin.map(str::to_owned)).to_vec();
+    (Found { lyrics: Lyrics::Synced(lines.to_vec()), source: Source::Lrclib }, latin)
+}
+
+/// Terjemahan karangan untuk [`made_up_lyrics`].
+fn made_up_translation() -> Translation {
+    let lines = [
+        Some("The city lights come on one by one"),
+        Some("I wait at the end of that street"),
+        None,
+        Some("The evening wind brings news"),
+        Some("We walk home slowly"),
+        Some("Tomorrow morning we start again"),
+    ];
+    Translation { from: "id".to_owned(), lines: lines.map(|line| line.map(str::to_owned)).to_vec() }
+}
+
+#[test]
+fn lyrics_are_translated_below_each_line() {
+    let song = songs()[4].clone();
+    let lyrics = Some(Load::Ready(Some(made_up_lyrics())));
+    let setup = Setup { route: Route::Playing, player: playing(4), lyrics, ..Setup::default() };
+    let mut harness = harness(setup);
+    harness.run();
+    // Liriknya berhuruf Latin, jadi tidak ada tombol bacaan Latin.
+    assert!(harness.query_by_label("Latin").is_none());
+    flip(&mut harness, "Terjemahan");
+    assert_eq!(taken(&mut harness), [Action::Set(Setting::Translate(true))]);
+
+    // Begitu dinyalakan, terjemahannya diminta. Selama menunggu dan kalau
+    // gagal, liriknya tetap tampil.
+    let settings = Settings { translate: true, translate_to: "en".to_owned(), ..Settings::default() };
+    harness.state_mut().setup.settings = settings;
+    harness.step();
+    assert!(taken(&mut harness).contains(&Action::NeedTranslation(song)));
+    harness.state_mut().setup.translation = Some(Load::Loading);
+    harness.run_steps(3);
+    harness.get_by_label("Angin sore membawa kabar baru");
+    let refused = "Google Terjemahan sedang menolak permintaan. Coba lagi beberapa menit lagi.";
+    harness.state_mut().setup.translation = Some(Load::Failed { offline: false, detail: refused.to_owned() });
+    harness.run();
+    harness.get_by_label(refused);
+    harness.get_by_label("Angin sore membawa kabar baru");
+    taken(&mut harness);
+    press(&mut harness, "Coba terjemahkan lagi");
+    assert_eq!(taken(&mut harness), [Action::RetryTranslation]);
+    harness.state_mut().setup.translation = Some(Load::Failed { offline: true, detail: "putus".to_owned() });
+    harness.run();
+    harness.get_by_label("Tidak bisa terhubung ke Google Terjemahan. Periksa sambungan internet, lalu coba lagi.");
+
+    // Terjemahannya di bawah barisnya, dan barisnya tetap bisa diklik.
+    harness.state_mut().setup.translation = Some(Load::Ready(made_up_translation()));
+    harness.run();
+    assert!(is_on(&harness, Role::Switch, "Terjemahan"));
+    harness.get_by_label("Angin sore membawa kabar baru\nThe evening wind brings news");
+    harness.get_by_label("Lirik dari LRCLIB. Diterjemahkan dari bahasa Indonesia oleh Google Terjemahan.");
+    harness.get_by_label("Langkah kita pelan menuju pulang\nWe walk home slowly").click();
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Seek(Duration::from_secs(50))]);
+
+    // Lirik yang sudah berbahasa tujuan tidak punya terjemahan.
+    harness.state_mut().setup.settings.translate_to = "id".to_owned();
+    let same = Translation { from: "id".to_owned(), lines: vec![None; 6] };
+    harness.state_mut().setup.translation = Some(Load::Ready(same));
+    harness.run();
+    harness.get_by_label("Lirik ini sudah berbahasa Indonesia.");
+    assert!(harness.query_by_label("Coba terjemahkan lagi").is_none());
+    harness.get_by_label("Angin sore membawa kabar baru");
+}
+
+#[test]
+fn foreign_scripts_get_a_latin_reading() {
+    let song = songs()[4].clone();
+    let (found, latin) = made_up_japanese();
+    let lyrics = Some(Load::Ready(Some(found)));
+    let setup = Setup { route: Route::Playing, player: playing(4), lyrics, ..Setup::default() };
+    // Font bawaan aplikasi tidak punya huruf Jepang.
+    let mut harness = build(builder(WINDOW).allow_missing_glyphs(), setup);
+    harness.run();
+    flip(&mut harness, "Latin");
+    assert_eq!(taken(&mut harness), [Action::Set(Setting::Latin(true))]);
+    harness.state_mut().setup.settings.latin = true;
+    harness.step();
+    assert!(taken(&mut harness).contains(&Action::NeedLatin(song)));
+    harness.state_mut().setup.latin = Some(Load::Ready(latin));
+    harness.run();
+    harness.get_by_label("\u{307e}\u{3061}\u{306e}\u{3042}\u{304b}\u{308a}\nMachi no akari");
+    harness.get_by_label("One small light");
+    harness.get_by_label("Lirik dari LRCLIB. Bacaan Latin dari Google Terjemahan.");
+
+    // Bersama terjemahannya: lirik, bacaan, lalu terjemahan.
+    let lines = [Some("Malam hujan"), Some("Lampu kota"), Some("Satu cahaya kecil")];
+    let translation = Translation { from: "ja".to_owned(), lines: lines.map(|line| line.map(str::to_owned)).to_vec() };
+    harness.state_mut().setup.settings.translate = true;
+    harness.state_mut().setup.translation = Some(Load::Ready(translation));
+    harness.run();
+    harness.get_by_label("\u{307e}\u{3061}\u{306e}\u{3042}\u{304b}\u{308a}\nMachi no akari\nLampu kota");
+    harness.get_by_label("One small light\nSatu cahaya kecil");
+    harness.get_by_label("Lirik dari LRCLIB. Diterjemahkan dari bahasa Jepang oleh Google Terjemahan.");
+}
+
+fn mood(title: &str, color: [u8; 3]) -> Mood {
+    Mood { title: title.to_owned(), params: format!("p-{title}"), color }
+}
+
+/// Isi halaman Jelajahi karangan, dengan nama suasana yang umum.
+fn made_up_explore() -> Explore {
+    let names = [
+        ("Bersemangat", [255, 140, 40]),
+        ("Santai", [70, 160, 220]),
+        ("Fokus", [120, 120, 235]),
+        ("Olahraga", [235, 70, 90]),
+        ("Pesta", [220, 80, 200]),
+        ("Perjalanan", [240, 190, 60]),
+        ("Romantis", [235, 90, 130]),
+        ("Sedih", [90, 120, 180]),
+        ("Tidur", [100, 90, 200]),
+        ("Akustik", [170, 130, 80]),
+        ("Dangdut", [240, 110, 60]),
+        ("Hip hop", [200, 170, 60]),
+        ("Indie dan alternatif", [90, 180, 130]),
+        ("Jazz", [80, 150, 170]),
+        ("Klasik", [170, 160, 140]),
+        ("K-pop", [230, 100, 180]),
+        ("Metal", [150, 60, 60]),
+        ("Pop Indonesia", [240, 100, 100]),
+        ("R&B dan soul", [140, 90, 190]),
+        ("Rock", [200, 80, 50]),
+    ];
+    let shelves = vec![
+        Shelf { title: "Album dan singel baru".to_owned(), cards: albums().into_iter().map(Card::Link).collect() },
+        Shelf { title: "Tangga lagu".to_owned(), cards: playlists().into_iter().map(Card::Link).collect() },
+    ];
+    Explore { moods: names.map(|(title, color)| mood(title, color)).to_vec(), shelves }
+}
+
+#[test]
+fn explore_lists_moods_new_releases_and_charts() {
+    let explore = made_up_explore();
+    let loading = Setup { route: Route::Explore, explore: Some(Load::Loading), ..Setup::default() };
+    let mut harness = harness(loading);
+    harness.run_steps(4);
+    harness.get_by_label("Memuat Jelajahi");
+
+    harness.state_mut().setup.explore = Some(Load::Ready(explore.clone()));
+    harness.run();
+    for title in ["Suasana dan jenis musik", "Album dan singel baru", "Tangga lagu"] {
+        harness.get_by_label(title);
+    }
+    // Dua baris suasana dulu, sisanya setelah diminta.
+    press(&mut harness, "Santai");
+    assert!(harness.query_by_role_and_label(Role::Button, "Rock").is_none());
+    press(&mut harness, "Tampilkan 20 pilihan");
+    press(&mut harness, "Rock");
+    assert_eq!(
+        taken(&mut harness),
+        [
+            Action::Go(Route::Mood(explore.moods[1].clone())),
+            Action::Go(Route::Mood(explore.moods.last().cloned().unwrap()))
+        ]
+    );
+
+    // Halaman satu suasana.
+    harness.state_mut().setup.route = Route::Mood(explore.moods[1].clone());
+    harness.state_mut().setup.mood = Some(Load::Loading);
+    harness.run_steps(4);
+    harness.get_by_label("Memuat Santai");
+    let shelf = Shelf { title: "Teman santai".to_owned(), cards: playlists().into_iter().map(Card::Link).collect() };
+    harness.state_mut().setup.mood = Some(Load::Ready(vec![shelf]));
+    harness.run();
+    harness.get_by_label("Santai");
+    press(&mut harness, "Teman Kerja, Playlist \u{2022} 62 lagu");
+    assert_eq!(taken(&mut harness), [open(&playlists()[1])]);
+    harness.state_mut().setup.mood = Some(Load::Ready(Vec::new()));
+    harness.run();
+    harness.get_by_label("YouTube belum punya playlist untuk pilihan ini.");
+    harness.state_mut().setup.mood = Some(Load::Failed { offline: true, detail: "putus".to_owned() });
+    harness.run();
+    harness.get_by_label(OFFLINE);
+    press(&mut harness, "Coba lagi");
+    assert_eq!(taken(&mut harness), [Action::Retry]);
+
+    // Suasana masih bagian dari Jelajahi, jadi tombolnya di sisi kiri
+    // kembali ke sana.
+    press(&mut harness, "Jelajahi");
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Explore)]);
+}
+
+#[test]
+fn mini_player_controls_the_song() {
+    let song = songs()[4].clone();
+    let lyrics = Some(Load::Ready(Some(made_up_lyrics())));
+    let setup = Setup { mini: true, player: playing(4), lyrics, ..Setup::default() };
+    let mut harness = harness_sized(setup, MINI);
+    harness.run();
+    harness.get_by_label("Lampu Kota");
+    harness.get_by_label("Rana");
+    harness.get_by_label("Angin sore membawa kabar baru");
+    harness.get_by_label("0:42");
+    harness.get_by_label("3:17");
+    assert!(harness.query_by_label("Beranda").is_none(), "hanya pemutarnya yang tampil");
+    press(&mut harness, "Jeda");
+    press(&mut harness, "Lagu berikutnya");
+    press(&mut harness, "Lagu sebelumnya");
+    press(&mut harness, "Sukai lagu yang sedang diputar");
+    press(&mut harness, "Kembali ke jendela besar");
+    press(&mut harness, "Tutup");
+    assert_eq!(
+        taken(&mut harness),
+        [
+            Action::TogglePause,
+            Action::Next,
+            Action::Previous,
+            Action::ToggleLike(song),
+            Action::ToggleMini,
+            Action::Window(WindowAction::Close)
+        ]
+    );
+    // Batang posisi mencari, bidang kosongnya menggeser jendela.
+    harness.get_by_role_and_label(Role::Slider, "Posisi lagu").click();
+    harness.run();
+    let actions = taken(&mut harness);
+    assert!(matches!(actions.as_slice(), [Action::Seek(_)]), "{actions:?}");
+    let empty = pos2(MINI.x - 24.0, 80.0);
+    harness.hover_at(empty);
+    harness.drag_at(empty);
+    harness.step();
+    harness.hover_at(empty + vec2(-30.0, 4.0));
+    harness.step();
+    harness.drop_at(empty + vec2(-30.0, 4.0));
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Window(WindowAction::Drag)]);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::ToggleMini]);
+
+    // Lirik yang belum ada diminta. Tanpa baris lirik tidak ada yang diminta.
+    harness.state_mut().setup.lyrics = None;
+    harness.step();
+    let wanted = |action: &Action| matches!(action, Action::NeedLyrics { .. });
+    assert!(taken(&mut harness).iter().any(wanted));
+    harness.state_mut().setup.settings.mini_lyrics = false;
+    harness.set_size(vec2(MINI.x, MINI.y - 30.0));
+    harness.run();
+    assert!(!taken(&mut harness).iter().any(wanted));
+
+    let mut empty = harness_sized(Setup { mini: true, ..Setup::default() }, MINI);
+    empty.run();
+    empty.get_by_label("Belum ada lagu yang diputar. Kembali ke jendela besar untuk memilih lagu.");
+    press(&mut empty, "Kembali ke jendela besar");
+    assert_eq!(taken(&mut empty), [Action::ToggleMini]);
+}
+
+#[test]
+fn mini_player_opens_from_the_bar_and_settings() {
+    let mut harness = harness(with_player(playing(1)));
+    harness.run();
+    press(&mut harness, "Mini player");
+    open_settings(&mut harness, "Mini player");
+    press(&mut harness, "Buka mini player");
+    assert_eq!(taken(&mut harness), [Action::ToggleMini, Action::ToggleMini]);
+    assert!(!settings_open(&harness), "dialognya tertutup bersama jendela besarnya");
+}
+
+#[test]
+fn songs_change_with_control_and_arrows() {
+    let mut harness = harness(with_player(playing(1)));
+    harness.run();
+    // Kolom cari yang sedang dipakai mengerjakan sendiri tombol panahnya.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    harness.run();
+    assert!(taken(&mut harness).is_empty());
+    harness.key_press(Key::Escape);
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::ArrowLeft);
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Next, Action::Previous]);
+}
+
 #[test]
 fn lyrics_for_a_longer_version_say_so() {
     // Lagu 3:17, baris terakhir lirik karangan ini di 4:10.
@@ -1701,6 +2279,12 @@ fn with_covers(mut setup: Setup) -> Setup {
         }
     };
     if let Load::Ready(shelves) = &mut setup.home {
+        shelf_covers(shelves);
+    }
+    if let Some(Load::Ready(explore)) = &mut setup.explore {
+        shelf_covers(&mut explore.shelves);
+    }
+    if let Some(Load::Ready(shelves)) = &mut setup.mood {
         shelf_covers(shelves);
     }
     if let Some(search) = &mut setup.search {
@@ -2002,6 +2586,9 @@ fn potret() {
         library.played(song);
     }
 
+    let themed = |id: &str| Settings { theme: id.to_owned(), ..Settings::default() };
+    let on_theme = |id: &str| Setup { settings: themed(id), player: playing(1), recent: recent.clone(), ..base() };
+
     let mut linked = songs();
     linked[1] = linked_song();
     let linked_search = SearchResults { songs: Load::Ready(linked), ..found(1) };
@@ -2080,17 +2667,138 @@ fn potret() {
                 ..base()
             },
         ),
-        ("17-pengaturan-akun", WINDOW, Setup { route: Route::Settings, player: playing(1), ..base() }),
+        ("17-pengaturan-akun", WINDOW, Setup { player: playing(1), ..base() }),
         (
-            "15-pengaturan",
+            "15-pengaturan-data",
             WINDOW,
             Setup {
-                route: Route::Settings,
                 data_folder: Some(PathBuf::from("C:\\Users\\Pengguna\\AppData\\Roaming\\BFTX Musik")),
                 player: Snapshot { shuffle: true, repeat: Repeat::All, ..playing(1) },
+                library: library.clone(),
                 ..base()
             },
         ),
+        ("22-pengaturan-tema", WINDOW, Setup { player: playing(1), ..base() }),
+        ("23-pengaturan-tema-terang", WINDOW, Setup { settings: themed("terang"), player: playing(1), ..base() }),
+        (
+            "24-pengaturan-equalizer",
+            WINDOW,
+            Setup {
+                settings: Settings { equalizer: true, gains: PRESETS[2].1, ..Settings::default() },
+                player: playing(1),
+                ..base()
+            },
+        ),
+        ("25-pengaturan-lirik", WINDOW, Setup { player: playing(1), ..base() }),
+        ("26-pengaturan-pintasan", SMALLEST, Setup { player: playing(1), ..base() }),
+        (
+            "27-pengaturan-tentang",
+            WINDOW,
+            Setup { update: UpdateState::Newer("9.9.9".to_owned()), player: playing(1), ..base() },
+        ),
+        ("28-pengaturan-dicari", WINDOW, Setup { player: playing(1), ..base() }),
+        (
+            "29-jelajahi",
+            WINDOW,
+            Setup {
+                route: Route::Explore,
+                explore: Some(Load::Ready(made_up_explore())),
+                player: playing(1),
+                ..base()
+            },
+        ),
+        (
+            "30-suasana",
+            WINDOW,
+            Setup {
+                route: Route::Mood(made_up_explore().moods[1].clone()),
+                mood: Some(Load::Ready(made_up_explore().shelves)),
+                can_go_back: true,
+                player: playing(1),
+                ..base()
+            },
+        ),
+        (
+            "31-lirik-terjemahan",
+            WINDOW,
+            Setup {
+                route: Route::Playing,
+                player: playing(4),
+                lyrics: Some(Load::Ready(Some(made_up_lyrics()))),
+                translation: Some(Load::Ready(made_up_translation())),
+                settings: Settings { translate: true, translate_to: "en".to_owned(), ..Settings::default() },
+                ..base()
+            },
+        ),
+        (
+            "32-lirik-latin",
+            SMALLEST,
+            Setup {
+                route: Route::Playing,
+                player: playing(4),
+                lyrics: Some(Load::Ready(Some(made_up_japanese().0))),
+                latin: Some(Load::Ready(made_up_japanese().1)),
+                translation: Some(Load::Loading),
+                settings: Settings { translate: true, latin: true, ..Settings::default() },
+                ..base()
+            },
+        ),
+        (
+            "33-lirik-tanpa-latar",
+            WINDOW,
+            Setup {
+                route: Route::Playing,
+                player: playing(4),
+                lyrics: Some(Load::Ready(Some(made_up_lyrics()))),
+                settings: Settings { blurred_backdrop: false, ..themed("krem") },
+                ..base()
+            },
+        ),
+        (
+            "34-mini",
+            MINI,
+            Setup { mini: true, player: playing(4), lyrics: Some(Load::Ready(Some(made_up_lyrics()))), ..base() },
+        ),
+        (
+            "35-mini-terang",
+            MINI,
+            Setup {
+                mini: true,
+                player: playing(1),
+                settings: Settings { blurred_backdrop: false, ..themed("terang") },
+                ..base()
+            },
+        ),
+        ("36-mini-kosong", MINI, Setup { mini: true, ..base() }),
+        ("40-tema-terang-beranda", WINDOW, on_theme("terang")),
+        ("41-tema-krem-beranda", WINDOW, on_theme("krem")),
+        ("42-tema-hitam-beranda", WINDOW, on_theme("hitam")),
+        ("43-tema-laut-beranda", WINDOW, on_theme("laut")),
+        ("44-tema-sampul-beranda", WINDOW, on_theme("sampul")),
+        ("45-tema-sakura-beranda", WINDOW, on_theme("sakura")),
+        ("46-tema-hutan-beranda", WINDOW, on_theme("hutan")),
+        ("47-tema-senja-beranda", WINDOW, on_theme("senja")),
+        (
+            "48-tema-terang-album",
+            WINDOW,
+            Setup {
+                route: Route::Page(album_page().target),
+                page: Some(Load::Ready(album_page())),
+                can_go_back: true,
+                ..on_theme("terang")
+            },
+        ),
+        (
+            "49-tema-terang-lirik",
+            WINDOW,
+            Setup { route: Route::Playing, lyrics: Some(Load::Ready(Some(made_up_lyrics()))), ..on_theme("terang") },
+        ),
+        (
+            "50-tema-langit-jelajahi",
+            WINDOW,
+            Setup { route: Route::Explore, explore: Some(Load::Ready(made_up_explore())), ..on_theme("langit") },
+        ),
+        ("51-tema-terang-menu", WINDOW, Setup { route: Route::Search, search: Some(found(1)), ..on_theme("terang") }),
         ("13-beranda-seluruhnya", TALL, Setup { player: playing(1), recent: recent.clone(), ..base() }),
         (
             "18-menu-lagu-cari",
@@ -2137,8 +2845,13 @@ fn potret() {
         ("situs-koleksi", SITE, Setup { route: Route::Library, library, player: playing(5), ..base() }),
     ];
     let scale = std::env::var("BFTX_MUSIK_POTRET_SKALA").ok().and_then(|text| text.parse().ok()).unwrap_or(1.0);
-    for (name, size, setup) in scenes {
-        let mut harness = build(builder(size).with_pixels_per_point(scale).wgpu(), with_covers(setup));
+    // Beberapa adegan saja: awalan namanya, dipisah koma.
+    let only = std::env::var("BFTX_MUSIK_POTRET_HANYA").unwrap_or_default();
+    let wanted = |name: &str| only.is_empty() || only.split(',').any(|start| name.starts_with(start));
+    for (name, size, setup) in scenes.into_iter().filter(|(name, ..)| wanted(name)) {
+        let builder = builder(size).with_pixels_per_point(scale).allow_missing_glyphs().wgpu();
+        let mut harness = build(builder, with_covers(setup));
+        harness.ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
         harness.state_mut().state.query = if name.contains("cari") { "senja".to_owned() } else { String::new() };
         // Spanduk yang ditunjuk tidak berganti selama sampulnya dimuat.
         harness.hover_at(pos2(size.x * 0.55, 200.0));
@@ -2164,6 +2877,35 @@ fn potret() {
                 harness.key_press(Key::ArrowDown);
                 harness.run();
                 harness.remove_cursor();
+            }
+            "15-pengaturan-data" => open_settings(&mut harness, "Data"),
+            "17-pengaturan-akun" => open_settings(&mut harness, "Akun Google"),
+            "22-pengaturan-tema" => {
+                open_settings(&mut harness, "Tema");
+                harness.get_by_role_and_label(Role::RadioButton, "Tema Hutan").hover();
+            }
+            "23-pengaturan-tema-terang" => open_settings(&mut harness, "Tema"),
+            "24-pengaturan-equalizer" => open_settings(&mut harness, "Equalizer"),
+            "25-pengaturan-lirik" => {
+                open_settings(&mut harness, "Lirik");
+                press(&mut harness, "Bahasa terjemahan: Indonesia");
+                harness.get_by_role_and_label(Role::MenuItem, "Inggris").hover();
+            }
+            "26-pengaturan-pintasan" => open_settings(&mut harness, "Pintasan"),
+            "27-pengaturan-tentang" => open_settings(&mut harness, "Tentang"),
+            "28-pengaturan-dicari" => {
+                open_settings(&mut harness, "Mini player");
+                harness.event(Event::Text("/".to_owned()));
+                harness.run();
+                harness.event(Event::Text("lirik".to_owned()));
+                harness.run();
+                hover(&mut harness, "Terjemahkan lirik, Lirik");
+            }
+            "29-jelajahi" => hover(&mut harness, "Fokus"),
+            "51-tema-terang-menu" => {
+                hover(&mut harness, "Jalan Pulang, Senja Kala");
+                press(&mut harness, "Menu Jalan Pulang");
+                harness.get_by_role_and_label(Role::MenuItem, "Putar radio lagu ini").hover();
             }
             "20-timer-tidur" => press(&mut harness, "Timer tidur: musik berhenti dalam 12:34"),
             "21-antrean-menu" => {

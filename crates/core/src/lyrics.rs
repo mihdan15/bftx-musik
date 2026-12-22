@@ -48,6 +48,18 @@ pub enum Lyrics {
     Instrumental,
 }
 
+impl Lyrics {
+    /// Isi tiap baris tanpa waktunya, seurut liriknya. Kosong untuk lagu
+    /// tanpa vokal.
+    pub fn texts(&self) -> Vec<String> {
+        match self {
+            Lyrics::Synced(lines) => lines.iter().map(|line| line.text.clone()).collect(),
+            Lyrics::Plain(lines) => lines.clone(),
+            Lyrics::Instrumental => Vec::new(),
+        }
+    }
+}
+
 /// Dari mana sebuah lirik didapat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {

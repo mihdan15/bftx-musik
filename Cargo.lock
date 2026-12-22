@@ -458,6 +458,7 @@ dependencies = [
  "bftx-musik-core",
  "eframe",
  "egui_kittest",
+ "egui_system_font_provider",
  "image",
  "raw-window-handle",
  "serde",

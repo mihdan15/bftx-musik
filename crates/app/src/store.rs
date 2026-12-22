@@ -16,7 +16,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use bftx_musik_core::equalizer::{self, Gains};
 use bftx_musik_core::model::{Account, Link, Song, Target};
+use bftx_musik_core::palette;
 use bftx_musik_core::queue::Repeat;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,29 @@ const PORTABLE_MARK: &str = "portabel.txt";
 const HISTORY_KEPT: usize = 200;
 /// Halaman yang diingat di daftar Baru dibuka.
 const RECENT_KEPT: usize = 12;
+
+/// Ukuran tulisan lirik.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricsSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl LyricsSize {
+    pub const ALL: [(LyricsSize, &str); 3] =
+        [(LyricsSize::Small, "Kecil"), (LyricsSize::Medium, "Sedang"), (LyricsSize::Large, "Besar")];
+
+    /// Ukuran huruf baris lirik, dalam titik.
+    pub fn points(self) -> f32 {
+        match self {
+            LyricsSize::Small => 19.0,
+            LyricsSize::Medium => 24.0,
+            LyricsSize::Large => 30.0,
+        }
+    }
+}
 
 /// Pengaturan yang diingat antar sesi.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,6 +90,39 @@ pub struct Settings {
     /// Pintasan di menu Start, yang membuat Windows mengenali nama aplikasi
     /// ini. Kosong berarti pilihan bawaan: ada, kecuali dalam mode portabel.
     pub start_menu: Option<bool>,
+    /// Pengenal tema, dari [`palette::THEMES`].
+    pub theme: String,
+    /// Pengenal warna aksen dari [`palette::ACCENTS`]. Kosong berarti aksen
+    /// bawaan temanya.
+    pub accent: Option<String>,
+    /// Latar halaman Sedang diputar dan mini player berupa sampul kabur.
+    /// Kalau mati, latarnya warna tema.
+    pub blurred_backdrop: bool,
+    /// Sampul lagu yang diputar tampil besar di dasar sisi kiri.
+    pub side_cover: bool,
+    /// Equalizer menyala.
+    pub equalizer: bool,
+    /// Penguatan tiap pita equalizer, dalam dB.
+    pub gains: Gains,
+    /// Terjemahan tampil di bawah tiap baris lirik.
+    pub translate: bool,
+    /// Kode bahasa tujuan terjemahan lirik.
+    pub translate_to: String,
+    /// Bacaan Latin tampil di bawah lirik beraksara lain.
+    pub latin: bool,
+    pub lyrics_size: LyricsSize,
+    /// Mini player tetap di atas jendela lain.
+    pub mini_on_top: bool,
+    /// Mini player menampilkan baris lirik yang sedang dinyanyikan.
+    pub mini_lyrics: bool,
+    /// Letak mini player terakhir di layar, dalam titik.
+    pub mini_position: Option<[f32; 2]>,
+    /// Sekali sehari aplikasi memeriksa apakah ada versi baru.
+    pub check_updates: bool,
+    /// Saat versi baru terakhir diperiksa, dalam detik sejak 1970.
+    pub update_checked: Option<u64>,
+    /// Versi terbaru yang terakhir ditemukan.
+    pub update_found: Option<String>,
 }
 
 impl Default for Settings {
@@ -80,7 +138,30 @@ impl Default for Settings {
             close_to_tray: true,
             tray_hint_shown: false,
             start_menu: None,
+            theme: palette::DEFAULT.to_owned(),
+            accent: None,
+            blurred_backdrop: true,
+            side_cover: true,
+            equalizer: false,
+            gains: equalizer::FLAT,
+            translate: false,
+            translate_to: "id".to_owned(),
+            latin: false,
+            lyrics_size: LyricsSize::Medium,
+            mini_on_top: true,
+            mini_lyrics: true,
+            mini_position: None,
+            check_updates: true,
+            update_checked: None,
+            update_found: None,
         }
+    }
+}
+
+impl Settings {
+    /// Penguatan yang dikirim ke pemutar: rata kalau equalizernya mati.
+    pub fn applied_gains(&self) -> Gains {
+        if self.equalizer { equalizer::clamped(self.gains) } else { equalizer::FLAT }
     }
 }
 
@@ -442,7 +523,25 @@ mod tests {
             close_to_tray: false,
             tray_hint_shown: true,
             start_menu: Some(false),
+            theme: "laut".to_owned(),
+            accent: Some("hijau".to_owned()),
+            blurred_backdrop: false,
+            side_cover: false,
+            equalizer: true,
+            gains: equalizer::PRESETS[1].1,
+            translate: true,
+            translate_to: "en".to_owned(),
+            latin: true,
+            lyrics_size: LyricsSize::Large,
+            mini_on_top: false,
+            mini_lyrics: false,
+            mini_position: Some([40.0, 900.0]),
+            check_updates: false,
+            update_checked: Some(1_797_900_000),
+            update_found: Some("9.9.9".to_owned()),
         };
+        assert_eq!(settings.applied_gains(), equalizer::PRESETS[1].1);
+        assert_eq!(Settings { equalizer: false, ..settings.clone() }.applied_gains(), equalizer::FLAT);
         let mut library = Library::default();
         library.toggle_like(&song("a"));
         library.toggle_save(&link("x"));

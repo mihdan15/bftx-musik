@@ -65,9 +65,9 @@ pub fn texture(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, i
     painter.add(RectShape::filled(rect, radius, tint).with_texture(id, uv));
 }
 
-/// Bidang berwarna aksen pink. `opacity` 1 memberi pink pekat.
+/// Bidang berwarna aksen. `opacity` 1 memberi aksen pekat.
 pub fn accent(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, opacity: f32) {
-    painter.rect_filled(rect, radius, theme::PINK.gamma_multiply(opacity.clamp(0.0, 1.0)));
+    painter.rect_filled(rect, radius, theme::accent().gamma_multiply(opacity.clamp(0.0, 1.0)));
 }
 
 /// Sisi bidang tempat warna pudar paling pekat.

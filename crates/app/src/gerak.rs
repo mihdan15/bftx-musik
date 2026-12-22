@@ -1,7 +1,7 @@
 //! Animasi kecil: halaman yang memudar masuk, keterangan yang muncul dan
 //! hilang, sorotan yang bergeser, dan tanda hati yang membesar sesaat.
 //!
-//! Semuanya pendek, di bawah seperempat detik, supaya terasa halus tanpa
+//! Semuanya pendek, di bawah setengah detik, supaya terasa halus tanpa
 //! membuat pengguna menunggu. Kalau animasi dimatikan di pengaturan Windows
 //! (Aksesibilitas, Efek visual, Efek animasi), semuanya langsung selesai.
 
@@ -17,6 +17,8 @@ pub const NOTICE: f64 = 0.18;
 pub const SHIFT: f32 = 0.16;
 /// Lama tanda hati membesar lalu kembali.
 pub const POP: f64 = 0.3;
+/// Lama warna berpindah ke tema lain, atau ke warna sampul lagu berikutnya.
+pub const THEME: f64 = 0.4;
 
 /// Kurva perlambatan: cepat di awal, pelan di akhir.
 pub fn ease_out(t: f32) -> f32 {

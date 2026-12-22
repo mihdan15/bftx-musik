@@ -23,11 +23,11 @@ use std::time::{Duration, Instant};
 
 use bftx_musik_app::App;
 use bftx_musik_app::store::{Settings, Store};
-use bftx_musik_app::view::{self, Load, Route, SearchResults};
+use bftx_musik_app::view::{self, Load, Route, SearchResults, UpdateState};
 use bftx_musik_core::lyrics::{Found, Lyrics, Source};
 use bftx_musik_core::model::{Link, Page, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
-use eframe::egui::{Key, Role, Vec2, vec2};
+use eframe::egui::{Key, Modifiers, Role, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
@@ -235,7 +235,7 @@ fn browse_search_play_and_open_pages() {
     // baki dimatikan, supaya tidak muncul di baki sistem selama uji. Putar
     // otomatis tetap menyala seperti bawaannya.
     let data = DataFolder::new("jelajah");
-    let settings = Settings { volume: 0.0, close_to_tray: false, ..Settings::default() };
+    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
     data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
     let store = data.store();
     let mut harness = builder.build_eframe(move |creation| App::with_store(&creation.egui_ctx, store));
@@ -544,7 +544,7 @@ fn ids(snapshot: &Snapshot) -> Vec<String> {
 #[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
 fn queue_menu_sleep_timer_radio_and_last_session() {
     let data = DataFolder::new("antrean");
-    let settings = Settings { volume: 0.0, close_to_tray: false, ..Settings::default() };
+    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
     data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
     let mut harness = silent_app(&data);
     pump(&mut harness, "memuat beranda", Duration::from_secs(40), |app| !app.home().is_loading());
@@ -720,4 +720,176 @@ fn queue_menu_sleep_timer_radio_and_last_session() {
     harness.step();
     harness.step();
     harness.get_by_role_and_label(Role::Button, "Cari hindia evaluasi");
+}
+
+/// Jumlah baris yang punya bacaan Latin, tanpa isinya.
+fn latin_summary(latin: Option<&Load<Vec<Option<String>>>>) -> String {
+    match latin {
+        None | Some(Load::Loading) => "belum ada".to_owned(),
+        Some(Load::Ready(lines)) => format!("{} dari {} baris", lines.iter().flatten().count(), lines.len()),
+        Some(Load::Failed { detail, .. }) => format!("gagal: {detail}"),
+    }
+}
+
+/// Membuka dialog Pengaturan di bagian `section`.
+fn open_settings(harness: &mut Harness<'_, App>, section: &str) {
+    if harness.query_by_role_and_label(Role::Dialog, "Pengaturan").is_none() {
+        press(harness, "Pengaturan");
+        idle(harness, Duration::from_millis(300));
+    }
+    harness.get_by_role_and_label(Role::Tab, section).click();
+    idle(harness, Duration::from_millis(300));
+}
+
+#[test]
+#[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
+fn explore_themes_equalizer_and_translation() {
+    let data = DataFolder::new("jelajahi");
+    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
+    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    let mut harness = silent_app(&data);
+
+    // Halaman Jelajahi, lalu satu suasana.
+    press(&mut harness, "Jelajahi");
+    let took = pump(&mut harness, "memuat Jelajahi", Duration::from_secs(40), |app| {
+        app.explore().is_some_and(|explore| !explore.is_loading())
+    });
+    let explore = match harness.state().explore() {
+        Some(Load::Ready(explore)) => explore.clone(),
+        other => panic!("Jelajahi tidak termuat: {other:?}"),
+    };
+    println!(
+        "Jelajahi    : {} suasana, {} rak dalam {} ms",
+        explore.moods.len(),
+        explore.shelves.len(),
+        took.as_millis()
+    );
+    for shelf in &explore.shelves {
+        println!("              {} ({} kartu)", shelf.title, shelf.cards.len());
+    }
+    assert!(explore.moods.len() > 5 && !explore.shelves.is_empty(), "halaman Jelajahi kosong");
+    let mood = explore.moods[0].clone();
+    press(&mut harness, &mood.title);
+    let took = pump(&mut harness, "memuat suasana", Duration::from_secs(40), |app| {
+        app.mood(&mood).is_some_and(|shelves| !shelves.is_loading())
+    });
+    match harness.state().mood(&mood) {
+        Some(Load::Ready(shelves)) => {
+            let cards: usize = shelves.iter().map(|shelf| shelf.cards.len()).sum();
+            println!(
+                "Suasana     : {}, {} rak, {cards} kartu dalam {} ms",
+                mood.title,
+                shelves.len(),
+                took.as_millis()
+            );
+            assert!(cards > 0, "suasana tanpa playlist");
+        }
+        other => panic!("suasana tidak termuat: {other:?}"),
+    }
+
+    // Tema dan aksen berlaku langsung dan tersimpan.
+    open_settings(&mut harness, "Tema");
+    harness.get_by_role_and_label(Role::RadioButton, "Tema Hutan").click();
+    idle(&mut harness, Duration::from_millis(300));
+    harness.get_by_role_and_label(Role::RadioButton, "Aksen Kuning").click();
+    idle(&mut harness, Duration::from_millis(300));
+    let saved = data.store().load_settings();
+    assert_eq!((saved.theme.as_str(), saved.accent.as_deref()), ("hutan", Some("kuning")));
+    println!("Tema        : Hutan dengan aksen Kuning tersimpan");
+
+    // Versi terbaru dilihat di GitHub.
+    open_settings(&mut harness, "Tentang");
+    press(&mut harness, "Cek versi baru");
+    let took = pump(&mut harness, "mengecek versi", Duration::from_secs(20), |app| {
+        !matches!(app.update(), UpdateState::Unknown | UpdateState::Checking)
+    });
+    println!("Versi       : {:?} dalam {} ms", harness.state().update(), took.as_millis());
+    assert_ne!(harness.state().update(), &UpdateState::Failed);
+    harness.key_press(Key::Escape);
+    idle(&mut harness, Duration::from_millis(300));
+
+    // Lagu berbahasa Jepang, supaya bacaan Latin dan terjemahannya sama-sama ada.
+    harness.get_by_role(Role::TextInput).click();
+    harness.step();
+    harness.get_by_role(Role::TextInput).type_text("yoasobi yoru ni kakeru");
+    harness.step();
+    harness.key_press(Key::Enter);
+    pump(&mut harness, "mendapat hasil cari", Duration::from_secs(40), |app| {
+        app.search().is_some_and(|search| !search.songs.is_loading())
+    });
+    let song = match &harness.state().search().expect("pencarian ada").songs {
+        Load::Ready(songs) => songs.first().expect("lagunya ditemukan").clone(),
+        other => panic!("lagu tidak termuat: {other:?}"),
+    };
+    click(&mut harness, &row_label(&song));
+    pump(&mut harness, "memutar lagu", Duration::from_secs(40), |app| {
+        let snapshot = app.player().snapshot();
+        snapshot.status == Status::Playing || snapshot.trouble.is_some()
+    });
+    assert_eq!(snapshot(&harness).trouble, None, "lagu gagal dimuat");
+
+    // Equalizer menyala di tengah lagu tanpa memutusnya.
+    open_settings(&mut harness, "Equalizer");
+    harness.get_by_role_and_label(Role::Switch, "Bas tebal").click();
+    idle(&mut harness, Duration::from_millis(300));
+    let gains = harness.state().settings().gains;
+    assert!(harness.state().settings().equalizer && gains[0] > 0.0, "equalizer menyala: {gains:?}");
+    let before = snapshot(&harness).position;
+    idle(&mut harness, Duration::from_millis(1500));
+    let now = snapshot(&harness);
+    assert_eq!((now.trouble, now.status), (None, Status::Playing));
+    let moved = now.position.saturating_sub(before);
+    assert!(moved > Duration::from_millis(900) && moved < Duration::from_millis(2300), "maju {moved:?}");
+    // Pitanya disimpan setelah dua detik tidak digeser lagi.
+    idle(&mut harness, Duration::from_millis(700));
+    let saved = data.store().load_settings();
+    assert!(saved.equalizer && saved.gains == gains, "equalizer tersimpan: {:?}", saved.gains);
+    println!("Equalizer   : Bas tebal tersimpan, lagu maju {} ms dalam 1500 ms", moved.as_millis());
+    harness.key_press(Key::Escape);
+    idle(&mut harness, Duration::from_millis(300));
+
+    // Lirik, terjemahannya, dan bacaan Latinnya.
+    press(&mut harness, "Buka Sedang diputar");
+    let id = song.video_id.clone();
+    pump(&mut harness, "mencari lirik", Duration::from_secs(30), |app| {
+        app.lyrics(&id).is_some_and(|lyrics| !lyrics.is_loading())
+    });
+    println!("Lirik       : {}", lyrics_summary(harness.state().lyrics(&id).expect("lirik diminta")));
+    let has_words = matches!(
+        harness.state().lyrics(&id),
+        Some(Load::Ready(Some(found))) if found.lyrics != Lyrics::Instrumental
+    );
+    if !has_words {
+        println!("Terjemahan  : lagu ini belum punya lirik, terjemahannya tidak bisa diuji di sesi ini");
+        return;
+    }
+    harness.get_by_role_and_label(Role::Switch, "Terjemahan").click();
+    let took = pump(&mut harness, "menerjemahkan", Duration::from_secs(40), |app| {
+        app.translation(&id).is_some_and(|translation| !translation.is_loading())
+    });
+    match harness.state().translation(&id) {
+        Some(Load::Ready(translation)) => {
+            let filled = translation.lines.iter().flatten().count();
+            let (all, from) = (translation.lines.len(), &translation.from);
+            println!("Terjemahan  : {filled} dari {all} baris, dari bahasa {from}, dalam {} ms", took.as_millis());
+        }
+        other => println!("Terjemahan  : {}", other.and_then(Load::failure).map_or("gagal", |(_, detail)| detail)),
+    }
+    if harness.query_by_role_and_label(Role::Switch, "Latin").is_some() {
+        harness.get_by_role_and_label(Role::Switch, "Latin").click();
+        let took = pump(&mut harness, "membuat bacaan Latin", Duration::from_secs(40), |app| {
+            app.latin(&id).is_some_and(|latin| !latin.is_loading())
+        });
+        println!("Latin       : {} dalam {} ms", latin_summary(harness.state().latin(&id)), took.as_millis());
+    }
+    let saved = data.store().load_settings();
+    assert!(saved.translate, "pilihan terjemahan tersimpan");
+
+    // Mini player dan kembali lagi.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    idle(&mut harness, Duration::from_millis(300));
+    assert!(harness.state().is_mini());
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    idle(&mut harness, Duration::from_millis(300));
+    assert!(!harness.state().is_mini());
 }

@@ -1,34 +1,29 @@
-//! Isi tiap halaman: beranda dengan spanduknya, hasil cari, Koleksi, halaman
-//! album, playlist, dan penyanyi, serta halaman lagu yang sedang diputar.
+//! Isi tiap halaman: beranda dengan spanduknya, hasil cari, Koleksi, dan
+//! halaman album, playlist, dan penyanyi. Halaman Sedang diputar ada di
+//! [`crate::playing`], dan Jelajahi di [`crate::explore`].
 
 use std::cell::Cell;
 use std::time::Duration;
 
-use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
 use bftx_musik_core::model::{AccountLibrary, Link, Page, Shelf, Song, Target};
-use bftx_musik_core::player::Status;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Rect, Response, RichText, Role,
-    ScrollArea, Sense, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Rect, RichText, Role, ScrollArea,
+    Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::paint::{self, Side};
 use crate::parts::{self, CardRef, Cx, INSET, Lead, Look};
-use crate::theme;
 use crate::view::{AccountState, Action, Content, Load, Route, SearchResults, ViewState};
 use crate::widgets::{self, CoverShape, Icon, PillLook};
+use crate::{explore, playing, theme};
 
 const EMPTY_SEARCH: &str = "Ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter.";
-const NOTHING_PLAYING: &str = "Belum ada lagu yang diputar. Pilih lagu dari Beranda atau dari hasil pencarian.";
 const EMPTY_LIBRARY: &str =
     "Koleksi masih kosong. Tekan tanda hati di baris lagu, atau Simpan di halaman album, playlist, dan penyanyi.";
 const EMPTY_LIBRARY_ACCOUNT: &str =
     "Playlist dan riwayat YouTube Music Anda bisa tampil di sini setelah masuk dengan akun Google di Pengaturan.";
-/// Penjelasan sebelum masuk dengan akun Google.
-const SIGN_IN_ABOUT: &str = "Masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music Anda di Koleksi. Halaman masuknya halaman Google sendiri di jendela terpisah, jadi BFTX Musik tidak melihat kata sandi Anda.";
-const SIGN_IN_RISK: &str = "Yang disimpan hanya kuki sesi untuk youtube.com, terenkripsi untuk akun Windows ini. YouTube tidak mengizinkan aplikasi tidak resmi memakai akun, jadi Google bisa saja membatasi akun yang dipakai di sini.";
-const SIGNING_IN: &str = "Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai.";
-const SESSION_EXPIRED: &str =
+pub const SIGNING_IN: &str = "Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai.";
+pub const SESSION_EXPIRED: &str =
     "YouTube tidak mengenali sesi Google yang tersimpan lagi. Masuk lagi untuk membuka pustaka YouTube Music.";
 /// Lagu disukai dan riwayat yang tampil sebelum diminta tampil semua.
 const LIBRARY_SONGS: usize = 8;
@@ -36,7 +31,7 @@ const LIBRARY_SONGS: usize = 8;
 /// Jarak isi halaman dari tepi kiri dan kanan lembar isi.
 const PAD: f32 = 22.0;
 /// Jarak antar rak.
-const SHELF_GAP: f32 = 26.0;
+pub const SHELF_GAP: f32 = 26.0;
 /// Jumlah lagu yang tampil di hasil cari sebelum diminta tampil semua.
 const SONGS_SHOWN: usize = 5;
 /// Jumlah lagu di samping hasil teratas.
@@ -70,29 +65,22 @@ impl Banner {
     }
 }
 
-/// Yang tampil di samping sampul besar di halaman Sedang diputar.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Beside {
-    #[default]
-    Lyrics,
-    Queue,
-}
-
 /// Menggambar halaman yang sedang dibuka.
 pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>) {
     match content.route {
         Route::Home => home(ui, state, cx, content.home),
         Route::Search => search(ui, state, cx, content.search),
+        Route::Explore => explore::show(ui, state, cx, content.explore),
+        Route::Mood(mood) => explore::mood(ui, cx, mood, content.mood),
         Route::Library => library(ui, state, cx, content.account),
-        Route::Playing => playing(ui, state, cx, content),
-        Route::Settings => settings(ui, cx, content),
+        Route::Playing => playing::show(ui, state, cx, content),
         Route::Page(target) => page(ui, cx, target, content.page),
     }
 }
 
 /// Isi halaman yang bisa digulung. Tiap halaman punya posisi gulungnya
 /// sendiri, jadi kembali ke halaman sebelumnya kembali ke tempat yang sama.
-fn scrolled(ui: &mut Ui, salt: (&str, &str), add_contents: impl FnOnce(&mut Ui)) {
+pub fn scrolled(ui: &mut Ui, salt: (&str, &str), add_contents: impl FnOnce(&mut Ui)) {
     ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show(ui, |ui| {
         Frame::new().inner_margin(Margin { left: PAD as i8, right: PAD as i8, top: 18, bottom: 32 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -121,7 +109,7 @@ fn home(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, home: &Load<Vec<She
 
 /// Deretan rak, masing-masing dengan jarak di atasnya kecuali yang pertama
 /// kalau `gap_first` salah.
-fn shelves_below(ui: &mut Ui, cx: &mut Cx<'_>, salt: &str, shelves: &[Shelf], gap_first: bool) {
+pub fn shelves_below(ui: &mut Ui, cx: &mut Cx<'_>, salt: &str, shelves: &[Shelf], gap_first: bool) {
     for (index, shelf) in shelves.iter().enumerate() {
         if index > 0 || gap_first {
             ui.add_space(SHELF_GAP);
@@ -195,6 +183,8 @@ fn banner(ui: &mut Ui, banner: &mut Banner, cx: &mut Cx<'_>, features: &[Feature
     if !ui.is_rect_visible(rect) {
         return;
     }
+    // Semua isinya digambar di atas sampul kabur.
+    let _inks = theme::over_picture();
     let now = ui.input(|input| input.time);
     if banner.index >= features.len() {
         *banner = Banner::default();
@@ -255,13 +245,13 @@ fn banner(ui: &mut Ui, banner: &mut Banner, cx: &mut Cx<'_>, features: &[Feature
     let subtitle = card.subtitle();
     if !subtitle.is_empty() {
         lines.add(parts::plain_label(
-            RichText::new(subtitle).font(theme::regular(15.0)).color(theme::WHITE.gamma_multiply(0.8)),
+            RichText::new(subtitle).font(theme::regular(15.0)).color(theme::strong().gamma_multiply(0.8)),
         ));
     }
-    lines.add(parts::clamped_label(card.title(), theme::bold(40.0), theme::WHITE, 2));
+    lines.add(parts::clamped_label(card.title(), theme::bold(40.0), theme::strong(), 2));
     lines.add_space(4.0);
     lines.add(parts::plain_label(
-        RichText::new(&feature.shelf.title).font(theme::semibold(13.5)).color(theme::WHITE.gamma_multiply(0.7)),
+        RichText::new(&feature.shelf.title).font(theme::semibold(13.5)).color(theme::strong().gamma_multiply(0.7)),
     ));
 
     // Titik untuk memilih kartu.
@@ -285,7 +275,7 @@ fn banner(ui: &mut Ui, banner: &mut Banner, cx: &mut Cx<'_>, features: &[Feature
                 paint::accent(ui.painter(), dot, DOT / 2.0, 1.0);
             } else {
                 let alpha = if response.hovered() { 200 } else { 110 };
-                ui.painter().rect_filled(dot, DOT / 2.0, Color32::from_white_alpha(alpha));
+                ui.painter().rect_filled(dot, DOT / 2.0, theme::veil(alpha));
             }
             if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 banner.show(index, now);
@@ -303,9 +293,9 @@ fn banner_art(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, card: CardRef<'_>, cover
     let mut layer = ui.new_child(UiBuilder::new().max_rect(rect));
     layer.set_opacity(opacity);
     let url = card.thumbnail();
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());
     let painter = layer.painter();
-    painter.rect_filled(rect, BANNER_RADIUS, theme::mix(theme::PANEL, color, 0.45));
+    painter.rect_filled(rect, BANNER_RADIUS, theme::mix(theme::panel(), color, 0.45));
     match url.and_then(|url| cx.images.blurred(url)) {
         Some(blurred) => {
             let tint = Color32::WHITE.gamma_multiply(0.85 * blurred.opacity);
@@ -314,10 +304,10 @@ fn banner_art(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, card: CardRef<'_>, cover
         None if url.is_none() => paint::accent(painter, rect, BANNER_RADIUS, 0.55),
         None => {}
     }
-    paint::fade(painter, rect, BANNER_RADIUS, theme::BG.gamma_multiply(0.8), Side::Left);
+    paint::fade(painter, rect, BANNER_RADIUS, theme::bg().gamma_multiply(0.8), Side::Left);
     let lower = Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max);
     let corners = CornerRadius { nw: 0, ne: 0, sw: BANNER_RADIUS, se: BANNER_RADIUS };
-    paint::fade(painter, lower, corners, theme::BG.gamma_multiply(0.5), Side::Bottom);
+    paint::fade(painter, lower, corners, theme::bg().gamma_multiply(0.5), Side::Bottom);
 
     if let Some(side) = cover_side {
         let cover =
@@ -491,9 +481,9 @@ fn top_card(ui: &mut Ui, cx: &mut Cx<'_>, link: &Link) {
     let hovered = response.contains_pointer() || response.has_focus();
     let lit = ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15);
     let url = link.thumbnail.as_deref();
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());
     let painter = ui.painter();
-    painter.rect_filled(rect, 20, theme::mix(theme::SURFACE, color, 0.16 + 0.08 * lit));
+    painter.rect_filled(rect, 20, theme::mix(theme::surface(), color, 0.16 + 0.08 * lit));
     paint::fade(painter, rect, 20, color.gamma_multiply(0.22), Side::Top);
 
     let shape = CardRef::Link(link).shape();
@@ -504,12 +494,13 @@ fn top_card(ui: &mut Ui, cx: &mut Cx<'_>, link: &Link) {
     let texts = Rect::from_min_max(pos2(rect.left() + 24.0, picture.bottom() + 14.0), rect.max - vec2(24.0, 18.0));
     let mut lines = parts::column(ui, texts, Align::Min);
     lines.spacing_mut().item_spacing.y = 8.0;
-    lines.add(parts::clamped_label(&link.title, theme::bold(30.0), theme::WHITE, 1));
+    lines.add(parts::clamped_label(&link.title, theme::bold(30.0), theme::strong(), 1));
     let kind = kind_of(&link.target, &link.subtitle);
-    let chip = lines.painter().layout_no_wrap(kind, theme::semibold(12.5), theme::WHITE);
+    let chip = lines.painter().layout_no_wrap(kind, theme::semibold(12.5), theme::strong());
     let (chip_rect, _) = lines.allocate_exact_size(chip.size() + vec2(20.0, 10.0), Sense::hover());
-    lines.painter().rect_filled(chip_rect, chip_rect.height() / 2.0, Color32::from_black_alpha(90));
-    lines.painter().galley(chip_rect.min + vec2(10.0, 5.0), chip, theme::WHITE);
+    let shade = Color32::from_black_alpha(if theme::current().dark { 90 } else { 20 });
+    lines.painter().rect_filled(chip_rect, chip_rect.height() / 2.0, shade);
+    lines.painter().galley(chip_rect.min + vec2(10.0, 5.0), chip, theme::strong());
 
     let corner = Rect::from_min_size(pos2(rect.right() - 84.0, rect.bottom() - 84.0), Vec2::splat(84.0));
     if play_button_corner(ui, corner, response.id.with("putar"), lit, &format!("Putar {}", link.title)) {
@@ -596,6 +587,7 @@ fn page_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
     const COVER: f32 = 220.0;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, COVER + 56.0), Sense::hover());
+    let _inks = theme::over_picture();
     let url = page.thumbnail.as_deref();
     backdrop(ui, cx, rect, url, 24);
 
@@ -614,11 +606,11 @@ fn page_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
     let kind = kind_of(&page.target, &page.subtitle);
     let details = page.subtitle.strip_prefix(&format!("{kind} \u{2022} ")).unwrap_or(&page.subtitle);
     if !details.is_empty() {
-        lines.add(parts::clamped_label(details, theme::regular(14.5), theme::WHITE.gamma_multiply(0.8), 2));
+        lines.add(parts::clamped_label(details, theme::regular(14.5), theme::strong().gamma_multiply(0.8), 2));
     }
-    lines.add(parts::clamped_label(&page.title, theme::bold(44.0), theme::WHITE, 2));
+    lines.add(parts::clamped_label(&page.title, theme::bold(44.0), theme::strong(), 2));
     lines.add(parts::plain_label(
-        RichText::new(kind).font(theme::semibold(13.5)).color(theme::WHITE.gamma_multiply(0.75)),
+        RichText::new(kind).font(theme::semibold(13.5)).color(theme::strong().gamma_multiply(0.75)),
     ));
 }
 
@@ -628,9 +620,10 @@ fn artist_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
     let width = ui.available_width();
     let height = (width * 0.36).clamp(250.0, 330.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let _inks = theme::over_picture();
     let url = page.thumbnail.as_deref();
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
-    ui.painter().rect_filled(rect, 24, theme::mix(theme::PANEL, color, 0.4));
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());
+    ui.painter().rect_filled(rect, 24, theme::mix(theme::panel(), color, 0.4));
     match url {
         Some(_) => widgets::wide_cover(ui, cx.images, rect, url, 24.0),
         None => paint::accent(ui.painter(), rect, 24, 0.5),
@@ -638,8 +631,8 @@ fn artist_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
     let painter = ui.painter();
     let lower = Rect::from_min_max(pos2(rect.left(), rect.top() + rect.height() * 0.25), rect.max);
     let corners = CornerRadius { nw: 0, ne: 0, sw: 24, se: 24 };
-    paint::fade(painter, lower, corners, theme::BG.gamma_multiply(0.92), Side::Bottom);
-    paint::fade(painter, rect, 24, theme::BG.gamma_multiply(0.55), Side::Left);
+    paint::fade(painter, lower, corners, theme::bg().gamma_multiply(0.92), Side::Bottom);
+    paint::fade(painter, rect, 24, theme::bg().gamma_multiply(0.55), Side::Left);
 
     let texts = Rect::from_min_max(rect.min + vec2(36.0, 24.0), rect.max - vec2(36.0, 30.0));
     let mut lines = ui.new_child(UiBuilder::new().max_rect(texts).layout(Layout::bottom_up(Align::Min)));
@@ -648,18 +641,18 @@ fn artist_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
     lines.add_space(12.0);
     if !page.subtitle.is_empty() {
         lines.add(parts::plain_label(
-            RichText::new(&page.subtitle).font(theme::regular(15.0)).color(theme::WHITE.gamma_multiply(0.82)),
+            RichText::new(&page.subtitle).font(theme::regular(15.0)).color(theme::strong().gamma_multiply(0.82)),
         ));
     }
-    lines.add(parts::clamped_label(&page.title, theme::bold(56.0), theme::WHITE, 1));
+    lines.add(parts::clamped_label(&page.title, theme::bold(56.0), theme::strong(), 1));
 }
 
 /// Latar berwarna dari sampul kabur di `rect`, memudar ke warna lembar di
 /// bawahnya.
 fn backdrop(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, url: Option<&str>, radius: u8) {
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, theme::mix(theme::PANEL, color, 0.42));
+    painter.rect_filled(rect, radius, theme::mix(theme::panel(), color, 0.42));
     match url.and_then(|url| cx.images.blurred(url)) {
         Some(blurred) => {
             let tint = Color32::WHITE.gamma_multiply(0.7 * blurred.opacity);
@@ -668,8 +661,8 @@ fn backdrop(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, url: Option<&str>, radius:
         None if url.is_none() => paint::accent(painter, rect, radius, 0.4),
         None => {}
     }
-    paint::fade(painter, rect, radius, theme::BG.gamma_multiply(0.5), Side::Bottom);
-    paint::fade(painter, rect, radius, theme::BG.gamma_multiply(0.35), Side::Left);
+    paint::fade(painter, rect, radius, theme::bg().gamma_multiply(0.5), Side::Bottom);
+    paint::fade(painter, rect, radius, theme::bg().gamma_multiply(0.35), Side::Left);
 }
 
 /// Koleksi: pustaka YouTube Music kalau sudah masuk dengan akun Google, lalu
@@ -837,7 +830,7 @@ fn account_prompt(ui: &mut Ui, cx: &mut Cx<'_>, account: &AccountState) {
     };
     ui.horizontal(|ui| {
         ui.add_space(INSET);
-        ui.add(Label::new(RichText::new(text).font(theme::regular(13.5)).color(theme::MUTED)).wrap());
+        ui.add(Label::new(RichText::new(text).font(theme::regular(13.5)).color(theme::muted())).wrap());
     });
     ui.add_space(10.0);
     ui.horizontal(|ui| {
@@ -848,14 +841,14 @@ fn account_prompt(ui: &mut Ui, cx: &mut Cx<'_>, account: &AccountState) {
     });
 }
 
-/// Kepala halaman Koleksi: bidang pink redup, jumlah isinya, dan tombol untuk
+/// Kepala halaman Koleksi: bidang aksen redup, jumlah isinya, dan tombol untuk
 /// memutar semua lagu yang disukai.
 fn library_header(ui: &mut Ui, cx: &mut Cx<'_>) {
     let library = cx.library;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 210.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 24, theme::SURFACE);
+    painter.rect_filled(rect, 24, theme::surface());
     paint::accent(painter, rect, 24, 0.3);
 
     let artists = library.saved.iter().filter(|link| matches!(link.target, Target::Artist(_))).count();
@@ -879,495 +872,8 @@ fn library_header(ui: &mut Ui, cx: &mut Cx<'_>) {
     }
     if !summary.is_empty() {
         lines.add(parts::plain_label(
-            RichText::new(summary.join(", ")).font(theme::regular(15.0)).color(theme::WHITE.gamma_multiply(0.82)),
+            RichText::new(summary.join(", ")).font(theme::regular(15.0)).color(theme::strong().gamma_multiply(0.82)),
         ));
     }
-    lines.add(parts::plain_label(RichText::new("Koleksi").font(theme::bold(48.0)).color(theme::WHITE)));
-}
-
-/// Lagu yang sedang diputar: sampul besar di atas latar warna sampulnya, dan
-/// di sampingnya liriknya atau antreannya.
-fn playing(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>) {
-    let Some(song) = cx.playing().cloned() else {
-        return parts::notice(ui, NOTHING_PLAYING, None, false);
-    };
-    let queue = content.queue;
-    let area = ui.max_rect();
-    let url = song.thumbnail.as_deref();
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
-
-    // Latar: sampul kabur memenuhi lembar isi.
-    let painter = ui.painter();
-    painter.rect_filled(area, 18, theme::mix(theme::PANEL, color, 0.4));
-    if let Some(blurred) = url.and_then(|url| cx.images.blurred(url)) {
-        let tint = Color32::WHITE.gamma_multiply(0.6 * blurred.opacity);
-        paint::texture(painter, area, 18, blurred.id, paint::WHOLE, tint);
-    }
-    painter.rect_filled(area, 18, Color32::from_black_alpha(70));
-    paint::fade(painter, area, 18, theme::BG.gamma_multiply(0.7), Side::Bottom);
-
-    // Baris yang ditandai: urutan dari pemutar, selama lagunya memang cocok
-    // dengan antrean yang kita pegang.
-    let current =
-        Some(cx.player.index).filter(|&index| queue.get(index).is_some_and(|queued| queued.video_id == song.video_id));
-
-    let inner = area.shrink2(vec2(36.0, 30.0));
-    let wide = inner.width() >= 680.0;
-    let side = if wide {
-        (inner.height() - 150.0).min(inner.width() * 0.42).clamp(170.0, 420.0)
-    } else {
-        (inner.width() * 0.32).clamp(120.0, 180.0)
-    };
-    let cover = Rect::from_min_size(inner.min + vec2(0.0, 4.0), Vec2::splat(side));
-    paint::glow(ui.painter(), cover, widgets::radius_of(cover, CoverShape::Square), color.gamma_multiply(0.55), 60);
-    widgets::cover(ui, cx.images, cover, url, CoverShape::Square);
-
-    let texts = if wide {
-        Rect::from_min_max(pos2(cover.left(), cover.bottom() + 22.0), pos2(cover.right(), inner.bottom()))
-    } else {
-        Rect::from_min_max(pos2(cover.right() + 24.0, cover.top()), pos2(inner.right(), cover.bottom()))
-    };
-    let mut lines = parts::column(ui, texts, Align::Min);
-    lines.spacing_mut().item_spacing.y = 6.0;
-    lines.add(parts::clamped_label(&song.title, theme::bold(28.0), theme::WHITE, 2));
-    // Nama penyanyi dan album membuka halamannya.
-    parts::artist_links(&mut lines, cx.actions, &song, theme::semibold(16.0), theme::WHITE.gamma_multiply(0.82));
-    if let Some(album) = &song.album {
-        let (font, color) = (theme::regular(14.0), theme::WHITE.gamma_multiply(0.6));
-        match &album.browse_id {
-            Some(id) => {
-                let link = parts::link_label(&mut lines, &album.name, font, color);
-                link.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("Buka album {}", album.name)));
-                if link.clicked() {
-                    cx.actions.push(Action::Go(Route::Page(Target::Album(id.clone()))));
-                }
-            }
-            None => {
-                lines.add(parts::clamped_label(&album.name, font, color, 1));
-            }
-        }
-    }
-
-    // Lirik atau antrean di panel tembus pandang.
-    let panel = if wide {
-        Rect::from_min_max(pos2(cover.right() + 36.0, inner.top()), inner.max)
-    } else {
-        Rect::from_min_max(pos2(inner.left(), cover.bottom() + 24.0), inner.max)
-    };
-    if panel.width() < 200.0 || panel.height() < 120.0 {
-        return;
-    }
-    ui.painter().rect_filled(panel, 20, Color32::from_black_alpha(80));
-    let inside = panel.shrink2(vec2(14.0, 12.0));
-    let tabs_rect = Rect::from_min_size(inside.min, vec2(inside.width(), 38.0));
-    let mut tabs = ui.new_child(UiBuilder::new().max_rect(tabs_rect).layout(Layout::left_to_right(Align::Center)));
-    tabs.spacing_mut().item_spacing.x = 8.0;
-    for (beside, label) in [(Beside::Lyrics, "Lirik"), (Beside::Queue, "Antrean")] {
-        if tab(&mut tabs, label, state.beside == beside).clicked() && state.beside != beside {
-            state.beside = beside;
-            state.beside_since = ui.input(|input| input.time);
-        }
-    }
-    // Isi tab yang baru dipilih memudar masuk sambil naik sedikit.
-    let shown = crate::gerak::progress(ui.ctx(), state.beside_since, crate::gerak::PAGE);
-    let body = Rect::from_min_max(pos2(inside.left(), tabs_rect.bottom() + 10.0), inside.max);
-    let lifted = body.translate(vec2(0.0, (1.0 - shown) * 10.0));
-    let mut body_ui = ui.new_child(UiBuilder::new().max_rect(lifted).layout(Layout::top_down(Align::Min)));
-    body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
-    body_ui.set_opacity(shown);
-    match state.beside {
-        Beside::Lyrics => lyrics_view(&mut body_ui, state, cx, &song, content.lyrics),
-        Beside::Queue => {
-            ScrollArea::vertical().id_salt("antrean").auto_shrink([false, false]).show(&mut body_ui, |ui| {
-                ui.set_width(ui.available_width());
-                // Lagu sesudah lagu yang diputar bisa dihapus sekaligus.
-                let upcoming = current.map_or(0, |current| queue.len().saturating_sub(current + 1));
-                if upcoming > 0 {
-                    ui.horizontal(|ui| {
-                        ui.add_space(parts::INSET);
-                        let text = format!("{upcoming} lagu lagi");
-                        ui.add(parts::plain_label(RichText::new(text).font(theme::regular(13.0)).color(theme::MUTED)));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let clear = widgets::pill_button(
-                                ui,
-                                None,
-                                "Hapus lagu berikutnya",
-                                "Hapus lagu berikutnya dari antrean",
-                                PillLook::Quiet,
-                            );
-                            if clear.clicked() {
-                                cx.actions.push(Action::ClearUpcoming);
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                }
-                // Klik sebuah lagu pindah ke lagu itu tanpa mengganti antrean.
-                let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
-                for (index, queued) in queue.iter().enumerate() {
-                    let is_current = current == Some(index);
-                    if parts::song_row(ui, cx, index, queued, Lead::Cover, is_current, Some(index)).clicked() {
-                        cx.actions.push(Action::JumpTo(index));
-                    }
-                }
-                ui.spacing_mut().item_spacing.y = spacing;
-            });
-        }
-    }
-}
-
-/// Alamat kode sumber dan rilis aplikasi.
-const REPOSITORY: &str = "https://github.com/mihdan15/bftx-musik";
-
-/// Halaman Pengaturan: pemutaran, jendela, tempat data, dan keterangan
-/// aplikasi.
-fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
-    let settings = content.settings;
-    scrolled(ui, ("pengaturan", ""), |ui| {
-        ui.add(parts::plain_label(RichText::new("Pengaturan").font(theme::bold(34.0)).color(theme::WHITE)));
-        ui.add_space(14.0);
-
-        parts::section_title(ui, "Akun Google");
-        ui.add_space(4.0);
-        account_settings(ui, cx, content.account);
-        ui.add_space(26.0);
-
-        parts::section_title(ui, "Pemutaran");
-        ui.add_space(4.0);
-        let autoplay = widgets::switch_row(
-            ui,
-            "Putar lagu serupa setelah antrean habis",
-            "Lagu serupa diambil dari radio YouTube Music untuk lagu terakhir di antrean. Tidak berlaku selama antrean diulang.",
-            settings.autoplay,
-        );
-        if autoplay.clicked() {
-            cx.actions.push(Action::SetAutoplay(!settings.autoplay));
-        }
-        ui.add_space(8.0);
-        let normalize = widgets::switch_row(
-            ui,
-            "Samakan kekerasan suara",
-            "Lagu yang lebih nyaring dari acuan YouTube dipelankan, jadi pindah lagu tidak tiba-tiba lebih keras.",
-            settings.normalize,
-        );
-        if normalize.clicked() {
-            cx.actions.push(Action::SetNormalize(!settings.normalize));
-        }
-
-        ui.add_space(26.0);
-        parts::section_title(ui, "Jendela");
-        ui.add_space(4.0);
-        let tray = widgets::switch_row(
-            ui,
-            "Tutup ke baki sistem",
-            "Tombol tutup menyembunyikan jendela dan musik tetap berjalan. Ikonnya ada di baki dekat jam: klik untuk membuka jendela, klik kanan untuk keluar.",
-            settings.close_to_tray,
-        );
-        if tray.clicked() {
-            cx.actions.push(Action::SetCloseToTray(!settings.close_to_tray));
-        }
-        ui.add_space(8.0);
-        let start = widgets::switch_row(
-            ui,
-            "Pintasan di menu Start",
-            "Dari pintasan ini Windows mengenali nama BFTX Musik, jadi kontrol media tidak menulis Unknown app. Berlaku setelah aplikasi dibuka lagi.",
-            content.start_menu,
-        );
-        if start.clicked() {
-            cx.actions.push(Action::SetStartMenu(!content.start_menu));
-        }
-
-        ui.add_space(26.0);
-        parts::section_title(ui, "Data");
-        ui.add_space(4.0);
-        let place = match content.data_folder {
-            Some(folder) => format!("Koleksi dan pengaturan tersimpan di {}.", folder.display()),
-            None => "Koleksi dan pengaturan tidak disimpan di komputer ini.".to_owned(),
-        };
-        ui.add(Label::new(RichText::new(place).font(theme::regular(14.0)).color(theme::MUTED)).wrap());
-        if content.data_folder.is_some() {
-            ui.add_space(10.0);
-            let open = widgets::pill_button(ui, None, "Buka folder", "Buka folder data", PillLook::Outline);
-            if open.clicked() {
-                cx.actions.push(Action::OpenDataFolder);
-            }
-        }
-
-        ui.add_space(26.0);
-        parts::section_title(ui, "Tentang");
-        ui.add_space(4.0);
-        let about = format!(
-            "BFTX Musik {}. Pemutar YouTube Music untuk desktop, bisa dipakai dengan atau tanpa akun Google. Lirik dari LRCLIB dan YouTube Music. Kode sumbernya terbuka dengan lisensi GNU GPL versi 3 atau yang lebih baru.",
-            env!("CARGO_PKG_VERSION")
-        );
-        ui.add(Label::new(RichText::new(about).font(theme::regular(14.0)).color(theme::MUTED)).wrap());
-        ui.add_space(10.0);
-        let github =
-            widgets::pill_button(ui, None, "Buka GitHub", "Buka halaman BFTX Musik di GitHub", PillLook::Outline);
-        if github.clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(REPOSITORY));
-        }
-    });
-}
-
-/// Bagian akun Google di Pengaturan: siapa yang sedang masuk dan tombol
-/// Keluar, atau penjelasan dan tombol masuk.
-fn account_settings(ui: &mut Ui, cx: &mut Cx<'_>, account: &AccountState) {
-    let note = |ui: &mut Ui, text: &str| {
-        ui.add(Label::new(RichText::new(text).font(theme::regular(14.0)).color(theme::MUTED)).wrap());
-    };
-    match account {
-        AccountState::SignedIn { account, .. } => {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                let (photo, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
-                widgets::cover(ui, cx.images, photo, account.photo.as_deref(), CoverShape::Round);
-                ui.vertical(|ui| {
-                    ui.add_space(6.0);
-                    let name = format!("Masuk sebagai {}", account.name);
-                    ui.add(parts::plain_label(RichText::new(name).font(theme::semibold(16.0)).color(theme::TEXT)));
-                    if let Some(handle) = &account.handle {
-                        ui.add(parts::plain_label(
-                            RichText::new(handle).font(theme::regular(13.5)).color(theme::MUTED),
-                        ));
-                    }
-                });
-            });
-            ui.add_space(10.0);
-            note(
-                ui,
-                "Playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music akun ini tampil di Koleksi. Keluar menghapus sesinya dari komputer ini.",
-            );
-            ui.add_space(10.0);
-            if widgets::pill_button(ui, None, "Keluar", "Keluar dari akun Google", PillLook::Outline).clicked() {
-                cx.actions.push(Action::SignOut);
-            }
-        }
-        AccountState::SigningIn => {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(theme::ACCENT));
-                note(ui, SIGNING_IN);
-            });
-        }
-        other => {
-            match other {
-                AccountState::Expired => {
-                    note(ui, SESSION_EXPIRED);
-                    ui.add_space(8.0);
-                }
-                AccountState::Failed(detail) => {
-                    note(ui, &format!("Masuk belum berhasil. {detail}"));
-                    ui.add_space(8.0);
-                }
-                _ => {}
-            }
-            note(ui, SIGN_IN_ABOUT);
-            ui.add_space(6.0);
-            note(ui, SIGN_IN_RISK);
-            ui.add_space(10.0);
-            let label = "Masuk dengan Google";
-            if widgets::pill_button(ui, None, label, label, PillLook::Primary).clicked() {
-                cx.actions.push(Action::SignIn);
-            }
-        }
-    }
-}
-
-/// Satu pilihan di atas panel samping halaman Sedang diputar.
-fn tab(ui: &mut Ui, label: &str, active: bool) -> Response {
-    const HEIGHT: f32 = 34.0;
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.0), theme::WHITE);
-    let width = galley.size().x + 32.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
-    let lit = response.hovered() || response.has_focus();
-    let painter = ui.painter();
-    let fill = match (active, lit) {
-        (true, _) => Color32::from_white_alpha(40),
-        (false, true) => Color32::from_white_alpha(18),
-        (false, false) => Color32::TRANSPARENT,
-    };
-    painter.rect_filled(rect, HEIGHT / 2.0, fill);
-    if response.has_focus() {
-        painter.rect_stroke(rect, HEIGHT / 2.0, eframe::egui::Stroke::new(1.5, theme::WHITE), StrokeKind::Inside);
-    }
-    let color = if active || lit { theme::WHITE } else { theme::WHITE.gamma_multiply(0.6) };
-    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
-    response.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-/// Lirik lagu yang sedang diputar. Liriknya diminta saat pertama kali
-/// ditampilkan.
-fn lyrics_view(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song, lyrics: Option<&Load<Option<Found>>>) {
-    let Some(lyrics) = lyrics else {
-        cx.actions.push(Action::NeedLyrics { song: song.clone(), length: cx.player.duration });
-        return parts::notice(ui, "Mencari lirik", None, true);
-    };
-    match lyrics {
-        Load::Loading => parts::notice(ui, "Mencari lirik", None, true),
-        Load::Failed { offline, detail } => {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.3).max(16.0));
-                let text = if *offline {
-                    "Tidak bisa terhubung ke LRCLIB. Periksa sambungan internet, lalu coba lagi."
-                } else {
-                    "Lirik tidak bisa dimuat."
-                };
-                ui.add(Label::new(RichText::new(text).font(theme::regular(15.0)).color(theme::MUTED)).wrap());
-                ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::FAINT));
-                ui.add_space(12.0);
-                if widgets::pill_button(ui, None, "Coba lagi", "Coba lagi", PillLook::Quiet).clicked() {
-                    cx.actions.push(Action::Retry);
-                }
-            });
-        }
-        Load::Ready(None) => parts::notice(ui, "LRCLIB dan YouTube Music belum punya lirik lagu ini.", None, false),
-        Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, .. })) => {
-            parts::notice(ui, "Lagu ini instrumental, tanpa lirik.", None, false)
-        }
-        Load::Ready(Some(Found { lyrics: Lyrics::Plain(lines), source })) => {
-            ScrollArea::vertical().id_salt(("lirik", song.video_id.as_str())).auto_shrink([false, false]).show(
-                ui,
-                |ui| {
-                    ui.set_width(ui.available_width());
-                    let note = "Lirik ini tanpa waktu, jadi tidak mengikuti lagu.";
-                    ui.label(RichText::new(note).font(theme::regular(13.0)).color(theme::WHITE.gamma_multiply(0.55)));
-                    ui.add_space(10.0);
-                    for line in lines {
-                        if line.is_empty() {
-                            ui.add_space(12.0);
-                            continue;
-                        }
-                        let text =
-                            RichText::new(line).font(theme::semibold(20.0)).color(theme::WHITE.gamma_multiply(0.85));
-                        ui.add(Label::new(text).wrap().selectable(false));
-                    }
-                    lyrics_source(ui, source);
-                },
-            );
-        }
-        Load::Ready(Some(Found { lyrics: Lyrics::Synced(lines), source })) => {
-            synced_lyrics(ui, state, cx, song, lines, source);
-        }
-    }
-}
-
-/// Langkah tombol geser lirik, dalam sepersepuluh detik.
-const SHIFT_STEP: i32 = 5;
-
-/// Lirik tersinkron: baris yang sedang dinyanyikan terang, dan daftarnya
-/// bergulir mengikutinya. Mengeklik sebuah baris melompat ke sana. Kalau
-/// liriknya tidak pas dengan lagu, tombol di bawahnya menggeser semua baris
-/// setengah detik lebih cepat atau lebih lambat.
-fn synced_lyrics(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song, lines: &[Line], source: &Source) {
-    let shift = match &state.lyrics_shift {
-        Some((id, tenths)) if *id == song.video_id => *tenths,
-        _ => 0,
-    };
-    let moved = Duration::from_millis(u64::from(shift.unsigned_abs()) * 100);
-    // Baris tampil lebih cepat: anggap lagunya sudah lebih jauh.
-    let position = if shift >= 0 { cx.player.position + moved } else { cx.player.position.saturating_sub(moved) };
-    let current = lines.iter().rposition(|line| line.at <= position);
-    if cx.player.status == Status::Playing
-        && let Some(next) = lines.get(current.map_or(0, |index| index + 1))
-    {
-        let wait = next.at.saturating_sub(position).max(Duration::from_millis(40));
-        ui.ctx().request_repaint_after(wait);
-    }
-
-    // Baris terakhir sesudah lagu selesai: waktunya dibuat untuk versi lagu
-    // yang lebih panjang.
-    let other_version =
-        cx.player.duration.zip(lines.last()).is_some_and(|(length, last)| last.at > length + Duration::from_secs(2));
-
-    ScrollArea::vertical().id_salt(("lirik", song.video_id.as_str())).auto_shrink([false, false]).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 10.0;
-        ui.add_space(8.0);
-        if other_version {
-            let note = "Waktu lirik ini dibuat untuk versi lagu yang lebih panjang, jadi barisnya bisa tidak pas. Geser waktunya dengan tombol di bawah lirik.";
-            let text = RichText::new(note).font(theme::regular(13.0)).color(theme::WHITE.gamma_multiply(0.6));
-            ui.add(Label::new(text).wrap());
-        }
-        for (index, line) in lines.iter().enumerate() {
-            if line.text.is_empty() {
-                ui.add_space(14.0);
-                continue;
-            }
-            let color = match current {
-                Some(now) if now == index => theme::WHITE,
-                Some(now) if index < now => theme::WHITE.gamma_multiply(0.5),
-                _ => theme::WHITE.gamma_multiply(0.32),
-            };
-            let text = RichText::new(&line.text).font(theme::bold(24.0)).color(color);
-            let response = ui.add(Label::new(text).wrap().selectable(false).sense(Sense::click()));
-            if response.hovered() && Some(index) != current {
-                ui.painter().rect_stroke(
-                    response.rect.expand(4.0),
-                    8,
-                    eframe::egui::Stroke::new(1.0, Color32::from_white_alpha(40)),
-                    StrokeKind::Outside,
-                );
-            }
-            if Some(index) == current {
-                let seen = state.lyrics_line.as_ref().is_some_and(|(id, at)| *id == song.video_id && *at == index);
-                if !seen {
-                    response.scroll_to_me(Some(Align::Center));
-                    state.lyrics_line = Some((song.video_id.clone(), index));
-                }
-            }
-            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                // Lompat ke saat baris itu tampil, dengan geserannya.
-                let target = if shift >= 0 { line.at.saturating_sub(moved) } else { line.at + moved };
-                cx.actions.push(Action::Seek(target));
-            }
-        }
-        lyrics_source(ui, source);
-        lyrics_shifter(ui, state, song, shift);
-    });
-}
-
-/// Tombol untuk menggeser waktu lirik, dan geseran yang sedang dipakai.
-fn lyrics_shifter(ui: &mut Ui, state: &mut ViewState, song: &Song, shift: i32) {
-    let seconds = |tenths: i32| format!("{},{}", tenths.abs() / 10, tenths.abs() % 10);
-    let note = match shift {
-        0 => "Kalau lirik tidak pas dengan lagu, geser waktunya:".to_owned(),
-        shift if shift > 0 => format!("Lirik digeser {} detik lebih cepat.", seconds(shift)),
-        shift => format!("Lirik digeser {} detik lebih lambat.", seconds(shift)),
-    };
-    ui.label(RichText::new(note).font(theme::regular(12.5)).color(theme::WHITE.gamma_multiply(0.45)));
-    ui.add_space(6.0);
-    let mut changed = None;
-    ui.horizontal(|ui| {
-        let earlier = "Tampilkan lirik setengah detik lebih cepat";
-        if widgets::pill_button(ui, None, "Lebih cepat", earlier, PillLook::Quiet).clicked() {
-            changed = Some(shift + SHIFT_STEP);
-        }
-        let later = "Tampilkan lirik setengah detik lebih lambat";
-        if widgets::pill_button(ui, None, "Lebih lambat", later, PillLook::Quiet).clicked() {
-            changed = Some(shift - SHIFT_STEP);
-        }
-        if shift != 0
-            && widgets::pill_button(ui, None, "Kembalikan", "Kembalikan waktu lirik", PillLook::Quiet).clicked()
-        {
-            changed = Some(0);
-        }
-    });
-    if let Some(tenths) = changed {
-        state.lyrics_shift = Some((song.video_id.clone(), tenths.clamp(-100, 100)));
-        state.lyrics_line = None;
-    }
-    ui.add_space(12.0);
-}
-
-/// Sumber lirik, di bawah lirik.
-fn lyrics_source(ui: &mut Ui, source: &Source) {
-    let text = match source {
-        Source::Lrclib => "Lirik dari LRCLIB".to_owned(),
-        Source::YouTube { credit: Some(credit) } => format!("Lirik dari YouTube Music. {credit}"),
-        Source::YouTube { credit: None } => "Lirik dari YouTube Music".to_owned(),
-    };
-    ui.add_space(24.0);
-    ui.label(RichText::new(text).font(theme::regular(12.5)).color(theme::WHITE.gamma_multiply(0.45)));
-    ui.add_space(12.0);
+    lines.add(parts::plain_label(RichText::new("Koleksi").font(theme::bold(48.0)).color(theme::strong())));
 }

@@ -1,45 +1,206 @@
-//! Tampilan BFTX Musik: warna, huruf, gaya dasar egui, dan ikon jendela.
+//! Tampilan BFTX Musik: warna tema yang dipakai, huruf, gaya dasar egui, dan
+//! ikon jendela.
 //!
-//! Warnanya gelap dengan satu warna aksen, pink, tanpa gradasi. Hurufnya Plus
-//! Jakarta Sans, sama dengan aplikasi BFTX lain.
+//! Daftar tema dan perhitungannya ada di [`bftx_musik_core::palette`],
+//! supaya sama dengan versi Android. Di sini warnanya diambil lewat fungsi
+//! seperti [`accent`] dan [`panel`], yang selalu memberi warna tema yang
+//! sedang dipakai. Hurufnya Plus Jakarta Sans, sama dengan aplikasi BFTX
+//! lain.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
+use bftx_musik_core::palette::{self, Palette, Rgb};
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals, vec2,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id, Stroke, TextStyle, Visuals, vec2,
 };
+
+use crate::gerak;
+
+/// Warna ikon aplikasi. Tidak ikut berganti dengan tema.
+const PINK: Color32 = Color32::from_rgb(0xEC, 0x48, 0x99);
+/// Tulisan dan ikon di atas gambar yang digelapkan, sama di semua tema.
+pub const WHITE: Color32 = Color32::WHITE;
+
+thread_local! {
+    /// Warna yang sedang dipakai menggambar. Jendela digambar di satu utas,
+    /// jadi cukup satu untuk tiap utas.
+    static CURRENT: Cell<Palette> = Cell::new(palette::resolve(palette::DEFAULT, None, None));
+    /// Warna tema jendela, tanpa warna sementara dari [`Inks`].
+    static WINDOW: Cell<Palette> = Cell::new(palette::resolve(palette::DEFAULT, None, None));
+}
+
+/// Warna sRGB untuk egui.
+pub fn rgb([red, green, blue]: Rgb) -> Color32 {
+    Color32::from_rgb(red, green, blue)
+}
+
+/// Semua warna yang sedang dipakai.
+pub fn current() -> Palette {
+    CURRENT.get()
+}
 
 /// Warna aksen: tombol utama, lagu yang sedang diputar, batang posisi, tanda
 /// hati, dan cahaya di bawah tombol.
-pub const PINK: Color32 = Color32::from_rgb(0xEC, 0x48, 0x99);
-pub const WHITE: Color32 = Color32::WHITE;
+pub fn accent() -> Color32 {
+    rgb(current().accent)
+}
+
+/// Tulisan dan ikon di atas warna aksen.
+pub fn on_accent() -> Color32 {
+    rgb(current().on_accent)
+}
+
+/// Warna aksen yang terbaca sebagai tulisan: tepi kolom cari yang sedang
+/// dipakai, judul lagu yang sedang diputar, dan nama aplikasi.
+pub fn accent_text() -> Color32 {
+    rgb(current().accent_text)
+}
 
 /// Latar jendela: bilah atas, sisi kiri, dan bilah pemutar.
-pub const BG: Color32 = Color32::from_rgb(0x06, 0x08, 0x17);
+pub fn bg() -> Color32 {
+    rgb(current().bg)
+}
+
 /// Lembar isi di tengah jendela.
-pub const PANEL: Color32 = Color32::from_rgb(0x0D, 0x10, 0x27);
-/// Permukaan yang terangkat: kolom cari, kartu yang ditunjuk, dan sampul yang
-/// belum dimuat.
-pub const SURFACE: Color32 = Color32::from_rgb(0x17, 0x1B, 0x3B);
+pub fn panel() -> Color32 {
+    rgb(current().panel)
+}
+
+/// Permukaan yang terangkat: kolom cari, menu, dan sampul yang belum dimuat.
+pub fn surface() -> Color32 {
+    rgb(current().surface)
+}
+
 /// Permukaan terangkat saat ditunjuk.
-pub const SURFACE_HIGH: Color32 = Color32::from_rgb(0x22, 0x27, 0x52);
+pub fn surface_high() -> Color32 {
+    rgb(current().surface_high)
+}
+
 /// Garis tipis pemisah.
-pub const LINE: Color32 = Color32::from_rgb(0x1C, 0x21, 0x46);
+pub fn line() -> Color32 {
+    rgb(current().line)
+}
+
+/// Tulisan paling jelas: judul halaman, tombol, dan baris yang ditunjuk.
+pub fn strong() -> Color32 {
+    rgb(current().strong)
+}
 
 /// Teks utama.
-pub const TEXT: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xFF);
+pub fn text() -> Color32 {
+    rgb(current().text)
+}
+
 /// Teks sekunder: penyanyi, keterangan, waktu.
-pub const MUTED: Color32 = Color32::from_rgb(0xA3, 0xAA, 0xCF);
+pub fn muted() -> Color32 {
+    rgb(current().muted)
+}
+
 /// Teks paling redup: petunjuk di kolom cari dan nomor urut.
-pub const FAINT: Color32 = Color32::from_rgb(0x67, 0x6F, 0x98);
-/// Pink muda yang terbaca sebagai teks di atas latar gelap: tepi kolom cari
-/// yang sedang dipakai, judul lagu yang sedang diputar, dan nama aplikasi.
-pub const ACCENT: Color32 = Color32::from_rgb(0xF9, 0xA8, 0xD4);
+pub fn faint() -> Color32 {
+    rgb(current().faint)
+}
+
 /// Teks peringatan.
-pub const WARN: Color32 = Color32::from_rgb(0xFF, 0xA8, 0xB8);
+pub fn warn() -> Color32 {
+    rgb(current().warn)
+}
+
 /// Tombol tutup jendela saat ditunjuk.
-pub const DANGER: Color32 = Color32::from_rgb(0xE5, 0x3E, 0x52);
+pub fn danger() -> Color32 {
+    rgb(current().danger)
+}
+
+/// Selubung tipis untuk kendali yang ditunjuk: putih tembus pandang di tema
+/// gelap, hitam tembus pandang di tema terang.
+pub fn veil(alpha: u8) -> Color32 {
+    if current().dark { Color32::from_white_alpha(alpha) } else { Color32::from_black_alpha(alpha) }
+}
+
+/// Bayangan hitam di bawah menu dan dialog yang melayang. Di tema terang
+/// bayangannya lebih samar.
+pub fn shadow(alpha: u8) -> Color32 {
+    let strength = if current().dark { 1.0 } else { 0.4 };
+    Color32::from_black_alpha((f32::from(alpha) * strength) as u8)
+}
+
+/// Latar `fill` untuk isi yang digambar di atas bidang yang dicat sendiri,
+/// supaya tepi daftar yang bisa digulung memudar ke warna yang benar.
+pub fn on_fill(fill: Color32) -> egui::UiStackInfo {
+    egui::UiStackInfo::new(egui::UiKind::Frame).with_frame(egui::Frame::new().fill(fill))
+}
+
+/// Warna sementara untuk sebagian isi. Warna sebelumnya kembali saat nilai
+/// ini dilepas.
+#[must_use = "warnanya langsung kembali kalau nilai ini tidak dipegang"]
+pub struct Inks(Palette);
+
+impl Drop for Inks {
+    fn drop(&mut self) {
+        CURRENT.set(self.0);
+    }
+}
+
+fn swapped(palette: Palette) -> Inks {
+    Inks(CURRENT.replace(palette))
+}
+
+/// Warna untuk isi di atas foto atau sampul: tulisannya terang juga di tema
+/// terang.
+pub fn over_picture() -> Inks {
+    swapped(current().over_picture())
+}
+
+/// Warna untuk isi di atas bidang aksen, seperti baris lagu yang sedang
+/// diputar.
+pub fn over_accent() -> Inks {
+    swapped(current().over_accent())
+}
+
+/// Warna tema jendela, untuk menu yang melayang. Menunya bisa dibuka dari
+/// isi di atas gambar, yang sedang memakai [`over_picture`].
+pub fn floating() -> Inks {
+    swapped(WINDOW.get())
+}
+
+/// Warna sebuah tema untuk menggambar contohnya.
+pub fn preview(palette: Palette) -> Inks {
+    swapped(palette)
+}
+
+/// Pergantian tema yang sedang berjalan.
+#[derive(Clone, Copy)]
+struct Turn {
+    from: Palette,
+    to: Palette,
+    since: f64,
+}
+
+/// Memakai warna `target` mulai bingkai ini. Tema yang berganti berpindah
+/// perlahan, kecuali di bingkai pertama jendela.
+pub fn follow(ctx: &egui::Context, target: Palette) {
+    let id = Id::unique("bftx-musik-tema");
+    let before = ctx.data(|data| data.get_temp::<Turn>(id));
+    let turn = match before {
+        Some(turn) if turn.to == target => turn,
+        Some(_) => Turn { from: current(), to: target, since: ctx.input(|input| input.time) },
+        None => Turn { from: target, to: target, since: f64::NEG_INFINITY },
+    };
+    ctx.data_mut(|data| data.insert_temp(id, turn));
+    let done = gerak::linear(ctx, turn.since, gerak::THEME);
+    let palette = if done >= 1.0 { turn.to } else { turn.from.mix(turn.to, done) };
+    if before.is_none() || palette != current() {
+        use_everywhere(palette);
+        restyle(ctx);
+    }
+}
+
+fn use_everywhere(palette: Palette) {
+    CURRENT.set(palette);
+    WINDOW.set(palette);
+}
 
 const REGULAR: &str = "jakarta";
 const SEMIBOLD: &str = "jakarta-semibold";
@@ -76,12 +237,18 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 /// Memasang huruf dan gaya BFTX. Dipanggil sekali sebelum bingkai pertama.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    // Tampilannya selalu gelap, apa pun tema sistem. Gaya yang sama dipasang
-    // untuk kedua tema egui supaya tidak ada jalur yang memakai gaya bawaan.
+    // Warnanya menurut tema pilihan pengguna, bukan tema sistem.
     ctx.set_theme(egui::ThemePreference::Dark);
+    use_everywhere(palette::resolve(palette::DEFAULT, None, None));
+    restyle(ctx);
+}
+
+/// Memasang gaya dengan warna yang sedang dipakai. Gaya yang sama dipasang
+/// untuk kedua tema egui supaya tidak ada jalur yang memakai gaya bawaan.
+fn restyle(ctx: &egui::Context) {
     ctx.all_styles_mut(style);
     // Animasi bawaan egui ikut dimatikan kalau Windows mematikan animasi.
-    if !crate::gerak::enabled() {
+    if !gerak::enabled() {
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
     }
 }
@@ -169,19 +336,20 @@ fn style(style: &mut egui::Style) {
     // Teks tidak bisa diblok, supaya klik pada judul lagu sampai ke barisnya.
     style.interaction.selectable_labels = false;
 
-    style.visuals = Visuals::dark();
+    style.visuals = if current().dark { Visuals::dark() } else { Visuals::light() };
     let visuals = &mut style.visuals;
-    visuals.panel_fill = BG;
-    visuals.window_fill = SURFACE;
-    visuals.window_stroke = Stroke::new(1.0, LINE);
-    visuals.extreme_bg_color = SURFACE;
-    visuals.faint_bg_color = SURFACE;
-    visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = PINK.gamma_multiply(0.45);
-    visuals.selection.stroke = Stroke::new(1.5, ACCENT);
-    visuals.hyperlink_color = ACCENT;
-    visuals.warn_fg_color = WARN;
-    visuals.error_fg_color = WARN;
+    visuals.panel_fill = bg();
+    visuals.window_fill = surface();
+    visuals.window_stroke = Stroke::new(1.0, line());
+    visuals.extreme_bg_color = surface();
+    visuals.faint_bg_color = surface();
+    visuals.override_text_color = Some(text());
+    visuals.selection.bg_fill = accent().gamma_multiply(0.45);
+    visuals.selection.stroke = Stroke::new(1.5, accent_text());
+    visuals.hyperlink_color = accent_text();
+    visuals.text_cursor.stroke = Stroke::new(2.0, accent_text());
+    visuals.warn_fg_color = warn();
+    visuals.error_fg_color = warn();
 
     let radius = CornerRadius::same(12);
     for widget in [
@@ -193,21 +361,21 @@ fn style(style: &mut egui::Style) {
     ] {
         widget.corner_radius = radius;
     }
-    visuals.widgets.noninteractive.bg_fill = PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, MUTED);
-    visuals.widgets.inactive.bg_fill = SURFACE;
-    visuals.widgets.inactive.weak_bg_fill = SURFACE;
+    visuals.widgets.noninteractive.bg_fill = panel();
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, line());
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, muted());
+    visuals.widgets.inactive.bg_fill = surface();
+    visuals.widgets.inactive.weak_bg_fill = surface();
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    visuals.widgets.hovered.bg_fill = SURFACE_HIGH;
-    visuals.widgets.hovered.weak_bg_fill = SURFACE_HIGH;
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, text());
+    visuals.widgets.hovered.bg_fill = surface_high();
+    visuals.widgets.hovered.weak_bg_fill = surface_high();
     visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, WHITE);
-    visuals.widgets.active.bg_fill = SURFACE_HIGH;
-    visuals.widgets.active.weak_bg_fill = SURFACE_HIGH;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, WHITE);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, strong());
+    visuals.widgets.active.bg_fill = surface_high();
+    visuals.widgets.active.weak_bg_fill = surface_high();
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent_text());
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, strong());
 }
 
 #[cfg(test)]
@@ -236,5 +404,33 @@ mod tests {
         assert_eq!(mix(PINK, WHITE, 0.0), PINK);
         assert_eq!(mix(PINK, WHITE, 1.0), WHITE);
         assert_eq!(mix(PINK, WHITE, -3.0), PINK);
+    }
+
+    #[test]
+    fn borrowed_inks_are_given_back() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        assert_eq!(accent(), PINK, "aksen bawaan sewarna ikon");
+        let light = palette::resolve("terang", None, None);
+        follow(&ctx, light);
+        assert_eq!(current(), light, "tema pertama langsung dipakai");
+        assert_eq!(veil(20), Color32::from_black_alpha(20));
+        {
+            let _inks = over_picture();
+            assert_eq!(strong(), WHITE);
+            assert_eq!(veil(20), Color32::from_white_alpha(20));
+            {
+                let _inks = over_accent();
+                assert_eq!(accent(), rgb(light.on_accent));
+            }
+            {
+                let _inks = floating();
+                assert_eq!(current(), light, "menu melayang memakai warna tema");
+            }
+            assert_eq!(strong(), WHITE);
+            assert_eq!(accent(), rgb(light.accent));
+        }
+        assert_eq!(current(), light);
+        assert_eq!(ctx.global_style().visuals.panel_fill, bg(), "gaya egui ikut berganti");
     }
 }

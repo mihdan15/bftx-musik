@@ -9,14 +9,18 @@
 //! media Windows, dan ikon baki, dijalankan di [`eframe::App::logic`]. Bagian
 //! itu tetap jalan selama jendelanya disembunyikan ke baki.
 
+mod explore;
 mod gerak;
 pub mod identity;
 pub mod images;
 pub mod login;
 pub mod media;
+mod mini;
 mod pages;
 mod paint;
 mod parts;
+mod playing;
+mod settings;
 pub mod store;
 pub mod theme;
 pub mod tray;
@@ -28,13 +32,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bftx_musik_core::account::Session;
 use bftx_musik_core::lyrics::Found;
-use bftx_musik_core::model::{Account, AccountLibrary, Link, Page, SearchKind, Shelf, Song, Target};
+use bftx_musik_core::model::{Account, AccountLibrary, Explore, Link, Mood, Page, SearchKind, Shelf, Song, Target};
 use bftx_musik_core::player::{Player, Snapshot, Status};
-use bftx_musik_core::{Engine, Error};
+use bftx_musik_core::translate::Translation;
+use bftx_musik_core::{Engine, Error, equalizer, palette, update};
 use eframe::egui;
 use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
@@ -44,7 +49,8 @@ use crate::media::{Command, MediaControls};
 use crate::store::{Library, SavedAccount, Session as LastSession, Settings, Store};
 use crate::tray::{Tray, TrayCommand};
 use crate::view::{
-    AccountState, Action, Content, Load, Route, SearchResults, SleepChoice, SleepShown, ViewState, WindowAction,
+    AccountState, Action, Content, Load, Route, SearchResults, Setting, SleepChoice, SleepShown, UpdateState,
+    ViewState, WindowAction,
 };
 
 /// Nama aplikasi, dipakai untuk judul jendela.
@@ -128,8 +134,13 @@ pub fn run() -> eframe::Result {
 const PAGES_KEPT: usize = 24;
 /// Panjang riwayat untuk tombol kembali.
 const HISTORY_KEPT: usize = 60;
-/// Lirik yang diingat, untuk lagu-lagu terakhir.
+/// Lirik yang diingat, untuk lagu-lagu terakhir. Terjemahan dan bacaan
+/// Latinnya masing-masing sebanyak ini juga.
 const LYRICS_KEPT: usize = 40;
+/// Halaman suasana yang diingat.
+const MOODS_KEPT: usize = 24;
+/// Versi baru dicari sesering ini.
+const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Pengaturan yang berubah disimpan setelah tidak berubah selama ini.
 const SETTINGS_SETTLE: Duration = Duration::from_secs(2);
 /// Saran pencarian diminta setelah pengetikan berhenti selama ini.
@@ -174,6 +185,21 @@ enum Request {
         radio: u64,
         song: Song,
     },
+    Explore,
+    Mood(Mood),
+    /// Terjemahan baris-baris lirik `lines` ke bahasa `to`.
+    Translate {
+        video_id: String,
+        to: String,
+        lines: Vec<String>,
+    },
+    /// Bacaan Latin baris-baris lirik `lines`.
+    Latin {
+        video_id: String,
+        lines: Vec<String>,
+    },
+    /// Nomor versi terbaru aplikasi.
+    Update,
 }
 
 /// Hasil jendela masuk Google, setelah sesinya diperiksa ke YouTube.
@@ -194,6 +220,11 @@ enum Arrival {
     SignIn(SignedIn),
     Suggest { text: String, found: Vec<String> },
     Radio { radio: u64, song: Song, songs: Result<Vec<Song>, Error> },
+    Explore(Load<Explore>),
+    Mood { params: String, shelves: Load<Vec<Shelf>> },
+    Translate { video_id: String, to: String, found: Load<Translation> },
+    Latin { video_id: String, found: Load<Vec<Option<String>>> },
+    Update(Result<String, Error>),
 }
 
 impl Request {
@@ -228,6 +259,20 @@ impl Request {
                 let songs = engine.radio(&song.video_id);
                 Arrival::Radio { radio, song, songs }
             }
+            Request::Explore => Arrival::Explore(loaded(engine.explore())),
+            Request::Mood(mood) => {
+                let shelves = loaded(engine.mood(&mood));
+                Arrival::Mood { params: mood.params, shelves }
+            }
+            Request::Translate { video_id, to, lines } => {
+                let found = translated(engine.translate_lyrics(&lines, &to));
+                Arrival::Translate { video_id, to, found }
+            }
+            Request::Latin { video_id, lines } => {
+                let found = translated(engine.romanize_lyrics(&lines));
+                Arrival::Latin { video_id, found }
+            }
+            Request::Update => Arrival::Update(engine.latest_version()),
         }
     }
 
@@ -247,6 +292,11 @@ impl Request {
             Request::Radio { radio, song } => {
                 Arrival::Radio { radio, song, songs: Err(Error::Network(detail.to_owned())) }
             }
+            Request::Explore => Arrival::Explore(failed(detail)),
+            Request::Mood(mood) => Arrival::Mood { params: mood.params, shelves: failed(detail) },
+            Request::Translate { video_id, to, .. } => Arrival::Translate { video_id, to, found: failed(detail) },
+            Request::Latin { video_id, .. } => Arrival::Latin { video_id, found: failed(detail) },
+            Request::Update => Arrival::Update(Err(Error::Network(detail.to_owned()))),
         }
     }
 }
@@ -278,6 +328,33 @@ fn loaded<T>(outcome: Result<T, Error>) -> Load<T> {
 
 fn failed<T>(detail: &str) -> Load<T> {
     Load::Failed { offline: false, detail: detail.to_owned() }
+}
+
+/// Seperti [`loaded`] untuk Google Terjemahan, dengan keterangan yang bisa
+/// ditampilkan di atas lirik.
+fn translated<T>(outcome: Result<T, Error>) -> Load<T> {
+    let detail = match &outcome {
+        Err(Error::Status { code: 429, .. }) => {
+            "Google Terjemahan sedang menolak permintaan. Coba lagi beberapa menit lagi."
+        }
+        Err(Error::Network(_)) | Ok(_) => return loaded(outcome),
+        Err(_) => "Google Terjemahan tidak memberi jawaban yang bisa dibaca.",
+    };
+    failed(detail)
+}
+
+/// Detik sejak 1970 menurut jam komputer.
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+/// Lama sampai versi baru perlu dicari lagi, kalau terakhir dicari pada detik
+/// `checked`. Jam komputer yang mundur dianggap sudah waktunya.
+fn until_update_check(checked: Option<u64>, now: u64) -> Duration {
+    match checked.and_then(|checked| now.checked_sub(checked)) {
+        Some(since) => UPDATE_EVERY.saturating_sub(Duration::from_secs(since)),
+        None => Duration::ZERO,
+    }
 }
 
 /// Kartu kecil untuk sebuah halaman yang sudah dimuat.
@@ -319,6 +396,33 @@ fn window_title(player: &Snapshot) -> String {
     }
 }
 
+/// Lapisan jendela mini player.
+fn mini_level(on_top: bool) -> egui::WindowLevel {
+    if on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }
+}
+
+/// Jendela besar sebelum mengecil menjadi mini player.
+#[derive(Debug, Clone, Copy)]
+struct BigWindow {
+    size: egui::Vec2,
+    position: Option<egui::Pos2>,
+    maximized: bool,
+}
+
+/// Titik `x`, `y` dalam piksel layar ada di salah satu layar yang terpasang.
+#[cfg(windows)]
+fn on_a_screen(x: i32, y: i32) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+    // SAFETY: fungsi ini hanya membaca susunan layar.
+    !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+#[cfg(not(windows))]
+fn on_a_screen(_x: i32, _y: i32) -> bool {
+    true
+}
+
 pub struct App {
     engine: Arc<Engine>,
     player: Player,
@@ -342,6 +446,19 @@ pub struct App {
     last_played: Option<String>,
     /// Lirik per ID lagu.
     lyrics: HashMap<String, Load<Option<Found>>>,
+    /// Terjemahan lirik per ID lagu dan bahasa tujuan.
+    translations: HashMap<(String, String), Load<Translation>>,
+    /// Bacaan Latin lirik per ID lagu.
+    latin: HashMap<String, Load<Vec<Option<String>>>>,
+    /// Isi halaman Jelajahi. Kosong sebelum halamannya dibuka.
+    explore: Option<Load<Explore>>,
+    /// Isi halaman tiap suasana, menurut penandanya.
+    moods: HashMap<String, Load<Vec<Shelf>>>,
+    /// Hasil pemeriksaan versi baru, dan kapan versi baru dicari lagi.
+    update: UpdateState,
+    update_due: Instant,
+    /// Jendela besar yang ditinggalkan selama mini player dipakai.
+    mini: Option<BigWindow>,
     /// Akun Google dan pustaka YouTube Music-nya.
     account: AccountState,
     /// Bertambah tiap kali sesi akun berganti, supaya jawaban untuk sesi
@@ -410,11 +527,14 @@ impl App {
         let (for_arrivals, arrivals) = mpsc::channel();
         let settings = store.load_settings();
         let library = store.load_library();
+        // Temanya sudah terpasang sebelum jendelanya digambar pertama kali.
+        theme::follow(ctx, palette::resolve(&settings.theme, settings.accent.as_deref(), None));
         player.set_volume(settings.volume);
         player.set_shuffle(settings.shuffle);
         player.set_repeat(settings.repeat);
         player.set_autoplay(settings.autoplay);
         player.set_normalize(settings.normalize);
+        player.set_equalizer(settings.applied_gains());
         // Antrean dan posisi terakhir kembali, tanpa langsung diputar.
         if let Some(last) = store.load_session() {
             player.restore(last.queue, last.index, Duration::from_secs_f64(last.position.max(0.0)));
@@ -428,6 +548,14 @@ impl App {
             }
             None => AccountState::SignedOut,
         };
+        // Versi baru yang sudah pernah ditemukan langsung diberitahukan lagi.
+        let update = match &settings.update_found {
+            Some(found) if settings.check_updates && update::is_newer(found, update::RUNNING) => {
+                UpdateState::Newer(found.clone())
+            }
+            _ => UpdateState::Unknown,
+        };
+        let update_due = Instant::now() + until_update_check(settings.update_checked, unix_now());
         let mut app = App {
             engine,
             player,
@@ -442,6 +570,13 @@ impl App {
             library,
             last_played: None,
             lyrics: HashMap::new(),
+            translations: HashMap::new(),
+            latin: HashMap::new(),
+            explore: None,
+            moods: HashMap::new(),
+            update,
+            update_due,
+            mini: None,
             account,
             account_generation: 0,
             media: None,
@@ -542,6 +677,37 @@ impl App {
         self.lyrics.get(video_id)
     }
 
+    /// Terjemahan lirik lagu `video_id` ke bahasa pilihan, kalau pernah
+    /// diminta.
+    pub fn translation(&self, video_id: &str) -> Option<&Load<Translation>> {
+        self.translations.get(&(video_id.to_owned(), self.settings.translate_to.clone()))
+    }
+
+    /// Bacaan Latin lirik lagu `video_id` per baris, kalau pernah diminta.
+    pub fn latin(&self, video_id: &str) -> Option<&Load<Vec<Option<String>>>> {
+        self.latin.get(video_id)
+    }
+
+    /// Isi halaman Jelajahi, kalau pernah dibuka.
+    pub fn explore(&self) -> Option<&Load<Explore>> {
+        self.explore.as_ref()
+    }
+
+    /// Isi halaman suasana `mood`, kalau pernah dibuka.
+    pub fn mood(&self, mood: &Mood) -> Option<&Load<Vec<Shelf>>> {
+        self.moods.get(&mood.params)
+    }
+
+    /// Hasil pemeriksaan versi baru.
+    pub fn update(&self) -> &UpdateState {
+        &self.update
+    }
+
+    /// Jendelanya sedang menjadi mini player.
+    pub fn is_mini(&self) -> bool {
+        self.mini.is_some()
+    }
+
     pub fn images(&self) -> &Images {
         &self.images
     }
@@ -592,6 +758,9 @@ impl App {
         self.sleep_tick(ctx, &snapshot);
         self.keep_session(&snapshot, false);
         let now = Instant::now();
+        if self.settings.check_updates && now >= self.update_due {
+            self.check_update();
+        }
         if let Some((_, until)) = &self.notice {
             if now >= *until {
                 self.notice = None;
@@ -692,6 +861,11 @@ impl App {
                 Route::Page(target) => self.pages.get(target),
                 _ => None,
             },
+            explore: self.explore.as_ref(),
+            mood: match &self.route {
+                Route::Mood(mood) => self.moods.get(&mood.params),
+                _ => None,
+            },
             queue: &snapshot.queue,
             recent: &self.library.recent,
             settings: &self.settings,
@@ -700,6 +874,13 @@ impl App {
             account: &self.account,
             library: &self.library,
             lyrics: snapshot.song.as_ref().and_then(|song| self.lyrics.get(&song.video_id)),
+            translation: snapshot
+                .song
+                .as_ref()
+                .and_then(|song| self.translations.get(&(song.video_id.clone(), self.settings.translate_to.clone()))),
+            latin: snapshot.song.as_ref().and_then(|song| self.latin.get(&song.video_id)),
+            update: &self.update,
+            mini: self.mini.is_some(),
             player: &snapshot,
             suggestions: self.suggestions.as_ref(),
             sleep: self.sleep(),
@@ -875,6 +1056,9 @@ impl App {
                     }
                 });
             }
+            Action::Set(setting) => self.set(setting),
+            Action::ToggleMini => self.toggle_mini(),
+            Action::CheckUpdate => self.check_update(),
             Action::OpenDataFolder => {
                 if let Some(folder) = self.store.folder() {
                     let _ = std::fs::create_dir_all(folder);
@@ -914,6 +1098,33 @@ impl App {
                     self.send(Request::Lyrics { song, length });
                 }
             }
+            Action::NeedTranslation(song) => {
+                let to = self.settings.translate_to.clone();
+                let key = (song.video_id, to);
+                if let Some(lines) = self.words_of(&key.0).filter(|_| !self.translations.contains_key(&key)) {
+                    if self.translations.len() >= LYRICS_KEPT {
+                        self.translations.clear();
+                    }
+                    self.translations.insert(key.clone(), Load::Loading);
+                    let (video_id, to) = key;
+                    self.send(Request::Translate { video_id, to, lines });
+                }
+            }
+            Action::NeedLatin(song) => {
+                let video_id = song.video_id;
+                if let Some(lines) = self.words_of(&video_id).filter(|_| !self.latin.contains_key(&video_id)) {
+                    if self.latin.len() >= LYRICS_KEPT {
+                        self.latin.clear();
+                    }
+                    self.latin.insert(video_id.clone(), Load::Loading);
+                    self.send(Request::Latin { video_id, lines });
+                }
+            }
+            // Yang gagal dibuang, lalu halaman liriknya memintanya lagi.
+            Action::RetryTranslation => {
+                self.translations.retain(|_, found| found.failure().is_none());
+                self.latin.retain(|_, found| found.failure().is_none());
+            }
             Action::Retry => match self.route.clone() {
                 Route::Home => {
                     self.home = Load::Loading;
@@ -925,6 +1136,8 @@ impl App {
                     }
                 }
                 Route::Page(target) => self.load_page(target),
+                Route::Explore => self.load_explore(),
+                Route::Mood(mood) => self.load_mood(mood),
                 // Lirik yang gagal dimuat diminta lagi oleh halamannya.
                 Route::Playing => {
                     if let Some(song) = self.player.snapshot().song {
@@ -938,7 +1151,6 @@ impl App {
                         self.send(Request::Account { generation });
                     }
                 }
-                Route::Settings => {}
             },
             Action::Window(action) => {
                 let command = match action {
@@ -954,6 +1166,108 @@ impl App {
                 self.ctx.send_viewport_cmd(command);
             }
         }
+    }
+
+    /// Mengganti satu pengaturan dan langsung menjalankannya.
+    fn set(&mut self, setting: Setting) {
+        let settings = &mut self.settings;
+        match setting {
+            Setting::Theme(id) => settings.theme = id.to_owned(),
+            Setting::Accent(id) => settings.accent = id.map(str::to_owned),
+            Setting::BlurredBackdrop(on) => settings.blurred_backdrop = on,
+            Setting::SideCover(on) => settings.side_cover = on,
+            Setting::Equalizer(on) => {
+                settings.equalizer = on;
+                self.player.set_equalizer(settings.applied_gains());
+            }
+            Setting::Gains(gains) => {
+                settings.gains = equalizer::clamped(gains);
+                settings.equalizer = true;
+                self.player.set_equalizer(settings.applied_gains());
+                // Pita bisa berubah tiap bingkai selama digeser, jadi
+                // disimpan setelah tenang.
+                self.settings_changed = Some(Instant::now());
+                return;
+            }
+            Setting::Translate(on) => settings.translate = on,
+            Setting::TranslateTo(code) => settings.translate_to = code.to_owned(),
+            Setting::Latin(on) => settings.latin = on,
+            Setting::LyricsSize(size) => settings.lyrics_size = size,
+            Setting::MiniOnTop(on) => {
+                settings.mini_on_top = on;
+                if self.mini.is_some() {
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(mini_level(on)));
+                }
+            }
+            Setting::MiniLyrics(on) => settings.mini_lyrics = on,
+            Setting::CheckUpdates(on) => settings.check_updates = on,
+        }
+        self.save_settings();
+    }
+
+    /// Baris-baris lirik lagu `video_id`, kalau liriknya sudah ada dan punya
+    /// kata-kata.
+    fn words_of(&self, video_id: &str) -> Option<Vec<String>> {
+        let found = self.lyrics.get(video_id)?.ready()?.as_ref()?;
+        Some(found.lyrics.texts()).filter(|lines| lines.iter().any(|line| !line.trim().is_empty()))
+    }
+
+    /// Mencari versi terbaru aplikasi. Yang berikutnya sehari lagi.
+    fn check_update(&mut self) {
+        self.update_due = Instant::now() + UPDATE_EVERY;
+        if self.update != UpdateState::Checking {
+            // Versi baru yang sudah diketahui tetap ditampilkan selagi dicek.
+            if !matches!(self.update, UpdateState::Newer(_)) {
+                self.update = UpdateState::Checking;
+            }
+            self.send(Request::Update);
+        }
+    }
+
+    /// Mengecilkan jendela menjadi mini player, atau mengembalikan jendela
+    /// besarnya ke ukuran dan tempat semula.
+    fn toggle_mini(&mut self) {
+        use egui::ViewportCommand as Command;
+        let ctx = self.ctx.clone();
+        let send = |command: Command| ctx.send_viewport_cmd(command);
+        if let Some(big) = self.mini.take() {
+            send(Command::WindowLevel(egui::WindowLevel::Normal));
+            send(Command::MinInnerSize(SMALLEST.into()));
+            send(Command::InnerSize(big.size));
+            if let Some(position) = big.position {
+                send(Command::OuterPosition(position));
+            }
+            if big.maximized {
+                send(Command::Maximized(true));
+            }
+            return;
+        }
+        let (outer, maximized, scale) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (viewport.outer_rect, viewport.maximized.unwrap_or(false), input.pixels_per_point())
+        });
+        let size = mini::size(&self.settings);
+        // Tempat terakhirnya, kalau tengahnya masih ada di layar. Kalau
+        // tidak, pojok kanan bawah jendela besar.
+        let known = self.settings.mini_position.map(egui::Pos2::from).filter(|at| {
+            let center = (*at + size / 2.0).to_vec2() * scale;
+            on_a_screen(center.x as i32, center.y as i32)
+        });
+        let position = known.or_else(|| outer.map(|outer| outer.max - size - egui::vec2(24.0, 24.0)));
+        self.mini = Some(BigWindow {
+            size: self.settings.window.unwrap_or(WINDOW).into(),
+            position: outer.filter(|_| !maximized).map(|outer| outer.min),
+            maximized,
+        });
+        if maximized {
+            send(Command::Maximized(false));
+        }
+        send(Command::MinInnerSize(size));
+        send(Command::InnerSize(size));
+        if let Some(position) = position {
+            send(Command::OuterPosition(position));
+        }
+        send(Command::WindowLevel(mini_level(self.settings.mini_on_top)));
     }
 
     /// Sesi akun ditolak YouTube: sesinya dilepas dan dihapus dari
@@ -972,8 +1286,13 @@ impl App {
         self.home = Load::Loading;
         self.send(Request::Home);
         self.pages.clear();
-        if let Route::Page(target) = self.route.clone() {
-            self.load_page(target);
+        self.explore = None;
+        self.moods.clear();
+        match self.route.clone() {
+            Route::Page(target) => self.load_page(target),
+            Route::Explore => self.load_explore(),
+            Route::Mood(mood) => self.load_mood(mood),
+            _ => {}
         }
     }
 
@@ -993,8 +1312,22 @@ impl App {
     /// Dipanggil tiap halaman yang dibuka berganti: memuat isinya kalau belum
     /// ada, atau kalau tadi gagal.
     fn entered(&mut self) {
-        let Route::Page(target) = &self.route else { return };
-        let target = target.clone();
+        let target = match self.route.clone() {
+            Route::Page(target) => target,
+            Route::Explore => {
+                if self.explore.as_ref().is_none_or(|explore| explore.failure().is_some()) {
+                    self.load_explore();
+                }
+                return;
+            }
+            Route::Mood(mood) => {
+                if self.moods.get(&mood.params).is_none_or(|shelves| shelves.failure().is_some()) {
+                    self.load_mood(mood);
+                }
+                return;
+            }
+            _ => return,
+        };
         match self.pages.get(&target) {
             Some(Load::Ready(page)) => {
                 let link = link_to(page);
@@ -1109,18 +1442,44 @@ impl App {
 
     /// Mencatat ukuran jendela dan dibesarkan atau tidaknya, untuk dibuka
     /// dengan ukuran yang sama lain kali.
+    /// Selama menjadi mini player, yang dicatat hanya tempatnya.
     fn follow_window(&mut self, ctx: &egui::Context) {
-        let (inner, maximized) = ctx.input(|input| (input.viewport().inner_rect, input.viewport().maximized));
+        let (inner, outer, maximized, minimized) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (viewport.inner_rect, viewport.outer_rect, viewport.maximized, viewport.minimized.unwrap_or(false))
+        });
         let Some(maximized) = maximized else { return };
+        if self.mini.is_some() {
+            self.fit_mini(ctx, inner);
+            let place =
+                outer.filter(|_| !maximized && !minimized).map(|outer| [outer.left().round(), outer.top().round()]);
+            if place.is_some() && place != self.settings.mini_position {
+                self.settings.mini_position = place;
+                self.settings_changed = Some(Instant::now());
+            }
+            return;
+        }
         let mut changed = maximized != self.settings.maximized;
         self.settings.maximized = maximized;
         if let Some(inner) = inner.filter(|_| !maximized) {
             let size = [inner.width().round(), inner.height().round()];
-            changed |= self.settings.window != Some(size);
-            self.settings.window = Some(size);
+            // Sesaat setelah mini player ditutup, jendelanya masih kecil.
+            if size[0] >= SMALLEST[0] - 1.0 && size[1] >= SMALLEST[1] - 1.0 {
+                changed |= self.settings.window != Some(size);
+                self.settings.window = Some(size);
+            }
         }
         if changed {
             self.settings_changed = Some(Instant::now());
+        }
+    }
+
+    /// Tinggi mini player mengikuti ada tidaknya baris lirik.
+    fn fit_mini(&self, ctx: &egui::Context, inner: Option<egui::Rect>) {
+        let size = mini::size(&self.settings);
+        if inner.is_some_and(|inner| (inner.height() - size.y).abs() > 1.5 || (inner.width() - size.x).abs() > 1.5) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         }
     }
 
@@ -1132,6 +1491,19 @@ impl App {
 
     fn save_library(&self) {
         let _ = self.store.save_library(&self.library);
+    }
+
+    fn load_explore(&mut self) {
+        self.explore = Some(Load::Loading);
+        self.send(Request::Explore);
+    }
+
+    fn load_mood(&mut self, mood: Mood) {
+        if self.moods.len() >= MOODS_KEPT {
+            self.moods.clear();
+        }
+        self.moods.insert(mood.params.clone(), Load::Loading);
+        self.send(Request::Mood(mood));
     }
 
     fn load_page(&mut self, target: Target) {
@@ -1264,6 +1636,36 @@ impl App {
                     Err(_) => self.notify("Radio lagu ini tidak bisa dimuat. Coba lagi sebentar lagi."),
                 }
             }
+            Arrival::Explore(explore) => self.explore = Some(explore),
+            Arrival::Mood { params, shelves } => {
+                if let Some(slot) = self.moods.get_mut(&params) {
+                    *slot = shelves;
+                }
+            }
+            Arrival::Translate { video_id, to, found } => {
+                if let Some(slot) = self.translations.get_mut(&(video_id, to)) {
+                    *slot = found;
+                }
+            }
+            Arrival::Latin { video_id, found } => {
+                if let Some(slot) = self.latin.get_mut(&video_id) {
+                    *slot = found;
+                }
+            }
+            Arrival::Update(outcome) => match outcome {
+                Ok(found) => {
+                    self.update = if update::is_newer(&found, update::RUNNING) {
+                        UpdateState::Newer(found.clone())
+                    } else {
+                        UpdateState::Latest
+                    };
+                    self.settings.update_checked = Some(unix_now());
+                    self.settings.update_found = Some(found);
+                    self.save_settings();
+                }
+                Err(_) if matches!(self.update, UpdateState::Newer(_)) => {}
+                Err(_) => self.update = UpdateState::Failed,
+            },
             Arrival::Page { target, page } => {
                 let Some(slot) = self.pages.get_mut(&target) else { return };
                 *slot = page;
@@ -1296,6 +1698,12 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+    }
+
+    /// Warna jendela sebelum isinya digambar, misalnya selagi ukurannya
+    /// ditarik.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::bg().to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self) {
@@ -1353,6 +1761,25 @@ mod tests {
         let queue = radio_queue(named_song("aaaaaaaaaa1"), similar);
         let ids: Vec<_> = queue.iter().map(|song| song.video_id.as_str()).collect();
         assert_eq!(ids, ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"]);
+    }
+
+    #[test]
+    fn new_versions_are_looked_for_once_a_day() {
+        let day = 24 * 60 * 60;
+        assert_eq!(until_update_check(None, 5_000_000), Duration::ZERO);
+        assert_eq!(until_update_check(Some(5_000_000), 5_000_000 + 3600), Duration::from_secs(day - 3600));
+        assert_eq!(until_update_check(Some(5_000_000), 5_000_000 + 2 * day), Duration::ZERO);
+        // Jam komputer pernah salah, lalu dibetulkan.
+        assert_eq!(until_update_check(Some(9_000_000), 5_000_000), Duration::ZERO);
+    }
+
+    #[test]
+    fn refused_translations_explain_themselves() {
+        let refused: Load<()> = translated(Err(Error::Status { code: 429, what: "terjemahan" }));
+        assert!(refused.failure().is_some_and(|(offline, detail)| !offline && detail.contains("beberapa menit")));
+        let offline: Load<()> = translated(Err(Error::Network("putus".to_owned())));
+        assert!(offline.failure().is_some_and(|(offline, _)| offline));
+        assert_eq!(translated(Ok(7)), Load::Ready(7));
     }
 
     #[test]

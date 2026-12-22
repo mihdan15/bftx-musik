@@ -74,12 +74,12 @@ pub fn notice(ui: &mut Ui, text: &str, detail: Option<&str>, busy: bool) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.34).max(24.0));
         if busy {
-            ui.add(Spinner::new().size(24.0).color(theme::ACCENT));
+            ui.add(Spinner::new().size(24.0).color(theme::accent_text()));
             ui.add_space(8.0);
         }
-        ui.label(RichText::new(text).font(theme::regular(15.0)).color(theme::MUTED));
+        ui.label(RichText::new(text).font(theme::regular(15.0)).color(theme::muted()));
         if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
-            ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::FAINT));
+            ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::faint()));
         }
     });
 }
@@ -89,9 +89,9 @@ pub fn notice(ui: &mut Ui, text: &str, detail: Option<&str>, busy: bool) {
 pub fn failure(ui: &mut Ui, cx: &mut Cx<'_>, text: &str, offline: bool, detail: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.30).max(24.0));
-        ui.label(RichText::new(if offline { OFFLINE } else { text }).font(theme::regular(15.0)).color(theme::MUTED));
+        ui.label(RichText::new(if offline { OFFLINE } else { text }).font(theme::regular(15.0)).color(theme::muted()));
         if !detail.is_empty() {
-            ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::FAINT));
+            ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::faint()));
         }
         ui.add_space(12.0);
         if widgets::pill_button(ui, None, "Coba lagi", "Coba lagi", PillLook::Quiet).clicked() {
@@ -104,7 +104,7 @@ pub fn failure(ui: &mut Ui, cx: &mut Cx<'_>, text: &str, offline: bool, detail: 
 pub fn section_title(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(INSET);
-        ui.add(plain_label(RichText::new(text).font(theme::bold(22.0)).color(theme::TEXT)));
+        ui.add(plain_label(RichText::new(text).font(theme::bold(22.0)).color(theme::text())));
     });
     ui.add_space(4.0);
 }
@@ -114,9 +114,9 @@ pub fn section_note(ui: &mut Ui, text: &str, busy: bool) {
     ui.horizontal(|ui| {
         ui.add_space(INSET);
         if busy {
-            ui.add(Spinner::new().size(16.0).color(theme::ACCENT));
+            ui.add(Spinner::new().size(16.0).color(theme::accent_text()));
         }
-        ui.label(RichText::new(text).font(theme::regular(13.5)).color(theme::MUTED));
+        ui.label(RichText::new(text).font(theme::regular(13.5)).color(theme::muted()));
     });
 }
 
@@ -185,10 +185,10 @@ pub fn song_row(
     let lighting = ui.ctx().animate_bool_with_time(response.id.with("sorot"), lit, crate::gerak::SHIFT);
     let painter = ui.painter();
     if current {
-        paint::glow(painter, rect, 14, theme::PINK.gamma_multiply(0.35), 22);
+        paint::glow(painter, rect, 14, theme::accent().gamma_multiply(0.35), 22);
         paint::accent(painter, rect, 14, 0.92);
     } else if lighting > 0.0 {
-        painter.rect_filled(rect, 14, Color32::from_white_alpha((14.0 * lighting) as u8));
+        painter.rect_filled(rect, 14, theme::veil((14.0 * lighting) as u8));
     }
 
     let inner = rect.shrink2(vec2(INSET + 4.0, 0.0));
@@ -209,17 +209,19 @@ pub fn song_row(
 
     let moving = current && cx.player.status == Status::Playing;
     let time = ui.input(|input| input.time);
+    // Isi baris lagu yang diputar memakai warna yang terbaca di atas aksen.
+    let inks = current.then(theme::over_accent);
     match lead {
         Lead::Number if current => {
             let bars = Rect::from_center_size(pos2(lead_rect.left() + 9.0, lead_rect.center().y), vec2(16.0, 15.0));
-            paint::equalizer(ui.painter(), bars, theme::WHITE, time, moving);
+            paint::equalizer(ui.painter(), bars, theme::strong(), time, moving);
         }
         Lead::Number if lit => {
             let area = Rect::from_center_size(pos2(lead_rect.left() + 9.0, lead_rect.center().y), Vec2::splat(18.0));
-            widgets::paint_icon(ui.painter(), area, Icon::Play, theme::WHITE);
+            widgets::paint_icon(ui.painter(), area, Icon::Play, theme::strong());
         }
         Lead::Number => {
-            let text = RichText::new((index + 1).to_string()).font(theme::mono(13.0)).color(theme::FAINT);
+            let text = RichText::new((index + 1).to_string()).font(theme::mono(13.0)).color(theme::faint());
             text_in(ui, lead_rect, Align::Min, text);
         }
         Lead::Cover => {
@@ -248,8 +250,7 @@ pub fn song_row(
         (Some(named), None) => named.name.clone(),
         _ => artists,
     };
-    let (title_color, quiet) =
-        if current { (theme::WHITE, theme::WHITE.gamma_multiply(0.82)) } else { (theme::TEXT, theme::MUTED) };
+    let (title_color, quiet) = (theme::text(), theme::muted());
     let mut lines = column(ui, Rect::from_center_size(texts.center(), vec2(texts.width() - 12.0, 40.0)), Align::Min);
     lines.spacing_mut().item_spacing.y = 1.0;
     lines.add(plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(title_color)));
@@ -271,7 +272,7 @@ pub fn song_row(
     if liked || pointed {
         let heart = Rect::from_center_size(heart_column.center(), Vec2::splat(32.0));
         let label = if liked { format!("Batal menyukai {}", song.title) } else { format!("Sukai {}", song.title) };
-        if widgets::heart_button(ui, heart, response.id.with("suka"), liked, current, &label).clicked() {
+        if widgets::heart_button(ui, heart, response.id.with("suka"), liked, &label).clicked() {
             cx.actions.push(Action::ToggleLike(song.clone()));
         }
     }
@@ -279,11 +280,15 @@ pub fn song_row(
     // Lagu yang sedang diputar tidak bisa dihapus dari antrean.
     let removable = queued.filter(|_| !current);
     let menu_id = response.id.with("menu");
-    if pointed || Popup::is_id_open(ui.ctx(), menu_id) {
+    let button = (pointed || Popup::is_id_open(ui.ctx(), menu_id)).then(|| {
         let more = Rect::from_center_size(more_column.center(), Vec2::splat(32.0));
         let label = format!("Menu {}", song.title);
-        let button =
-            widgets::icon_button(ui, more, response.id.with("lainnya"), Icon::More, &label, ButtonLook::Ghost, true);
+        widgets::icon_button(ui, more, response.id.with("lainnya"), Icon::More, &label, ButtonLook::Ghost, true)
+    });
+    drop(inks);
+    // Menunya melayang di atas halaman, jadi memakai warna tema.
+    let _inks = theme::floating();
+    if let Some(button) = button {
         Popup::menu(&button)
             .id(menu_id)
             .frame(menu_frame())
@@ -301,11 +306,11 @@ const MENU_WIDTH: f32 = 240.0;
 /// Bingkai menu yang melayang di atas halaman.
 pub fn menu_frame() -> Frame {
     Frame::new()
-        .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0, theme::LINE))
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::line()))
         .corner_radius(14)
         .inner_margin(Margin::same(6))
-        .shadow(Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(120) })
+        .shadow(Shadow { offset: [0, 10], blur: 28, spread: 0, color: theme::shadow(120) })
 }
 
 /// Isi menu sebuah lagu: putar berikutnya, tambah ke antrean, radio, album,
@@ -406,17 +411,17 @@ pub fn menu_item(ui: &mut Ui, icon: impl Into<Option<Icon>>, text: &str) -> Resp
     response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, text));
     let lit = response.hovered() || response.has_focus();
     if lit {
-        ui.painter().rect_filled(rect, 9, Color32::from_white_alpha(18));
+        ui.painter().rect_filled(rect, 9, theme::veil(18));
     }
     if let Some(icon) = icon.into() {
         // Silang digambar sampai ke tepi kotaknya, jadi kotaknya diperkecil
         // supaya sama besar dengan ikon lain.
         let side = if icon == Icon::Close { 10.0 } else { 16.0 };
         let mark = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(side));
-        widgets::paint_icon(ui.painter(), mark, icon, if lit { theme::WHITE } else { theme::MUTED });
+        widgets::paint_icon(ui.painter(), mark, icon, if lit { theme::strong() } else { theme::muted() });
     }
     let label = Rect::from_min_max(pos2(rect.left() + 42.0, rect.top()), pos2(rect.right() - 10.0, rect.bottom()));
-    text_in(ui, label, Align::Min, RichText::new(text).font(theme::regular(14.0)).color(theme::TEXT));
+    text_in(ui, label, Align::Min, RichText::new(text).font(theme::regular(14.0)).color(theme::text()));
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -424,13 +429,13 @@ pub fn menu_item(ui: &mut Ui, icon: impl Into<Option<Icon>>, text: &str) -> Resp
 pub fn menu_note(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 30.0), Sense::hover());
     let label = rect.shrink2(vec2(12.0, 0.0));
-    text_in(ui, label, Align::Min, RichText::new(text).font(theme::semibold(12.5)).color(theme::MUTED));
+    text_in(ui, label, Align::Min, RichText::new(text).font(theme::semibold(12.5)).color(theme::muted()));
 }
 
 /// Garis pemisah di menu.
 pub fn menu_line(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 9.0), Sense::hover());
-    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, theme::LINE));
+    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, theme::line()));
 }
 
 /// Kartu yang digambar, tanpa menyalin isinya.
@@ -561,7 +566,7 @@ fn play_badge(ui: &mut Ui, cover: Rect, id: Id, shown: f32, label: &str) -> bool
     paint::glow(painter, circle, size, Color32::from_black_alpha(160).gamma_multiply(shown), 16);
     paint::accent(painter, circle, size, shown);
     let icon = Rect::from_center_size(center + vec2(1.0, 0.0), Vec2::splat(SIZE * 0.42));
-    widgets::paint_icon(painter, icon, Icon::Play, theme::WHITE.gamma_multiply(shown));
+    widgets::paint_icon(painter, icon, Icon::Play, theme::on_accent().gamma_multiply(shown));
     clicked
 }
 
@@ -580,8 +585,8 @@ fn card_backdrop(ui: &Ui, cx: &Cx<'_>, rect: Rect, cover: Rect, shape: CoverShap
         return;
     }
     let painter = ui.painter();
-    painter.rect_filled(rect, 16, Color32::from_white_alpha((18.0 * lit) as u8));
-    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
+    painter.rect_filled(rect, 16, theme::veil((18.0 * lit) as u8));
+    let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());
     paint::glow(painter, cover, widgets::radius_of(cover, shape), color.gamma_multiply(0.45 * lit), 30);
 }
 
@@ -612,11 +617,11 @@ fn card(ui: &mut Ui, cx: &mut Cx<'_>, card: CardRef<'_>, width: f32) -> Picked {
     let align = if shape == CoverShape::Round { Align::Center } else { Align::Min };
     let mut lines = column(ui, texts, align);
     lines.spacing_mut().item_spacing.y = 3.0;
-    let title_color = if playing { theme::ACCENT } else { theme::TEXT };
+    let title_color = if playing { theme::accent_text() } else { theme::text() };
     lines.add(plain_label(RichText::new(card.title()).font(theme::semibold(14.5)).color(title_color)));
     let subtitle = card.subtitle();
     if !subtitle.is_empty() {
-        lines.add(plain_label(RichText::new(subtitle).font(theme::regular(12.5)).color(theme::MUTED)));
+        lines.add(plain_label(RichText::new(subtitle).font(theme::regular(12.5)).color(theme::muted())));
     }
 
     if let CardRef::Song(song) = card {
@@ -680,9 +685,9 @@ fn video_card(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, width: f32) -> Picked {
     let texts = Rect::from_min_max(pos2(picture.left(), picture.bottom() + 12.0), pos2(picture.right(), rect.bottom()));
     let mut lines = column(ui, texts, Align::Min);
     lines.spacing_mut().item_spacing.y = 3.0;
-    let title_color = if playing { theme::ACCENT } else { theme::TEXT };
+    let title_color = if playing { theme::accent_text() } else { theme::text() };
     lines.add(plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(title_color)));
-    lines.add(plain_label(RichText::new(song.artist_line()).font(theme::regular(12.5)).color(theme::MUTED)));
+    lines.add(plain_label(RichText::new(song.artist_line()).font(theme::regular(12.5)).color(theme::muted())));
 
     Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, None));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
@@ -700,7 +705,7 @@ fn tile(ui: &mut Ui, cx: &mut Cx<'_>, link: &Link, size: Vec2) -> Picked {
 
     let hovered = response.contains_pointer() || response.has_focus();
     let lit = ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15);
-    let color = link.thumbnail.as_deref().and_then(|url| cx.images.color(url)).unwrap_or(theme::PINK);
+    let color = link.thumbnail.as_deref().and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());
     paint::glow(ui.painter(), rect, 18, color.gamma_multiply(0.18 + 0.32 * lit), 28);
     widgets::cover(ui, cx.images, rect, link.thumbnail.as_deref(), CoverShape::Square);
     let painter = ui.painter();
@@ -886,7 +891,7 @@ fn header(ui: &mut Ui, title: &str, scroll: Option<(Id, f32, f32)>) -> f32 {
             turn = 1.0;
         }
     }
-    text_in(ui, title_rect, Align::Min, RichText::new(title).font(theme::bold(22.0)).color(theme::TEXT));
+    text_in(ui, title_rect, Align::Min, RichText::new(title).font(theme::bold(22.0)).color(theme::text()));
     turn
 }
 

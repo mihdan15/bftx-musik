@@ -54,6 +54,9 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 egui_kittest.workspace = true
+# Font sistem untuk aksara selain Latin di potret tampilan. Sudah ikut lewat
+# eframe.
+egui_system_font_provider = "0.38"
 
 # Contoh `kontrol` dan `nama` membaca sesi media Windows seperti menu suara
 # Windows, dan nama aplikasi yang dikenal Windows.
