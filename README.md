@@ -2,7 +2,7 @@
 
 Pemutar YouTube Music untuk Windows dan Android, ditulis dengan Rust dan Kotlin. Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music sendiri.
 
-Versi terbaru: 0.4.0, 22 Desember 2026.
+Versi terbaru: 0.5.0, 23 Desember 2026.
 
 ## Unduh
 
@@ -10,14 +10,14 @@ Unduh di [musik.bftx.site](https://musik.bftx.site) atau di halaman [Releases](h
 
 Windows 10 dan 11 64-bit:
 
-- `bftx-musik-0.4.0-windows-x64.zip`: berisi `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
-- `bftx-musik-0.4.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-musik-0.5.0-windows-x64.zip`: berisi `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
+- `bftx-musik-0.5.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Android 8.0 ke atas, pilih satu sesuai prosesor HP:
 
-- `bftx-musik-0.4.0-android-arm64.apk`: hampir semua HP.
-- `bftx-musik-0.4.0-android-armv7.apk`: HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.
-- `bftx-musik-0.4.0-android-x86_64.apk`: emulator dan sebagian Chromebook.
+- `bftx-musik-0.5.0-android-arm64.apk`: hampir semua HP.
+- `bftx-musik-0.5.0-android-armv7.apk`: HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.
+- `bftx-musik-0.5.0-android-x86_64.apk`: emulator dan sebagian Chromebook.
 
 Exe tidak perlu dipasang dan tidak butuh Visual C++ Redistributable. Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Musik di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. APK dipasang dari luar Play Store, jadi Android meminta izin untuk sumber itu. Pembaruan bisa dipasang di atas versi lama tanpa kehilangan koleksi. `SHA256SUMS.txt` berisi sidik SHA-256 semua berkas rilis.
 
@@ -33,8 +33,9 @@ Exe tidak perlu dipasang dan tidak butuh Visual C++ Redistributable. Exe belum d
 - Equalizer 10 pita dengan 10 setelan siap pakai.
 - Timer tidur, dan antrean terakhir yang kembali saat aplikasi dibuka lagi.
 - Saran dan riwayat cari.
-- Koleksi di perangkat: lagu disukai, album, playlist, dan penyanyi yang disimpan, dan riwayat putar.
-- Masuk dengan akun Google dengan cara tidak resmi yang sama seperti Aeri, untuk membaca pustaka YouTube Music akun itu. Kata sandi diketik di halaman Google sendiri, dan sesinya disimpan terenkripsi.
+- Playlist buatan sendiri. Lagu ditambahkan satu per satu atau satu album sekaligus, dan urutannya bisa digeser.
+- Koleksi di perangkat: lagu disukai, playlist buatan sendiri, album, playlist, dan penyanyi yang disimpan, dan riwayat putar.
+- Masuk dengan akun Google dengan cara tidak resmi yang sama seperti Aeri, untuk membaca pustaka YouTube Music akun itu. Foto akunnya tampil di kanan atas. Kata sandi diketik di halaman Google sendiri, dan sesinya disimpan terenkripsi.
 - Pemberitahuan di dalam aplikasi kalau ada versi baru. Bisa dimatikan di Pengaturan.
 - Windows: mini player, tombol media di papan ketik, kontrol media Windows, ikon di baki sistem, dan mode portabel. Ctrl+M membuka mini player, dan pintasan lainnya ada di Pengaturan.
 - Android: musik tetap berjalan saat layar mati atau aplikasi ditutup, dengan notifikasi pemutar dan tombol headset.
@@ -68,7 +69,7 @@ cd android; .\bangun.ps1 ":app:testDebugUnitTest"
 ## Cara kerja
 
 - `crates/core` adalah mesinnya. Ia memakai API yang juga dipakai situs YouTube Music, meminta alamat audio sebagai klien visionOS, lalu di Windows mengunduh, mendekode dengan symphonia, dan memutar dengan rodio. Pada sesi yang dipotong YouTube setelah sekitar 1 MB, yang diputar versi HLS lagu yang sama.
-- `crates/app` adalah jendela Windows, digambar dengan egui.
+- `crates/app` adalah jendela Windows. Isinya disusun dengan egui dan digambar lewat Direct3D 11.
 - `android/` adalah aplikasi Android dengan Jetpack Compose dan Media3. Ia memakai mesin yang sama lewat `crates/android`, dan Media3 memutar daftar audio HLS-nya.
 - `crates/cli` adalah alat baris perintah.
 - `web/` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret` dengan lagu contoh.
