@@ -2,7 +2,7 @@
 
 Pemutar YouTube Music untuk Windows dan Android, ditulis dengan Rust dan Kotlin. Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music sendiri.
 
-Versi terbaru: 0.3.0, 22 Desember 2026.
+Versi terbaru: 0.4.0, 22 Desember 2026.
 
 ## Unduh
 
@@ -10,28 +10,33 @@ Unduh di [musik.bftx.site](https://musik.bftx.site) atau di halaman [Releases](h
 
 Windows 10 dan 11 64-bit:
 
-- `bftx-musik-0.3.0-windows-x64.zip`: berisi `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
-- `bftx-musik-0.3.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-musik-0.4.0-windows-x64.zip`: berisi `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
+- `bftx-musik-0.4.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Android 8.0 ke atas, pilih satu sesuai prosesor HP:
 
-- `bftx-musik-0.3.0-android-arm64.apk`: hampir semua HP.
-- `bftx-musik-0.3.0-android-armv7.apk`: HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.
-- `bftx-musik-0.3.0-android-x86_64.apk`: emulator dan sebagian Chromebook.
+- `bftx-musik-0.4.0-android-arm64.apk`: hampir semua HP.
+- `bftx-musik-0.4.0-android-armv7.apk`: HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.
+- `bftx-musik-0.4.0-android-x86_64.apk`: emulator dan sebagian Chromebook.
 
 Exe tidak perlu dipasang dan tidak butuh Visual C++ Redistributable. Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Musik di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. APK dipasang dari luar Play Store, jadi Android meminta izin untuk sumber itu. Pembaruan bisa dipasang di atas versi lama tanpa kehilangan koleksi. `SHA256SUMS.txt` berisi sidik SHA-256 semua berkas rilis.
 
 ## Fitur
 
 - Beranda dengan spanduk dan rak bersampul, pencarian lagu, album, penyanyi, dan playlist, dan halaman album, playlist, dan penyanyi.
+- Halaman Jelajahi berisi suasana dan jenis musik, album dan singel baru, dan tangga lagu.
 - Putar, jeda, lompat, acak, dan ulang. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan.
 - Menu lagu untuk putar berikutnya, tambah ke antrean, radio lagu itu, buka album dan penyanyi, dan salin tautan. Lagu juga bisa dihapus dari antrean.
 - Halaman Sedang diputar dengan lirik bertimer dari LRCLIB, atau lirik YouTube Music kalau LRCLIB tidak punya, dan antreannya.
+- Terjemahan lirik ke 22 bahasa dan bacaan Latin untuk huruf Jepang, Korea, Arab, dan huruf lain, lewat Google Terjemahan. Yang dikirim hanya baris liriknya, tanpa judul lagu dan akun.
+- Lima belas tema, termasuk tema terang dan tema yang mengikuti warna sampul lagu. Warna aksennya bisa diganti.
+- Equalizer 10 pita dengan 10 setelan siap pakai.
 - Timer tidur, dan antrean terakhir yang kembali saat aplikasi dibuka lagi.
 - Saran dan riwayat cari.
 - Koleksi di perangkat: lagu disukai, album, playlist, dan penyanyi yang disimpan, dan riwayat putar.
 - Masuk dengan akun Google dengan cara tidak resmi yang sama seperti Aeri, untuk membaca pustaka YouTube Music akun itu. Kata sandi diketik di halaman Google sendiri, dan sesinya disimpan terenkripsi.
-- Windows: tombol media di papan ketik, kontrol media Windows, ikon di baki sistem, dan mode portabel. Spasi menjeda, Ctrl+F membuka kolom cari, dan Alt+Panah kiri atau kanan kembali dan maju.
+- Pemberitahuan di dalam aplikasi kalau ada versi baru. Bisa dimatikan di Pengaturan.
+- Windows: mini player, tombol media di papan ketik, kontrol media Windows, ikon di baki sistem, dan mode portabel. Ctrl+M membuka mini player, dan pintasan lainnya ada di Pengaturan.
 - Android: musik tetap berjalan saat layar mati atau aplikasi ditutup, dengan notifikasi pemutar dan tombol headset.
 
 ## Membangun

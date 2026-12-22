@@ -291,6 +291,8 @@ fn banner_art(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, card: CardRef<'_>, cover
         return;
     }
     let mut layer = ui.new_child(UiBuilder::new().max_rect(rect));
+    // Cahaya di belakang sampul berhenti di tepi spanduk.
+    layer.shrink_clip_rect(rect);
     layer.set_opacity(opacity);
     let url = card.thumbnail();
     let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BFTX Musik, pemutar YouTube Music untuk Windows dan Android</title>
-  <meta name="description" content="Pemutar YouTube Music untuk Windows dan Android. Bisa dipakai tanpa akun, dengan lirik bertimer, antrean, dan koleksi di perangkat sendiri. Gratis, kode sumbernya terbuka.">
+  <meta name="description" content="Pemutar YouTube Music untuk Windows dan Android. Bisa dipakai tanpa akun, dengan lirik dan terjemahannya, 15 tema, dan koleksi di perangkat sendiri. Gratis, kode sumbernya terbuka.">
   <meta name="theme-color" content="#060817">
   <link rel="canonical" href="https://musik.bftx.site/">
   <meta property="og:type" content="website">
@@ -12,7 +12,7 @@
   <meta property="og:url" content="https://musik.bftx.site/">
   <meta property="og:title" content="BFTX Musik">
   <meta property="og:description" content="Pemutar YouTube Music untuk Windows dan Android. Bisa dipakai tanpa akun.">
-  <meta property="og:image" content="https://musik.bftx.site/gambar/og.jpg">
+  <meta property="og:image" content="https://musik.bftx.site/gambar/og.jpg?v=2">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
@@ -46,26 +46,35 @@
       <h1>Pemutar YouTube Music untuk Windows dan Android</h1>
       <p class="ringkas">Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka playlist, album, dan riwayat YouTube Music sendiri.</p>
       <div class="pilihan" id="pilihan">
-        <a class="tombol utama" id="tombol-windows" data-berkas="-windows-x64.zip" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.3.0/bftx-musik-0.3.0-windows-x64.zip">Unduh untuk Windows <small>ZIP, <span data-ukuran>8,4 MB</span></small></a>
-        <a class="tombol" id="tombol-android" data-berkas="-android-arm64.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.3.0/bftx-musik-0.3.0-android-arm64.apk">Unduh untuk Android <small>APK, <span data-ukuran>5,1 MB</span></small></a>
+        <a class="tombol utama" id="tombol-windows" data-berkas="-windows-x64.zip" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.4.0/bftx-musik-0.4.0-windows-x64.zip">Unduh untuk Windows <small>ZIP, <span data-ukuran>8,6 MB</span></small></a>
+        <a class="tombol" id="tombol-android" data-berkas="-android-arm64.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.4.0/bftx-musik-0.4.0-android-arm64.apk">Unduh untuk Android <small>APK, <span data-ukuran>5,3 MB</span></small></a>
       </div>
-      <p class="versi">Versi <span data-rilis="versi">0.3.0</span>, <span data-rilis="tanggal">22 Desember 2026</span>. Gratis, dan <a href="https://github.com/mihdan15/bftx-musik">kode sumbernya terbuka</a>.</p>
-      <img class="layar besar" src="gambar/beranda-1180.jpg" srcset="gambar/beranda-1180.jpg 1180w, gambar/beranda-2360.jpg 2360w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)" width="1180" height="760" fetchpriority="high" alt="Beranda BFTX Musik di Windows: spanduk lagu di atas, daftar lagu bersampul di bawahnya, dan bilah pemutar di tepi bawah.">
+      <p class="versi">Versi <span data-rilis="versi">0.4.0</span>, <span data-rilis="tanggal">22 Desember 2026</span>. Gratis, dan <a href="https://github.com/mihdan15/bftx-musik">kode sumbernya terbuka</a>.</p>
+      <img class="layar besar" src="gambar/beranda-1180.jpg?v=2" srcset="gambar/beranda-1180.jpg?v=2 1180w, gambar/beranda-2360.jpg?v=2 2360w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)" width="1180" height="760" fetchpriority="high" alt="Beranda BFTX Musik di Windows: spanduk penyanyi di atas, daftar lagu bersampul di bawahnya, dan bilah pemutar di tepi bawah.">
     </section>
 
     <section class="isi" id="fitur">
       <h2>Fitur</h2>
 
       <div class="baris">
-        <img class="layar" src="gambar/lirik.jpg" width="1320" height="863" loading="lazy" decoding="async" alt="Halaman Sedang diputar dengan sampul besar di kiri dan lirik di kanan. Baris yang sedang dinyanyikan berwarna putih.">
+        <img class="layar" src="gambar/lirik.jpg?v=2" width="1320" height="908" loading="lazy" decoding="async" alt="Halaman Sedang diputar dengan sampul besar di kiri dan lirik berbahasa Inggris di kanan. Terjemahan bahasa Indonesianya ada di bawah tiap baris, dan baris yang sedang dinyanyikan berwarna putih.">
         <div>
-          <h3>Lirik mengikuti lagu</h3>
-          <p>Liriknya dari LRCLIB, atau dari YouTube Music kalau LRCLIB tidak punya. Kalau tidak pas dengan lagunya, geser waktunya dengan tombol Lebih cepat dan Lebih lambat.</p>
+          <h3>Lirik dan terjemahannya</h3>
+          <p>Lirik mengikuti lagu. Sumbernya LRCLIB, atau YouTube Music kalau LRCLIB tidak punya. Kalau tidak pas dengan lagunya, geser waktunya dengan tombol Lebih cepat dan Lebih lambat.</p>
+          <p>Nyalakan Terjemahan untuk melihat artinya di bawah tiap baris, dalam bahasa Indonesia atau 21 bahasa lain. Lirik berhuruf Jepang, Korea, atau Arab bisa diberi bacaan Latin.</p>
         </div>
       </div>
 
       <div class="baris">
-        <img class="layar" src="gambar/antrean.jpg" width="1320" height="863" loading="lazy" decoding="async" alt="Antrean di halaman Sedang diputar, dengan menu lagu yang terbuka: Putar berikutnya, Tambah ke antrean, Hapus dari antrean, Putar radio lagu ini, dan Salin tautan.">
+        <img class="layar" src="gambar/tema.jpg?v=2" width="1320" height="863" loading="lazy" decoding="async" alt="Pengaturan bagian Tema. Pilihan warna aksen ada di atas, lalu gambar kecil tiap tema: Malam, Ikut sampul, Hitam, Arang, Laut, Hutan, Anggur, Senja, dan Kopi.">
+        <div>
+          <h3>Tema dan warna</h3>
+          <p>Ada 15 tema, dari yang hitam pekat sampai yang terang. Satu di antaranya mengikuti warna sampul lagu. Warna aksennya bisa diganti sendiri.</p>
+        </div>
+      </div>
+
+      <div class="baris">
+        <img class="layar" src="gambar/antrean.jpg?v=2" width="1320" height="863" loading="lazy" decoding="async" alt="Antrean di halaman Sedang diputar, dengan menu lagu yang terbuka: Putar berikutnya, Tambah ke antrean, Hapus dari antrean, Putar radio lagu ini, dan Salin tautan.">
         <div>
           <h3>Antrean dan menu lagu</h3>
           <p>Tiap lagu bisa diputar berikutnya, ditambahkan ke antrean, atau dihapus dari antrean. Radio memutar lagu yang mirip dengan satu lagu, dan berjalan sendiri setelah antrean habis.</p>
@@ -73,7 +82,7 @@
       </div>
 
       <div class="baris">
-        <img class="layar" src="gambar/koleksi.jpg" width="1320" height="863" loading="lazy" decoding="async" alt="Halaman Koleksi dengan jumlah lagu, album, playlist, dan penyanyi yang disimpan, lalu daftar lagu yang disukai.">
+        <img class="layar" src="gambar/koleksi.jpg?v=2" width="1320" height="863" loading="lazy" decoding="async" alt="Halaman Koleksi dengan jumlah lagu, album, playlist, dan penyanyi yang disimpan, lalu daftar lagu yang disukai.">
         <div>
           <h3>Koleksi di perangkat sendiri</h3>
           <p>Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, dan riwayat putar tersimpan di perangkat, tanpa akun. Setelah masuk dengan akun Google, pustaka YouTube Music akun itu ikut tampil di sini.</p>
@@ -82,31 +91,33 @@
       </div>
 
       <ul class="lainnya">
+        <li>Halaman Jelajahi berisi suasana, album dan singel baru, dan tangga lagu.</li>
+        <li>Equalizer 10 pita dengan 10 setelan siap pakai.</li>
         <li>Saran muncul saat mengetik di kolom cari, dan riwayat cari disimpan.</li>
         <li>Timer tidur 15, 30, atau 45 menit, 1 jam, atau sampai lagu ini selesai.</li>
         <li>Antrean dan posisi lagu terakhir kembali saat aplikasi dibuka lagi.</li>
         <li>Kekerasan suara antar lagu disamakan.</li>
-        <li>Di Windows: tombol media di papan ketik, kontrol media Windows, dan ikon di baki sistem.</li>
+        <li>Di Windows: mini player, tombol media di papan ketik, kontrol media Windows, dan ikon di baki sistem.</li>
         <li>Di Android: musik tetap berjalan saat layar mati, dengan notifikasi pemutar dan tombol headset.</li>
       </ul>
     </section>
 
     <section class="isi" id="unduh">
       <h2>Unduh</h2>
-      <p class="ringkas">Versi <span data-rilis="versi">0.3.0</span>, <span data-rilis="tanggal">22 Desember 2026</span>. <a class="utuh" data-rilis="catatan" href="https://github.com/mihdan15/bftx-musik/releases/tag/v0.3.0">Catatan rilis</a></p>
+      <p class="ringkas">Versi <span data-rilis="versi">0.4.0</span>, <span data-rilis="tanggal">22 Desember 2026</span>. <a class="utuh" data-rilis="catatan" href="https://github.com/mihdan15/bftx-musik/releases/tag/v0.4.0">Catatan rilis</a></p>
 
       <div class="dua">
         <div class="kartu">
           <h3>Windows</h3>
           <p class="syarat">Windows 10 dan 11, 64-bit</p>
-          <a class="berkas" data-berkas="-windows-x64.zip" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.3.0/bftx-musik-0.3.0-windows-x64.zip">
+          <a class="berkas" data-berkas="-windows-x64.zip" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.4.0/bftx-musik-0.4.0-windows-x64.zip">
             <strong>ZIP biasa</strong>
-            <span class="ukuran"><span data-ukuran>8,4 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
+            <span class="ukuran"><span data-ukuran>8,6 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
             <span class="untuk">Ekstrak, lalu jalankan bftx-musik.exe. Tidak perlu dipasang.</span>
           </a>
-          <a class="berkas" data-berkas="-windows-x64-portabel.zip" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.3.0/bftx-musik-0.3.0-windows-x64-portabel.zip">
+          <a class="berkas" data-berkas="-windows-x64-portabel.zip" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.4.0/bftx-musik-0.4.0-windows-x64-portabel.zip">
             <strong>ZIP portabel</strong>
-            <span class="ukuran"><span data-ukuran>8,4 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
+            <span class="ukuran"><span data-ukuran>8,6 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
             <span class="untuk">Koleksi dan pengaturan disimpan di sebelah exe, jadi bisa dibawa di flashdisk.</span>
           </a>
           <p class="catatan">Exe ini belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Kalau muncul, pilih Info selengkapnya (More info), lalu Tetap jalankan (Run anyway).</p>
@@ -115,26 +126,26 @@
         <div class="kartu" id="kartu-android">
           <h3>Android</h3>
           <p class="syarat">Android 8.0 ke atas</p>
-          <a class="berkas" data-berkas="-android-arm64.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.3.0/bftx-musik-0.3.0-android-arm64.apk">
+          <a class="berkas" data-berkas="-android-arm64.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.4.0/bftx-musik-0.4.0-android-arm64.apk">
             <strong>APK arm64</strong>
-            <span class="ukuran"><span data-ukuran>5,1 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
+            <span class="ukuran"><span data-ukuran>5,3 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
             <span class="untuk">Untuk hampir semua HP.</span>
           </a>
-          <a class="berkas" data-berkas="-android-armv7.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.3.0/bftx-musik-0.3.0-android-armv7.apk">
+          <a class="berkas" data-berkas="-android-armv7.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.4.0/bftx-musik-0.4.0-android-armv7.apk">
             <strong>APK armv7</strong>
-            <span class="ukuran"><span data-ukuran>4,2 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
+            <span class="ukuran"><span data-ukuran>4,4 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
             <span class="untuk">Untuk HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.</span>
           </a>
-          <a class="berkas" data-berkas="-android-x86_64.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.3.0/bftx-musik-0.3.0-android-x86_64.apk">
+          <a class="berkas" data-berkas="-android-x86_64.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.4.0/bftx-musik-0.4.0-android-x86_64.apk">
             <strong>APK x86_64</strong>
-            <span class="ukuran"><span data-ukuran>5,5 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
+            <span class="ukuran"><span data-ukuran>5,7 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
             <span class="untuk">Untuk emulator dan sebagian Chromebook.</span>
           </a>
           <p class="catatan">APK ini tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas.</p>
         </div>
       </div>
 
-      <p class="catatan">Versi baru bisa dipasang di atas versi lama, dan koleksinya tetap ada. Rilis sebelumnya ada di <a href="https://github.com/mihdan15/bftx-musik/releases">halaman Releases</a>, dan sidik SHA-256 semua berkas ada di <a data-berkas="SHA256SUMS.txt" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.3.0/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
+      <p class="catatan">Versi baru bisa dipasang di atas versi lama, dan koleksinya tetap ada. Mulai 0.4.0, aplikasi memberi tahu kalau ada versi baru. Rilis sebelumnya ada di <a href="https://github.com/mihdan15/bftx-musik/releases">halaman Releases</a>, dan sidik SHA-256 semua berkas ada di <a data-berkas="SHA256SUMS.txt" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.4.0/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
     </section>
   </main>
 

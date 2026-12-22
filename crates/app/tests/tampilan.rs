@@ -1986,6 +1986,21 @@ fn made_up_translation() -> Translation {
     Translation { from: "id".to_owned(), lines: lines.map(|line| line.map(str::to_owned)).to_vec() }
 }
 
+/// Kebalikan [`made_up_lyrics`] dan [`made_up_translation`]: lirik karangan
+/// berbahasa Inggris dengan terjemahan Indonesia, untuk gambar di situs.
+fn made_up_english() -> (Found, Translation) {
+    let Found { lyrics, source } = made_up_lyrics();
+    let Lyrics::Synced(mut lines) = lyrics else { unreachable!("lirik karangannya bertimer") };
+    let mut translation = made_up_translation();
+    for (line, meaning) in lines.iter_mut().zip(&mut translation.lines) {
+        if let Some(meaning) = meaning {
+            std::mem::swap(&mut line.text, meaning);
+        }
+    }
+    translation.from = "en".to_owned();
+    (Found { lyrics: Lyrics::Synced(lines), source }, translation)
+}
+
 #[test]
 fn lyrics_are_translated_below_each_line() {
     let song = songs()[4].clone();
@@ -2570,6 +2585,10 @@ fn potret() {
     paused_long.position = Duration::from_secs(3723);
     paused_long.duration = Some(Duration::from_secs(4521));
     paused_long.volume = 0.0;
+    let mut english = playing(4);
+    if let Some(song) = &mut english.song {
+        song.title = "Evening Wind".to_owned();
+    }
     let offline = Load::Failed { offline: true, detail: "jaringan gagal: tidak ada sambungan".to_owned() };
     let album = album_page();
     let artist = artist_page();
@@ -2832,15 +2851,19 @@ fn potret() {
         ),
         (
             "situs-lirik",
-            // Sedikit lebih lebar, supaya satu baris lirik muat di satu baris.
-            vec2(1140.0, 745.0),
+            // Sedikit lebih besar, supaya satu baris lirik muat di satu baris
+            // dan tombol di bawahnya terlihat utuh.
+            vec2(1140.0, 784.0),
             Setup {
                 route: Route::Playing,
-                player: playing(4),
-                lyrics: Some(Load::Ready(Some(made_up_lyrics()))),
+                player: english,
+                lyrics: Some(Load::Ready(Some(made_up_english().0))),
+                translation: Some(Load::Ready(made_up_english().1)),
+                settings: Settings { translate: true, ..Settings::default() },
                 ..base()
             },
         ),
+        ("situs-tema", SITE, Setup { player: playing(1), ..base() }),
         ("situs-antrean", SITE, Setup { route: Route::Playing, player: playing(0), ..base() }),
         ("situs-koleksi", SITE, Setup { route: Route::Library, library, player: playing(5), ..base() }),
     ];
@@ -2858,6 +2881,11 @@ fn potret() {
         settle(&mut harness);
         match name {
             "01-beranda" => hover(&mut harness, "Jalan Pulang, Senja Kala"),
+            "02-beranda-memutar" => {
+                press(&mut harness, "Tampilkan Senja Kala");
+                // Selama ditunjuk, kartunya tidak berganti.
+                harness.hover_at(pos2(size.x * 0.55, 200.0));
+            }
             "05-cari" => hover(&mut harness, "Sebentar, Rana"),
             // Kartu yang ditunjuk: latarnya terang, sampulnya bercahaya, dan
             // tombol putarnya muncul.
@@ -2885,6 +2913,10 @@ fn potret() {
                 harness.get_by_role_and_label(Role::RadioButton, "Tema Hutan").hover();
             }
             "23-pengaturan-tema-terang" => open_settings(&mut harness, "Tema"),
+            "situs-tema" => {
+                open_settings(&mut harness, "Tema");
+                harness.remove_cursor();
+            }
             "24-pengaturan-equalizer" => open_settings(&mut harness, "Equalizer"),
             "25-pengaturan-lirik" => {
                 open_settings(&mut harness, "Lirik");
@@ -2913,6 +2945,11 @@ fn potret() {
                 hover(&mut harness, "Titik Temu, Dua Arah");
                 press(&mut harness, "Menu Titik Temu");
             }
+            // Diklik supaya kotak cari tidak menyala.
+            "situs-lirik" | "situs-koleksi" => {
+                press(&mut harness, if name == "situs-lirik" { "Lirik" } else { "Koleksi" });
+                harness.remove_cursor();
+            }
             "situs-antrean" => {
                 press(&mut harness, "Antrean");
                 hover(&mut harness, "Sebentar, Rana");
@@ -2922,6 +2959,10 @@ fn potret() {
         }
         // Sampul yang baru terlihat sesudah klik dimuat dulu.
         settle(&mut harness);
+        if name == "02-beranda-memutar" {
+            harness.remove_cursor();
+            harness.run_steps(6);
+        }
         let image = harness.render().expect("bingkai bisa digambar");
         image.save(folder.join(format!("{name}.png"))).expect("PNG bisa disimpan");
     }
