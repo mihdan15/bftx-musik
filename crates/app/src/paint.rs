@@ -5,6 +5,7 @@
 //! Pudar digambar dengan tekstur kecil yang direntangkan, jadi murah: satu
 //! bidang per pudar, berapa pun besarnya.
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::epaint::{RectShape, Shadow};
 use eframe::egui::{
     Color32, ColorImage, Context, CornerRadius, Id, Painter, Rect, TextureHandle, TextureId, TextureOptions, Vec2, pos2,
@@ -70,11 +71,18 @@ pub fn accent(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, op
     painter.rect_filled(rect, radius, theme::accent().gamma_multiply(opacity.clamp(0.0, 1.0)));
 }
 
+/// Bulatan yang mengisi `rect`. Digambar sebagai lingkaran karena bidang
+/// bersudut penuh yang lebarnya sama dengan tingginya bergaris kalau warnanya
+/// tembus pandang: titik-titik tepinya nyaris berimpit.
+pub fn disc(painter: &Painter, rect: Rect, color: Color32) {
+    let rect = rect.round_to_pixels(painter.pixels_per_point());
+    painter.circle_filled(rect.center(), rect.width().min(rect.height()) / 2.0, color);
+}
+
 /// Sisi bidang tempat warna pudar paling pekat.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
     Left,
-    Top,
     Bottom,
 }
 
@@ -85,7 +93,6 @@ pub fn fade(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, colo
     let flipped_y = Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0));
     let (id, uv) = match side {
         Side::Left => (paints.across.id(), WHOLE),
-        Side::Top => (paints.down.id(), WHOLE),
         Side::Bottom => (paints.down.id(), flipped_y),
     };
     texture(painter, rect, radius, id, uv, color);

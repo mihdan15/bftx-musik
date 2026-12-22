@@ -137,7 +137,7 @@ pub fn icon_button(
                 let glow = if hovered { 0.6 } else { 0.4 };
                 paint::glow(painter, circle, size, theme::accent().gamma_multiply(glow), 22);
             }
-            paint::accent(painter, circle, size, if enabled { 1.0 } else { 0.4 });
+            paint::disc(painter, circle, theme::accent().gamma_multiply(if enabled { 1.0 } else { 0.4 }));
             if hovered {
                 painter.circle_filled(center, size, theme::on_accent().gamma_multiply(0.1));
             }

@@ -275,7 +275,7 @@ fn banner(ui: &mut Ui, banner: &mut Banner, cx: &mut Cx<'_>, features: &[Feature
                 paint::accent(ui.painter(), dot, DOT / 2.0, 1.0);
             } else {
                 let alpha = if response.hovered() { 200 } else { 110 };
-                ui.painter().rect_filled(dot, DOT / 2.0, theme::veil(alpha));
+                paint::disc(ui.painter(), dot, theme::veil(alpha));
             }
             if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 banner.show(index, now);
@@ -483,8 +483,7 @@ fn top_card(ui: &mut Ui, cx: &mut Cx<'_>, link: &Link) {
     let url = link.thumbnail.as_deref();
     let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());
     let painter = ui.painter();
-    painter.rect_filled(rect, 20, theme::mix(theme::surface(), color, 0.16 + 0.08 * lit));
-    paint::fade(painter, rect, 20, color.gamma_multiply(0.22), Side::Top);
+    painter.rect_filled(rect, 20, theme::mix(theme::surface(), color, 0.24 + 0.08 * lit));
 
     let shape = CardRef::Link(link).shape();
     let picture = Rect::from_min_size(rect.min + vec2(24.0, 24.0), Vec2::splat(PICTURE));

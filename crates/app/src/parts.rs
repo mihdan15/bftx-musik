@@ -564,7 +564,7 @@ fn play_badge(ui: &mut Ui, cover: Rect, id: Id, shown: f32, label: &str) -> bool
     let size = if hovered { SIZE / 2.0 + 1.5 } else { SIZE / 2.0 };
     let circle = Rect::from_center_size(center, Vec2::splat(2.0 * size));
     paint::glow(painter, circle, size, Color32::from_black_alpha(160).gamma_multiply(shown), 16);
-    paint::accent(painter, circle, size, shown);
+    paint::disc(painter, circle, theme::accent().gamma_multiply(shown));
     let icon = Rect::from_center_size(center + vec2(1.0, 0.0), Vec2::splat(SIZE * 0.42));
     widgets::paint_icon(painter, icon, Icon::Play, theme::on_accent().gamma_multiply(shown));
     clicked
