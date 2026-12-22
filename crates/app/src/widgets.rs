@@ -2,6 +2,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::epaint::Mesh;
 use eframe::egui::{
     Align2, Color32, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
@@ -670,6 +671,9 @@ pub fn cover(ui: &Ui, images: &mut Images, rect: Rect, url: Option<&str>, shape:
     if !ui.is_rect_visible(rect) {
         return;
     }
+    // Sampul diletakkan pas di piksel layar, dan gambarnya dibuat seukuran
+    // itu, jadi tiap titik gambar jatuh tepat di satu piksel.
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
     let radius = radius_of(rect, shape);
     let shown = url.and_then(|url| images.shown(url, rect.width().max(rect.height())));
     if shown.is_none_or(|shown| shown.opacity < 1.0) {
@@ -687,9 +691,9 @@ pub fn wide_cover(ui: &Ui, images: &mut Images, rect: Rect, url: Option<&str>, r
     if !ui.is_rect_visible(rect) {
         return;
     }
-    // Sisi terpendek gambar cukup untuk tinggi bidang, atau untuk lebarnya
-    // kalau gambarnya 16:9.
-    let shown = url.and_then(|url| images.whole(url, rect.height().max(rect.width() * 9.0 / 16.0)));
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    // Gambarnya dibuat tepat cukup untuk menutupi bidang ini.
+    let shown = url.and_then(|url| images.whole(url, rect.size()));
     if shown.is_none_or(|shown| shown.opacity < 1.0) {
         placeholder(ui.painter(), rect, radius, CoverShape::Square);
     }
