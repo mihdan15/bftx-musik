@@ -6,7 +6,7 @@ Status per 21 Desember 2026, versi 0.2.0. Versi Windows: jendelanya gelap dengan
 
 Versi Android baru di 0.2.0, dengan mesin Rust yang sama. Isinya Beranda dengan spanduk, Cari, halaman album, playlist, dan penyanyi, Koleksi, Pengaturan, masuk dengan akun Google, dan halaman Sedang diputar dengan lirik dan antrean. Musik tetap berjalan saat layar mati atau aplikasi ditutup, dengan notifikasi pemutar dan tombol headset. Rinciannya di bagian Versi Android.
 
-Kode di repo ini sudah lebih maju dari rilis 0.2.0. Sejak 22 Desember 2026 ada menu lagu (putar berikutnya, tambah ke antrean, radio lagu itu, buka album dan penyanyi, salin tautan), lagu yang bisa dihapus dari antrean, timer tidur, antrean terakhir yang kembali saat aplikasi dibuka lagi, dan saran serta riwayat cari. Semuanya ada di Windows dan Android, dan belum masuk rilis mana pun. Di Windows fitur itu lulus uji alur nyata pada 22 Desember 2026. Di Android baru uji Kotlin yang dijalankan, belum dicoba di emulator.
+Kode di repo ini sudah lebih maju dari rilis 0.2.0. Sejak 22 Desember 2026 ada menu lagu (putar berikutnya, tambah ke antrean, radio lagu itu, buka album dan penyanyi, salin tautan), lagu yang bisa dihapus dari antrean, timer tidur, antrean terakhir yang kembali saat aplikasi dibuka lagi, dan saran serta riwayat cari. Semuanya ada di Windows dan Android, dan belum masuk rilis mana pun. Di Windows fitur itu lulus uji alur nyata pada 22 Desember 2026, dan di Android dicoba di emulator MuMu pada hari yang sama.
 
 Build dan lint tanpa peringatan. 190 uji Rust dan 12 uji Kotlin lulus. Pemeriksaan yang butuh internet juga lulus pada tanggal itu: alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, HLS di sesi yang terpotong, jendela masuk Google sampai kolom email, dan APK Android di emulator. Masuk sampai selesai dengan akun sungguhan belum diuji, di Windows maupun Android. Pemutar mini di Windows dan putar tanpa internet belum ada.
 
@@ -173,7 +173,7 @@ Kalau lagu gagal, baris kedua di bilah bawah menjelaskannya: "Lagu ini tidak bis
 
 Aplikasi Android ada di folder `android/`. Tampilannya Jetpack Compose dengan warna dan huruf yang sama dengan versi Windows. Menu bawahnya Beranda, Cari, Koleksi, dan Pengaturan, dengan pemutar kecil di atasnya. Ketuk pemutar kecil itu untuk membuka halaman Sedang diputar: sampul besar, lirik, atau antrean, dengan batang posisi, acak, dan ulang. Lirik bertimer mengikuti lagu, baris yang diketuk melompat ke bagian itu, dan waktunya bisa digeser setengah detik seperti di Windows.
 
-Tiap baris lagu punya tombol tiga titik yang membuka menu lagu, sama seperti di Windows. Menu itu juga terbuka dengan menekan baris atau kartu lagu agak lama. Di halaman Sedang diputar, tombol tiga titik di samping judul membuka menu lagu yang sedang diputar, tombol bulan memasang timer tidur, dan nama penyanyi membuka halaman penyanyi itu. Selama timer berjalan, sisa waktunya tertulis di bawah nama penyanyi. Tab Antrean menampilkan berapa lagu lagi, dengan tombol Hapus lagu berikutnya. Kolom cari menampilkan pencarian terakhir dan saran YouTube Music selama kolom itu dipakai. Saat aplikasi dibuka lagi, antrean dan posisi lagu terakhir kembali di pemutar kecil tanpa langsung diputar. Di Android 13 ke atas, Salin tautan tidak memunculkan keterangan sendiri, karena Android sudah memberi tahu bahwa ada yang disalin.
+Tiap baris lagu punya tombol tiga titik yang membuka menu lagu, sama seperti di Windows. Menu itu juga terbuka dengan menekan baris atau kartu lagu agak lama. Di halaman Sedang diputar, tombol tiga titik di samping judul membuka menu lagu yang sedang diputar, tombol bulan memasang timer tidur, dan nama penyanyi membuka halaman penyanyi itu. Selama timer berjalan, sisa waktunya tertulis di bawah nama penyanyi. Tab Antrean mengikuti urutan putar dan menampilkan berapa lagu lagi, dengan tombol Hapus lagu berikutnya. Menyalakan acak menaruh lagu yang sedang diputar paling depan dan mengacak sisanya, sama seperti di Windows. Kolom cari menampilkan pencarian terakhir dan saran YouTube Music selama kolom itu dipakai. Saat aplikasi dibuka lagi, antrean dan posisi lagu terakhir kembali di pemutar kecil tanpa langsung diputar.
 
 Musik diputar layanan latar Media3, jadi tetap berjalan saat layar mati atau aplikasi ditutup. Notifikasi pemutar, kontrol di panel Android, dan tombol headset atau Bluetooth ikut bekerja. Lagu dijeda sendiri saat headset dicabut atau saat aplikasi lain mengambil alih suara. Setelah antrean habis, lagu serupa ditambahkan seperti di Windows, dan kekerasan suara disamakan. Koleksi dan pengaturan disimpan di folder milik aplikasi di HP.
 
@@ -211,6 +211,18 @@ APK rilis arm64 dan x86_64 diuji 21 Desember 2026 di emulator MuMu (Android 15, 
 - Halaman masuk Google sampai kolom email, serta tampilan mendatar dan potret.
 
 Belum diuji: HP sungguhan, APK armeabi-v7a (emulator itu tidak menjalankan arm 32 bit), masuk sampai selesai dengan akun, kontrol di layar kunci, dan Android 8 sampai 14.
+
+Fitur 22 Desember 2026 dicoba pada hari itu di emulator yang sama dengan APK rilis x86_64, tanpa suara dan dipasang di atas 0.2.0 tanpa menghapus datanya:
+
+- Menu lagu dari tombol tiga titik dan dari tekan lama, termasuk Buka album, Buka penyanyi, dan Salin tautan.
+- Putar berikutnya saat antrean kosong (lagunya langsung diputar), saat antrean berisi, dan saat acak menyala.
+- Hapus dari antrean, dan Hapus lagu berikutnya tanpa antrean terisi lagi oleh putar otomatis.
+- Acak yang menaruh lagu yang sedang diputar paling depan, dan tab Antrean yang mengikuti urutan acak.
+- Radio lagu yang sedang diputar.
+- Timer akhir lagu yang berhenti tepat di akhir lagu, dan timer 15 menit yang menjeda musik setelah 15 menit.
+- Saran cari, riwayat cari, dan Hapus riwayat cari.
+- Sesi terakhir yang kembali setelah aplikasi dipasang ulang, lalu dilanjutkan dari posisinya.
+- Nama penyanyi di halaman Sedang diputar yang membuka halaman penyanyi, dalam tampilan potret dan mendatar.
 
 ## Membangun dan menguji
 
@@ -426,7 +438,7 @@ Angka waktu di butir 1 dan 5 diukur pada 21 Desember 2026 dengan alat baris peri
 - Riwayat YouTube Music dibaca halaman pertamanya saja, paling banyak 200 lagu. Playlist dan penyanyi dibaca sampai 8 halaman, sekitar 200 butir.
 - Versi Android tidak ada di Play Store. Aplikasi yang memutar YouTube di luar pemutar resminya melanggar kebijakan Play, jadi APK-nya dibagikan lewat halaman rilis GitHub.
 - Google mengumumkan pada 2025 bahwa mulai September 2026 HP Android bersertifikat di Indonesia hanya memasang aplikasi dari pengembang yang identitasnya sudah diverifikasi Google, termasuk APK yang dipasang di luar Play Store. Kalau aturan itu sudah berlaku di HP Anda, APK ini bisa ditolak saat dipasang.
-- Di Android, tombol putar di headset tidak melanjutkan lagu terakhir kalau aplikasinya sudah dihentikan sistem. Antrean di halaman Sedang diputar tampil dalam urutan aslinya walaupun acak menyala.
+- Di Android, tombol putar di headset tidak melanjutkan lagu terakhir kalau aplikasinya sudah dihentikan sistem.
 - Kontrol media dan ikon baki hanya ada di Windows. Tombol media di papan ketik, kontrol di layar kunci, dan klik pada ikon baki belum dicoba dengan tangan. Yang sudah diuji adalah tombol yang dikirim lewat Windows dan pesan ke jendela ikon baki oleh pemeriksa `kontrol`. Bagaimana nama aplikasi tampil di menu suara Windows belum dilihat langsung.
 - Belum ada penyimpanan lagu untuk didengar tanpa internet dan pemutar mini.
 

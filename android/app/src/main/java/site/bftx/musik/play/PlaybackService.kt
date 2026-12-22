@@ -64,6 +64,9 @@ class PlaybackService : MediaSessionService() {
     /** Pemeriksaan timer tidur menit. */
     private val sleepCheck = Runnable { sleepTick() }
 
+    /** Alamat lagu yang sedang diputar sedang diganti: urutan acaknya dipertahankan. */
+    private var replacing = false
+
     override fun onCreate() {
         super.onCreate()
         val upstream = OkHttpDataSource.Factory(Net.media).setUserAgent(MusikApp.instance.userAgent)
@@ -136,16 +139,21 @@ class PlaybackService : MediaSessionService() {
         ): ListenableFuture<MutableList<MediaItem>> =
             Futures.immediateFuture(mediaItems.map { item -> Items.song(item)?.let { Items.of(it) } ?: item }.toMutableList())
 
-        /** Perintah antrean dan timer tidur hanya untuk tampilan aplikasi ini sendiri. */
+        /**
+         * Perintah antrean dan timer tidur hanya untuk tampilan aplikasi ini sendiri. Pengendali lain
+         * mendapat perintah bawaan Media3 sesuai dipercaya atau tidaknya. Hasil super.onConnect tidak
+         * dipakai: di Media3 1.11 itu hanya penanda, tanpa perintah pemutar.
+         */
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-            val result = super.onConnect(session, controller)
-            if (!result.isAccepted || controller.packageName != packageName) return result
-            val commands = result.availableSessionCommands.buildUpon()
-            QueueCommands.all.forEach { commands.add(SessionCommand(it, Bundle.EMPTY)) }
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                .setAvailableSessionCommands(commands.build())
-                .setAvailablePlayerCommands(result.availablePlayerCommands)
-                .build()
+            val accepted = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+            if (controller.packageName == packageName) {
+                val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                QueueCommands.all.forEach { commands.add(SessionCommand(it, Bundle.EMPTY)) }
+                accepted
+                    .setAvailableSessionCommands(commands.build())
+                    .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+            }
+            return accepted.build()
         }
 
         override fun onCustomCommand(
@@ -184,6 +192,8 @@ class PlaybackService : MediaSessionService() {
 
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // Antrean baru selagi acak menyala: lagu yang dipilih diputar lebih dulu.
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && !replacing) putCurrentFirst()
             reloaded = null
             PlayNotes.error.value = null
             applyLoudness(mediaItem?.mediaId)
@@ -212,6 +222,8 @@ class PlaybackService : MediaSessionService() {
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) saveSession()
         }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = putCurrentFirst()
 
         override fun onRepeatModeChanged(repeatMode: Int) = maybeAutoplay()
 
@@ -320,6 +332,17 @@ class PlaybackService : MediaSessionService() {
         return true
     }
 
+    /**
+     * Saat acak menyala, lagu yang sedang diputar ditaruh paling depan dan sisanya diacak, sama
+     * seperti di Windows. Urutan acak bawaan Media3 menaruhnya di tengah, sehingga lagu sebelumnya
+     * menjadi lagu-lagu acak yang belum pernah diputar.
+     */
+    private fun putCurrentFirst() {
+        if (!player.shuffleModeEnabled || player.mediaItemCount < 2) return
+        val current = player.currentMediaItemIndex
+        setOrder(listOf(current) + (0 until player.mediaItemCount).filter { it != current }.shuffled())
+    }
+
     private fun setOrder(order: List<Int>) {
         player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime()))
     }
@@ -400,7 +423,12 @@ class PlaybackService : MediaSessionService() {
     private fun replaceCurrent(item: MediaItem) {
         val index = player.currentMediaItemIndex
         val position = player.currentPosition
+        val order = playOrder()
+        replacing = true
         player.replaceMediaItem(index, item)
+        // Butir yang diganti diletakkan Media3 di urutan acak. Urutan sebelumnya dipasang lagi.
+        if (player.shuffleModeEnabled) setOrder(order)
+        replacing = false
         player.seekTo(index, position)
         player.prepare()
     }

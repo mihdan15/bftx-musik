@@ -446,32 +446,40 @@ private fun QueueView(vm: AppVm, play: PlayState, actions: Actions) {
     }
     // Lagu sesudah lagu yang diputar bisa dihapus sekaligus.
     val upcoming = play.queue.size - play.index - 1
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = (play.index - 1).coerceAtLeast(0))
-    LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
-        item(key = "kepala") {
-            if (upcoming > 0) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("$upcoming lagu lagi", style = Gaya.Biasa, modifier = Modifier.weight(1f))
-                    Pill("Hapus lagu berikutnya", look = PillLook.Quiet, description = "Hapus lagu berikutnya dari antrean") {
-                        vm.clearUpcoming()
-                    }
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = (play.index - 2).coerceAtLeast(0))
+    // Acak menaruh lagu yang diputar paling depan, dan tanpa acak urutan asli kembali, jadi daftar
+    // digulung ke lagu yang diputar.
+    var shuffled by remember { mutableStateOf(play.shuffle) }
+    LaunchedEffect(play.shuffle) {
+        if (play.shuffle == shuffled) return@LaunchedEffect
+        shuffled = play.shuffle
+        state.scrollToItem(if (play.shuffle) 0 else (play.index - 2).coerceAtLeast(0))
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (upcoming > 0) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("$upcoming lagu lagi", style = Gaya.Biasa, modifier = Modifier.weight(1f))
+                Pill("Hapus lagu berikutnya", look = PillLook.Quiet, description = "Hapus lagu berikutnya dari antrean") {
+                    vm.clearUpcoming()
                 }
             }
         }
-        itemsIndexed(play.queue, key = { index, song -> "$index:${song.id}" }) { index, song ->
-            SongRow(
-                song = song,
-                current = index == play.index,
-                liked = actions.isLiked(song.id),
-                onClick = { vm.jumpTo(index) },
-                onLike = { actions.like(song) },
-                actions = actions,
-                queued = index.takeIf { it != play.index },
-            )
+        LazyColumn(state = state, modifier = Modifier.weight(1f).fillMaxWidth()) {
+            itemsIndexed(play.queue, key = { index, song -> "$index:${song.id}" }) { index, song ->
+                SongRow(
+                    song = song,
+                    current = index == play.index,
+                    liked = actions.isLiked(song.id),
+                    onClick = { vm.jumpTo(index) },
+                    onLike = { actions.like(song) },
+                    actions = actions,
+                    queued = index.takeIf { it != play.index },
+                )
+            }
+            item(key = "jarak") { Spacer(Modifier.width(1.dp).height(8.dp)) }
         }
-        item(key = "jarak") { Spacer(Modifier.width(1.dp).height(8.dp)) }
     }
 }

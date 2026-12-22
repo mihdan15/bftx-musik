@@ -3,7 +3,6 @@ package site.bftx.musik.ui
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -345,8 +344,9 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun copyLink(song: Song) {
         val clipboard = getApplication<Application>().getSystemService(ClipboardManager::class.java) ?: return
         clipboard.setPrimaryClip(ClipData.newPlainText("Tautan lagu", songLink(song.id)))
-        // Android 13 ke atas sudah memberi tahu sendiri bahwa ada yang disalin.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) notify("Tautan lagu disalin.")
+        // Android 13 ke atas biasanya menampilkan sendiri apa yang disalin, tetapi tidak semua HP
+        // melakukannya (emulator MuMu tidak), jadi keterangannya tetap ditampilkan.
+        notify("Tautan lagu disalin.")
     }
 
     /** Timer tidur: [minutes] lebih dari nol, [QueueCommands.END_OF_SONG], atau nol untuk mematikannya. */
