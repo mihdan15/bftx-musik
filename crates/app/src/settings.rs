@@ -7,7 +7,7 @@
 use bftx_musik_core::equalizer::{self, BANDS, Gains};
 use bftx_musik_core::palette::{self, ACCENTS, Palette, THEMES};
 use bftx_musik_core::{translate, update};
-use eframe::egui::{
+use egui::{
     self, Align, Color32, Context, CornerRadius, CursorIcon, Event, Frame, Id, Key, Label, Layout, Margin, Modal,
     Modifiers, OpenUrl, Popup, Rect, RectAlign, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
     TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
@@ -592,6 +592,7 @@ fn lyrics(ui: &mut Ui, dialog: &mut Dialog, content: &Content<'_>, actions: &mut
     let id = Id::unique("bahasa-terjemahan");
     let button = widgets::dropdown(ui, control, id, chosen, &format!("{TRANSLATE_TO}: {chosen}"));
     Popup::menu(&button).frame(parts::menu_frame()).align(RectAlign::BOTTOM_END).show(|ui| {
+        ui.set_width(parts::MENU_WIDTH);
         ScrollArea::vertical().max_height(264.0).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (code, name) in translate::LANGUAGES {
@@ -863,7 +864,7 @@ fn account(ui: &mut Ui, dialog: &mut Dialog, images: &mut Images, account: &Acco
         }
         AccountState::SigningIn => {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(theme::accent_text()));
+                widgets::spinner(ui, 16.0);
                 note(ui, SIGNING_IN, 14.0);
             });
         }

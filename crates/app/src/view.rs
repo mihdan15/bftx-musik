@@ -19,8 +19,8 @@ use bftx_musik_core::player::{Snapshot, Status, TroubleKind};
 use bftx_musik_core::queue::Repeat;
 use bftx_musik_core::translate::Translation;
 use bftx_musik_core::update;
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
     self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, OpenUrl, PointerButton, Popup,
     Rect, RectAlign, ResizeDirection, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder,
     Vec2, WidgetInfo, pos2, vec2,
@@ -28,11 +28,12 @@ use eframe::egui::{
 
 use crate::images::Images;
 use crate::paint;
-use crate::parts::{self, Cx};
+use crate::parts::{self, Cx, Place};
+use crate::playlists::{PlaylistId, Playlists};
 use crate::settings::{self, Dialog, Section};
 use crate::store::{Library, LyricsSize, Settings};
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
-use crate::{gerak, mini, pages, playing, theme};
+use crate::{gerak, mini, own, pages, playing, profile, theme};
 
 /// Halaman yang bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,6 +50,8 @@ pub enum Route {
     Playing,
     /// Halaman album, playlist, atau penyanyi.
     Page(Target),
+    /// Playlist buatan sendiri.
+    Own(PlaylistId),
 }
 
 /// Keadaan sesuatu yang diambil dari jaringan.
@@ -208,6 +211,8 @@ pub struct Content<'a> {
     pub recent: &'a [Link],
     /// Lagu disukai, halaman tersimpan, dan riwayat putar.
     pub library: &'a Library,
+    /// Playlist buatan sendiri.
+    pub playlists: &'a Playlists,
     /// Lirik lagu yang sedang diputar, kalau sudah diminta.
     pub lyrics: Option<&'a Load<Option<Found>>>,
     /// Terjemahan lirik itu ke bahasa pilihan, kalau sudah diminta.
@@ -249,6 +254,8 @@ pub enum Action {
     /// Putar lagu-lagu halaman album, playlist, atau penyanyi dari lagu
     /// pertamanya. Halamannya dimuat dulu kalau belum ada.
     PlayTarget(Target),
+    /// Nyalakan acak, lalu putar `songs` dari lagu mana saja.
+    PlayShuffled(Vec<Song>),
     /// Putar lagu ke-`index` di antrean sekarang, tanpa mengganti antreannya.
     JumpTo(usize),
     TogglePause,
@@ -279,6 +286,35 @@ pub enum Action {
     ToggleSave(Link),
     /// Kosongkan riwayat putar.
     ClearHistory,
+    /// Buka dialog playlist. Diambil [`draw`], jadi tidak pernah sampai ke
+    /// aplikasinya.
+    AskPlaylist(own::Ask),
+    /// Buat playlist berisi `songs`.
+    CreatePlaylist {
+        name: String,
+        songs: Vec<Song>,
+    },
+    RenamePlaylist {
+        id: PlaylistId,
+        name: String,
+    },
+    DeletePlaylist(PlaylistId),
+    AddToPlaylist {
+        id: PlaylistId,
+        songs: Vec<Song>,
+    },
+    /// Keluarkan lagu ke-`index` dari playlist, kalau lagunya masih `video_id`.
+    RemoveFromPlaylist {
+        id: PlaylistId,
+        index: usize,
+        video_id: String,
+    },
+    /// Pindahkan lagu ke-`from` supaya menjadi lagu ke-`to`.
+    MoveInPlaylist {
+        id: PlaylistId,
+        from: usize,
+        to: usize,
+    },
     /// Putar lagu ini sesudah lagu yang sedang diputar.
     PlayNext(Song),
     /// Tambahkan lagu ini di belakang antrean.
@@ -349,6 +385,10 @@ pub struct ViewState {
     /// dilihat di sana.
     pub(crate) settings: Option<Dialog>,
     pub(crate) settings_section: Section,
+    /// Dialog playlist, kalau sedang terbuka.
+    pub(crate) playlist: Option<own::Dialog>,
+    /// Lagu playlist sendiri yang sedang digeser ke urutan lain.
+    pub(crate) moving: Option<own::Moving>,
     /// Warna sampul terakhir, untuk tema yang mengikuti sampul. Dipakai terus
     /// sampai warna sampul lagu berikutnya diketahui.
     cover_color: Option<Rgb>,
@@ -410,6 +450,8 @@ impl Default for ViewState {
             all_songs_for: None,
             settings: None,
             settings_section: Section::default(),
+            playlist: None,
+            moving: None,
             cover_color: None,
             banner: pages::Banner::default(),
             beside: playing::Beside::default(),
@@ -442,7 +484,12 @@ pub(crate) struct Sought {
 
 impl ViewState {
     fn open_settings(&mut self) {
-        self.settings = Some(Dialog::new(self.settings_section));
+        self.open_settings_at(self.settings_section);
+    }
+
+    /// Membuka Pengaturan di bagian `section`.
+    pub(crate) fn open_settings_at(&mut self, section: Section) {
+        self.settings = Some(Dialog::new(section));
     }
 
     /// Batang posisi lagu di `rect`. Posisi yang baru dipilih ditampilkan
@@ -523,7 +570,7 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         .show_separator_line(false)
         .exact_size(TOP_HEIGHT)
         .frame(Frame::new().fill(theme::bg()))
-        .show(ui, |ui| top_bar(ui, state, content, maximized, &mut actions));
+        .show(ui, |ui| top_bar(ui, state, images, content, maximized, &mut actions));
 
     egui::Panel::left("sisi")
         .resizable(false)
@@ -550,7 +597,13 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         let mut page = ui.new_child(builder.ui_stack_info(theme::on_fill(theme::panel())));
         page.set_clip_rect(sheet);
         page.set_opacity(shown);
-        let mut cx = Cx { images, player: content.player, library: content.library, actions: &mut actions };
+        let mut cx = Cx {
+            images,
+            player: content.player,
+            library: content.library,
+            playlists: content.playlists,
+            actions: &mut actions,
+        };
         pages::show(&mut page, state, &mut cx, content);
     });
 
@@ -558,6 +611,12 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         resize_edges(ui, window, &mut actions);
     }
     settings::show(ui.ctx(), window, state, images, content, &mut actions);
+    if let Some(Action::AskPlaylist(ask)) =
+        actions.extract_if(.., |action| matches!(action, Action::AskPlaylist(_))).last()
+    {
+        state.playlist = Some(own::Dialog::new(ask, content.playlists));
+    }
+    own::show_dialog(ui.ctx(), state, images, content.playlists, &mut actions);
     notice_pill(ui, state, window, content.notice, content.player.song.is_some());
     actions
 }
@@ -579,8 +638,8 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
     if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::M)) {
         actions.push(Action::ToggleMini);
     }
-    // Halaman di belakang dialog Pengaturan tidak ikut berpindah.
-    if !content.mini && state.settings.is_none() {
+    // Halaman di belakang dialog tidak ikut berpindah.
+    if !content.mini && state.settings.is_none() && state.playlist.is_none() {
         let (back, forward, find, settings) = ui.input_mut(|input| {
             let back =
                 input.pointer.button_pressed(PointerButton::Extra1) | input.consume_key(Modifiers::ALT, Key::ArrowLeft);
@@ -625,10 +684,17 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
     }
 }
 
-/// Bilah atas: nama aplikasi, kembali dan maju, kolom cari, dan tombol
-/// jendela. Bidang kosongnya menggeser jendela, dan klik dua kali padanya
-/// membesarkan atau memulihkan jendela.
-fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized: bool, actions: &mut Vec<Action>) {
+/// Bilah atas: nama aplikasi, kembali dan maju, kolom cari, akun Google, dan
+/// tombol jendela. Bidang kosongnya menggeser jendela, dan klik dua kali
+/// padanya membesarkan atau memulihkan jendela.
+fn top_bar(
+    ui: &mut Ui,
+    state: &mut ViewState,
+    images: &mut Images,
+    content: &Content<'_>,
+    maximized: bool,
+    actions: &mut Vec<Action>,
+) {
     let rect = ui.max_rect();
     let grip = ui.interact(rect, Id::unique("pegangan-jendela"), Sense::click_and_drag());
     if grip.double_clicked() {
@@ -691,7 +757,9 @@ fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized:
         }
     }
 
-    let width = (right - 24.0 - left).clamp(160.0, 480.0);
+    let edge = pos2(right - 12.0, rect.center().y);
+    let account = profile::button(ui, edge, state, images, content.account, actions);
+    let width = (account.left() - 16.0 - left).clamp(160.0, 480.0);
     let field = Rect::from_min_size(pos2(left, rect.center().y - 20.0), vec2(width, 40.0));
     search_field(ui, field, state, content, actions);
 }
@@ -911,7 +979,11 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
     let highlight = ui.painter().add(egui::Shape::Noop);
     let mut active = None;
     for (icon, label, route) in places {
-        let here = *content.route == route || (route == Route::Explore && matches!(content.route, Route::Mood(_)));
+        let here = match content.route {
+            Route::Mood(_) => route == Route::Explore,
+            Route::Own(_) => route == Route::Library,
+            open => *open == route,
+        };
         let response = widgets::nav_item(ui, icon, label, here);
         if here {
             active = Some(response.rect);
@@ -1160,8 +1232,8 @@ fn player_bar(
     Popup::menu(&button)
         .frame(parts::menu_frame())
         .align(RectAlign::TOP_START)
-        .show(|ui| parts::song_menu(ui, actions, song, None));
-    Popup::context_menu(&open).frame(parts::menu_frame()).show(|ui| parts::song_menu(ui, actions, song, None));
+        .show(|ui| parts::song_menu(ui, actions, song, Place::List));
+    Popup::context_menu(&open).frame(parts::menu_frame()).show(|ui| parts::song_menu(ui, actions, song, Place::List));
     let lines_rect =
         Rect::from_center_size(texts.center() + vec2((1.0 - arrived) * 10.0, 0.0), vec2(texts.width(), 46.0));
     let mut lines = parts::column(ui, lines_rect, Align::Min);

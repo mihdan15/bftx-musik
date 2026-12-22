@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use bftx_musik_core::images::covering;
 use bftx_musik_core::{guard, palette};
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
+use egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
 use image::RgbaImage;
 use image::imageops::{self, FilterType};
 

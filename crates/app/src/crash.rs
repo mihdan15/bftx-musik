@@ -25,12 +25,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread::{self, ThreadId};
 
 use bftx_musik_core::{guard, player, update};
-use eframe::egui_wgpu::RenderState;
-use eframe::wgpu::DeviceLostReason;
 
 use crate::dialog::{self, Message};
 use crate::store::Store;
-use crate::{single, tray};
+use crate::{single, tray, window};
 
 /// Penanda di baris perintah untuk proses yang menampilkan pesan.
 pub const FLAG: &str = "--galat";
@@ -197,18 +195,15 @@ pub fn watch(store: &Store) {
     native::watch();
 }
 
-/// Mengawasi kartu grafis yang dipakai jendelanya. `wake` dipanggil kalau
-/// kartunya terputus, supaya bingkai berikutnya segera jalan.
-pub fn watch_graphics(state: &RenderState, wake: impl Fn() + Send + 'static) {
-    let card = state.adapter.get_info();
-    let _ = GRAPHICS.set([card.name, card.driver, card.driver_info].join(" ").trim().to_owned());
-    state.device.set_device_lost_callback(move |reason, detail| {
-        // Dilepas sendiri saat aplikasinya ditutup.
-        if reason != DeviceLostReason::Destroyed {
-            *lost() = Some(detail);
-            wake();
-        }
-    });
+/// Mencatat kartu grafis yang dipakai jendelanya, untuk catatan galat.
+pub fn uses_graphics(card: &str) {
+    let _ = GRAPHICS.set(card.to_owned());
+}
+
+/// Mencatat bahwa kartu grafisnya terputus. Aplikasinya diakhiri di bingkai
+/// berikutnya.
+pub fn lose_graphics(detail: String) {
+    *lost() = Some(detail);
 }
 
 /// Mencatat bahwa jendelanya sudah tampil. Galat sesudahnya disebut berhenti
@@ -237,9 +232,9 @@ pub fn end_without_graphics() -> ! {
 
 /// Mencatat jendela yang tidak bisa dibuka atau berhenti karena `err`, dan
 /// menampilkan pesannya.
-pub fn window_failed(err: &eframe::Error) {
+pub fn window_failed(err: &window::Error) {
     let kind = match (Kind::now(), err) {
-        (Kind::NotOpened, eframe::Error::Wgpu(_)) => Kind::NoGraphics,
+        (Kind::NotOpened, window::Error::Graphics(_)) => Kind::NoGraphics,
         (kind, _) => kind,
     };
     let what = if kind == Kind::Stopped { "Berhenti" } else { "Tidak bisa dibuka" };
@@ -377,7 +372,7 @@ fn clean(text: &str) -> String {
 }
 
 /// Letak berkas sumber tanpa folder tempat pustakanya disimpan saat program
-/// ini dibangun: `wgpu-30.0.2/src/lib.rs`.
+/// ini dibangun: `winit-0.30.13/src/window.rs`.
 fn short_path(file: &str) -> String {
     let parts: Vec<&str> = file.split(['/', '\\']).collect();
     let library = parts.iter().position(|part| part.starts_with("index.crates.io-"));
@@ -455,6 +450,8 @@ mod native {
     };
     /// Event yang membangunkan utas pencatat.
     static ALARM: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+    /// Nomor utas jendela. Namanya bisa diganti driver kartu grafis.
+    static MAIN: AtomicU32 = AtomicU32::new(0);
 
     /// Memasang penangkap galat Windows. Pencatatnya utas tersendiri, karena
     /// utas yang galat bisa kehabisan tumpukan atau sedang mengunci memori.
@@ -462,6 +459,8 @@ mod native {
         // Aman: event tanpa nama milik proses ini, dan tidak pernah ditutup.
         let Ok(alarm) = (unsafe { CreateEventW(None, true, false, None) }) else { return };
         ALARM.store(alarm.0, Ordering::SeqCst);
+        // Aman: hanya bertanya nomor utas ini.
+        MAIN.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
         let waiting = thread::Builder::new().name("bftx-musik-pencatat".to_owned()).spawn(|| {
             // Aman: event-nya hidup selama proses ini.
             unsafe { WaitForSingleObject(HANDLE(ALARM.load(Ordering::SeqCst)), INFINITE) };
@@ -530,6 +529,9 @@ mod native {
 
     /// Nama utas `id`, seperti yang diberikan saat utasnya dibuat.
     fn thread_name(id: u32) -> String {
+        if id == MAIN.load(Ordering::SeqCst) {
+            return "main".to_owned();
+        }
         // Aman: pegangan dan teksnya dilepas di sini.
         let name = unsafe {
             OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, id).ok().and_then(|thread| {
@@ -620,8 +622,8 @@ mod tests {
 
     #[test]
     fn library_paths_are_short() {
-        let library = r"D:\alat\registry\src\index.crates.io-1949cf8c6b5b557f\egui-wgpu-0.38.1\src\renderer.rs";
-        assert_eq!(short_path(library), "egui-wgpu-0.38.1/src/renderer.rs");
+        let library = r"D:\alat\registry\src\index.crates.io-1949cf8c6b5b557f\egui-winit-0.38.1\src\clipboard.rs";
+        assert_eq!(short_path(library), "egui-winit-0.38.1/src/clipboard.rs");
         assert_eq!(short_path(r"crates\app\src\view.rs"), "crates/app/src/view.rs");
     }
 

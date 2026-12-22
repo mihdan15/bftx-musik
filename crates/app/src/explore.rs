@@ -2,7 +2,7 @@
 //! lalu halaman untuk satu suasana.
 
 use bftx_musik_core::model::{Explore, Mood, Shelf};
-use eframe::egui::{
+use egui::{
     CornerRadius, CursorIcon, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2,
     vec2,
 };
@@ -90,12 +90,8 @@ fn mood_tile(ui: &Ui, rect: Rect, mood: &Mood) -> Response {
     }
     // Nama panjang turun ke baris kedua.
     let texts = Rect::from_min_max(rect.min + vec2(18.0, 0.0), rect.max - vec2(10.0, 0.0));
-    let mut job = eframe::egui::text::LayoutJob::simple(
-        mood.title.clone(),
-        theme::semibold(14.0),
-        theme::strong(),
-        texts.width(),
-    );
+    let mut job =
+        egui::text::LayoutJob::simple(mood.title.clone(), theme::semibold(14.0), theme::strong(), texts.width());
     job.wrap.max_rows = 2;
     job.wrap.overflow_character = Some('\u{2026}');
     let text = ui.fonts_mut(|fonts| fonts.layout_job(job));
@@ -121,7 +117,7 @@ pub fn mood(ui: &mut Ui, cx: &mut Cx<'_>, mood: &Mood, shelves: Option<&Load<Vec
         painter.rect_filled(mark, 3, color);
         let texts = Rect::from_min_max(pos2(mark.right() + 20.0, rect.top()), rect.max - vec2(24.0, 0.0));
         let title = RichText::new(&mood.title).font(theme::bold(38.0)).color(theme::strong());
-        parts::text_in(ui, texts, eframe::egui::Align::Min, title);
+        parts::text_in(ui, texts, egui::Align::Min, title);
         if shelves.is_empty() {
             ui.add_space(SHELF_GAP);
             parts::section_note(ui, "YouTube belum punya playlist untuk pilihan ini.", false);

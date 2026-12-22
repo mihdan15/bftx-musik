@@ -39,6 +39,9 @@ mod windows_check {
 
     /// Macam kegagalan yang dijalankan program ini.
     const SCENARIO: &str = "BFTX_MUSIK_UJI_GALAT";
+    /// Membuat kartu grafisnya dianggap tidak bisa dipakai, jadi jendelanya
+    /// gagal dibuka.
+    const NO_GRAPHICS: &str = "BFTX_MUSIK_TANPA_GRAFIS";
     /// Batas waktu tiap proses.
     const LIMIT: Duration = Duration::from_secs(30);
     /// Selama ini jawaban ditunggu sebelum pesannya muncul.
@@ -91,7 +94,7 @@ mod windows_check {
         // Tanpa kartu grafis yang bisa dipakai, yang baru gagal dibuka setelah
         // mendapat giliran. Itu cukup untuk melihat bahwa ia lanjut.
         let mut second = Command::new(env!("CARGO_BIN_EXE_bftx-musik"));
-        second.env("WGPU_BACKEND", "metal");
+        second.env(NO_GRAPHICS, "1");
         let second = folder.start(second);
         assert!(running.asked("keluar", LIMIT), "yang lama diminta keluar");
         thread::sleep(Duration::from_millis(500));
@@ -117,7 +120,7 @@ mod windows_check {
     fn a_window_that_cannot_open_is_explained() {
         let folder = Folder::new("grafis");
         let mut app = Command::new(env!("CARGO_BIN_EXE_bftx-musik"));
-        app.env("WGPU_BACKEND", "metal");
+        app.env(NO_GRAPHICS, "1");
         assert_ne!(folder.start(app).code(), 0);
         let message = folder.read_when_there("pesan.txt");
         assert!(message.starts_with("BFTX Musik tidak bisa dibuka\nKartu grafis"), "{message}");

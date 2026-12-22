@@ -5,9 +5,9 @@
 //! Pudar digambar dengan tekstur kecil yang direntangkan, jadi murah: satu
 //! bidang per pudar, berapa pun besarnya.
 
-use eframe::egui::emath::GuiRounding as _;
-use eframe::egui::epaint::{RectShape, Shadow};
-use eframe::egui::{
+use egui::emath::GuiRounding as _;
+use egui::epaint::{RectShape, Shadow};
+use egui::{
     Color32, ColorImage, Context, CornerRadius, Id, Painter, Rect, TextureHandle, TextureId, TextureOptions, Vec2, pos2,
 };
 
@@ -159,7 +159,7 @@ pub fn equalizer(painter: &Painter, rect: Rect, color: Color32, time: f64, movin
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::vec2;
+    use egui::vec2;
 
     use super::*;
 

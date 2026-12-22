@@ -10,8 +10,8 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use bftx_musik_core::palette::{self, Palette, Rgb};
-use eframe::egui::style::ScrollStyle;
-use eframe::egui::{
+use egui::style::ScrollStyle;
+use egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id, Stroke, TextStyle, Visuals, vec2,
 };
 
@@ -250,8 +250,10 @@ fn restyle(ctx: &egui::Context) {
     }
 }
 
+/// Huruf aplikasi. Karakter yang tidak ada di sini, seperti aksara Jepang atau
+/// emoji di judul lagu, digambar dengan huruf dari Windows (lihat `window`).
 fn fonts() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
     let mut add = |name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     };
@@ -260,15 +262,14 @@ fn fonts() -> FontDefinitions {
     add(BOLD, include_bytes!("../assets/font/PlusJakartaSans-Bold.ttf"));
     add(MONO, include_bytes!("../assets/font/GeistMono-Regular.ttf"));
 
-    // Huruf bawaan egui tetap dipakai sebagai cadangan untuk karakter yang
-    // tidak ada di huruf kita.
-    let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let with_fallback =
-        |first: &str| -> Vec<String> { std::iter::once(first.to_owned()).chain(fallback.iter().cloned()).collect() };
-    fonts.families.insert(FontFamily::Proportional, with_fallback(REGULAR));
-    fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), with_fallback(SEMIBOLD));
-    fonts.families.insert(FontFamily::Name(BOLD.into()), with_fallback(BOLD));
-    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, MONO.to_owned());
+    for (family, names) in [
+        (FontFamily::Proportional, vec![REGULAR]),
+        (FontFamily::Name(SEMIBOLD.into()), vec![SEMIBOLD]),
+        (FontFamily::Name(BOLD.into()), vec![BOLD]),
+        (FontFamily::Monospace, vec![MONO, REGULAR]),
+    ] {
+        fonts.families.insert(family, names.into_iter().map(str::to_owned).collect());
+    }
     fonts
 }
 

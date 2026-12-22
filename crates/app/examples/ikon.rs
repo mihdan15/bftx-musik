@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bftx_musik_app::logo;
-use eframe::egui::IconData;
+use egui::IconData;
 
 /// Ukuran yang dipakai Windows di baki, bilah tugas, menu Start, dan Explorer,
 /// pada skala layar 100 sampai 400 persen.

@@ -6,8 +6,9 @@
 //! (Aksesibilitas, Efek visual, Efek animasi), semuanya langsung selesai.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
-use eframe::egui::{Context, Ui};
+use egui::{Context, Ui};
 
 /// Lama halaman memudar masuk.
 pub const PAGE: f64 = 0.2;
@@ -39,6 +40,13 @@ pub fn linear(ctx: &Context, since: f64, length: f64) -> f32 {
         ctx.request_repaint();
     }
     t
+}
+
+/// Meminta bingkai berikutnya untuk yang memudar berulang kali selama
+/// halamannya terbuka. Di layar 144 Hz pun cukup sekitar 60 kali sedetik. egui
+/// mengurangi waktunya dengan lama satu bingkai layar.
+pub fn keep_fading(ctx: &Context) {
+    ctx.request_repaint_after(Duration::from_millis(22));
 }
 
 /// Seperti [`linear`], dengan kurva perlambatan.

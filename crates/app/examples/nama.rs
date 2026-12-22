@@ -35,11 +35,10 @@ mod windows_check {
 
     use bftx_musik_app::identity;
     use bftx_musik_app::media::MediaControls;
+    use bftx_musik_app::window::{self, Frame, Program};
     use bftx_musik_app::{NAME, theme};
     use bftx_musik_core::model::{Named, Song};
     use bftx_musik_core::player::{Snapshot, Status};
-    use eframe::egui;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::ApplicationModel::AppInfo;
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
     use windows::core::HSTRING;
@@ -58,13 +57,11 @@ mod windows_check {
         reported: bool,
     }
 
-    impl eframe::App for Probe {
-        fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    impl Program for Probe {
+        fn logic(&mut self, ctx: &egui::Context, frame: &Frame) {
             if !self.tried {
                 self.tried = true;
-                if let Ok(RawWindowHandle::Win32(handle)) = frame.window_handle().map(|handle| handle.as_raw()) {
-                    self.media = MediaControls::attach(handle.hwnd.get(), || ()).ok();
-                }
+                self.media = MediaControls::attach(frame.handle(), || ()).ok();
                 println!("Kontrol media : {}", if self.media.is_some() { "terdaftar" } else { "gagal" });
             }
             if let Some(media) = &mut self.media {
@@ -81,8 +78,10 @@ mod windows_check {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
 
-        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-            ui.painter().rect_filled(ui.max_rect(), 0, theme::bg());
+        fn ui(&mut self, _ui: &mut egui::Ui) {}
+
+        fn background(&self) -> egui::Color32 {
+            theme::bg()
         }
     }
 
@@ -180,13 +179,9 @@ mod windows_check {
         };
         let mut options = bftx_musik_app::options_for(&bftx_musik_app::store::Store::nowhere());
         options.viewport = options.viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
-        let run = eframe::run_native(
-            NAME,
-            options,
-            Box::new(move |_| {
-                Ok(Box::new(Probe { media: None, tried: false, started: Instant::now(), player, reported: false }))
-            }),
-        );
+        let run = window::run(options, move |_, _| {
+            Box::new(Probe { media: None, tried: false, started: Instant::now(), player, reported: false })
+        });
 
         let removed = identity::remove_shortcut(&shortcut);
         println!("Pintasan uji  : {}", if removed.is_ok() { "sudah dihapus" } else { "gagal dihapus" });

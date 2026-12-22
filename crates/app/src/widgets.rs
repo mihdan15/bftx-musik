@@ -1,12 +1,13 @@
 //! Kendali yang digambar sendiri: ikon, tombol, batang geser, dan sampul.
 
 use std::f32::consts::{PI, TAU};
+use std::time::Duration;
 
-use eframe::egui::emath::GuiRounding as _;
-use eframe::egui::epaint::Mesh;
-use eframe::egui::{
-    Align2, Color32, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+use egui::emath::GuiRounding as _;
+use egui::epaint::Mesh;
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::images::Images;
@@ -83,6 +84,14 @@ pub enum Icon {
     Download,
     /// Siku ke bawah, untuk tombol yang membuka daftar pilihan.
     Down,
+    /// Baris-baris dengan tanda tambah, untuk memasukkan lagu ke playlist.
+    AddTo,
+    /// Pensil, untuk mengganti nama.
+    Pen,
+    /// Tempat sampah, untuk menghapus.
+    Trash,
+    /// Panah keluar dari pintu, untuk keluar dari akun.
+    Leave,
     /// Tombol jendela.
     Minimize,
     Maximize,
@@ -198,9 +207,7 @@ pub fn icon_button(
     };
     let area = Rect::from_center_size(center, Vec2::splat(size));
     if icon == Icon::Loading {
-        let turn = ui.input(|input| input.time) as f32 * 0.9;
-        paint_spinner(painter, center, size * 0.38, turn, ink);
-        ui.ctx().request_repaint();
+        spin(ui, center, size * 0.38, ink);
     } else {
         paint_icon(painter, area, icon, ink);
     }
@@ -466,6 +473,31 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
         Icon::Down => {
             painter.add(Shape::line(vec![at(0.22, 0.38), at(0.50, 0.66), at(0.78, 0.38)], stroke));
         }
+        Icon::AddTo => {
+            for (y, right) in [(0.22, 0.86), (0.48, 0.86), (0.74, 0.46)] {
+                painter.line_segment([at(0.12, y), at(right, y)], stroke);
+            }
+            painter.line_segment([at(0.74, 0.60), at(0.74, 0.92)], stroke);
+            painter.line_segment([at(0.58, 0.76), at(0.90, 0.76)], stroke);
+        }
+        Icon::Pen => {
+            let body = vec![at(0.16, 0.84), at(0.21, 0.63), at(0.67, 0.17), at(0.83, 0.33), at(0.37, 0.79)];
+            painter.add(Shape::closed_line(body, stroke));
+            painter.line_segment([at(0.56, 0.28), at(0.72, 0.44)], stroke);
+        }
+        Icon::Trash => {
+            painter.line_segment([at(0.16, 0.26), at(0.84, 0.26)], stroke);
+            painter.add(Shape::line(vec![at(0.38, 0.26), at(0.38, 0.14), at(0.62, 0.14), at(0.62, 0.26)], stroke));
+            painter.add(Shape::line(vec![at(0.25, 0.26), at(0.29, 0.86), at(0.71, 0.86), at(0.75, 0.26)], stroke));
+            painter.line_segment([at(0.43, 0.42), at(0.44, 0.70)], stroke);
+            painter.line_segment([at(0.57, 0.42), at(0.56, 0.70)], stroke);
+        }
+        Icon::Leave => {
+            let door = [(0.40, 0.84), (0.24, 0.84), (0.16, 0.76), (0.16, 0.24), (0.24, 0.16), (0.40, 0.16)];
+            painter.add(Shape::line(door.iter().map(|&(x, y)| at(x, y)).collect(), stroke));
+            painter.line_segment([at(0.40, 0.50), at(0.84, 0.50)], stroke);
+            painter.add(Shape::line(vec![at(0.66, 0.32), at(0.84, 0.50), at(0.66, 0.68)], stroke));
+        }
         Icon::Minimize => {
             painter.line_segment([at(0.0, 0.5), at(1.0, 0.5)], thin);
         }
@@ -547,15 +579,27 @@ pub fn heart_button(ui: &mut Ui, rect: Rect, id: Id, liked: bool, label: &str) -
     response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
 }
 
-/// Tiga perempat lingkaran yang berputar. `turn` dalam putaran penuh.
-pub fn paint_spinner(painter: &Painter, center: Pos2, radius: f32, turn: f32, color: Color32) {
+/// Tiga perempat lingkaran yang berputar, tanda sesuatu sedang dimuat. Digambar
+/// sekitar 30 kali sedetik.
+pub fn spin(ui: &Ui, center: Pos2, radius: f32, color: Color32) {
+    let turn = (ui.input(|input| input.time) * 0.9).fract() as f32;
     let points = (0..=24)
         .map(|step| {
             let angle = (turn + 0.75 * step as f32 / 24.0) * TAU;
             center + radius * vec2(angle.cos(), angle.sin())
         })
         .collect();
-    painter.add(Shape::line(points, Stroke::new(2.2, color)));
+    ui.painter().add(Shape::line(points, Stroke::new(2.2, color)));
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+}
+
+/// Lingkaran berputar selebar `size`, di sebelah atau di atas tulisannya.
+pub fn spinner(ui: &mut Ui, size: f32) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    response.widget_info(|| WidgetInfo::new(Role::ProgressIndicator));
+    if ui.is_rect_visible(rect) {
+        spin(ui, rect.center(), size / 2.0 - 2.0, theme::accent_text());
+    }
 }
 
 /// Ikon pengeras suara dengan gelombang sesuai `volume` (0 sampai 1).
@@ -598,6 +642,8 @@ pub enum PillLook {
     Quiet,
     /// Bergaris tepi saja, untuk tindakan pendamping di atas gambar.
     Outline,
+    /// Merah, untuk menghapus sesuatu yang tidak bisa dikembalikan.
+    Danger,
 }
 
 /// Tombol lonjong bertulisan, dengan ikon di depannya kalau ada. `name`
@@ -608,12 +654,16 @@ pub fn pill_button(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, loo
     const ICON: f32 = 15.0;
     const ICON_GAP: f32 = 9.0;
 
-    let ink = if look == PillLook::Primary { theme::on_accent() } else { theme::strong() };
+    let ink = match look {
+        PillLook::Primary => theme::on_accent(),
+        PillLook::Danger => theme::WHITE,
+        PillLook::Quiet | PillLook::Outline => theme::strong(),
+    };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.5), ink);
     let icon_width = if icon.is_some() { ICON + ICON_GAP } else { 0.0 };
     let width = (galley.size().x + icon_width + 2.0 * SIDE).ceil();
     let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
 
     if ui.is_rect_visible(rect) {
         let lit = response.hovered() || response.is_pointer_button_down_on();
@@ -636,6 +686,12 @@ pub fn pill_button(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, loo
                 }
                 let edge = Stroke::new(1.5, theme::veil(if lit { 200 } else { 120 }));
                 painter.rect_stroke(rect, radius, edge, StrokeKind::Inside);
+            }
+            PillLook::Danger => {
+                painter.rect_filled(rect, radius, theme::danger());
+                if lit {
+                    painter.rect_filled(rect, radius, Color32::from_white_alpha(26));
+                }
             }
         }
         if response.has_focus() {
@@ -819,9 +875,7 @@ pub fn chip(ui: &mut Ui, label: &str, state: ChipState, hint: &str) -> Response 
     if state == ChipState::Busy {
         // Tulisannya tetap di tempat, jadi lebar tombolnya tidak berubah.
         painter.text(rect.center(), Align2::CENTER_CENTER, label, theme::semibold(13.0), ink.gamma_multiply(0.45));
-        let turn = ui.input(|input| input.time) as f32 * 0.9;
-        paint_spinner(painter, rect.center(), 7.0, turn, ink);
-        ui.ctx().request_repaint();
+        spin(ui, rect.center(), 7.0, ink);
     } else {
         painter.text(rect.center(), Align2::CENTER_CENTER, label, theme::semibold(13.0), ink);
     }
@@ -995,6 +1049,63 @@ pub fn cover(ui: &Ui, images: &mut Images, rect: Rect, url: Option<&str>, shape:
     if let Some(shown) = shown {
         let uv = paint::covering_uv(shown.size, rect.size());
         paint::texture(ui.painter(), rect, radius, shown.id, uv, Color32::WHITE.gamma_multiply(shown.opacity));
+    }
+}
+
+/// Gambar playlist dari sampul lagu-lagunya: empat sampul dalam kotak dua kali
+/// dua, atau satu sampul kalau hanya itu yang ada.
+pub fn mosaic(ui: &Ui, images: &mut Images, rect: Rect, covers: &[&str]) {
+    let &[top_left, top_right, bottom_left, bottom_right] = covers else {
+        return cover(ui, images, rect, covers.first().copied(), CoverShape::Square);
+    };
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    // Hanya sudut luarnya yang membulat, dan pertemuannya pas di piksel.
+    let radius = radius_of(rect, CoverShape::Square).round() as u8;
+    let none = CornerRadius::ZERO;
+    let middle = rect.center().round_to_pixels(ui.pixels_per_point());
+    let quarters = [
+        (top_left, Rect::from_min_max(rect.min, middle), CornerRadius { nw: radius, ..none }),
+        (
+            top_right,
+            Rect::from_min_max(pos2(middle.x, rect.top()), pos2(rect.right(), middle.y)),
+            CornerRadius { ne: radius, ..none },
+        ),
+        (
+            bottom_left,
+            Rect::from_min_max(pos2(rect.left(), middle.y), pos2(middle.x, rect.bottom())),
+            CornerRadius { sw: radius, ..none },
+        ),
+        (bottom_right, Rect::from_min_max(middle, rect.max), CornerRadius { se: radius, ..none }),
+    ];
+    ui.painter().rect_filled(rect, radius, theme::surface());
+    for (url, area, corners) in quarters {
+        if let Some(shown) = images.shown(url, area.width().max(area.height())) {
+            let uv = paint::covering_uv(shown.size, area.size());
+            paint::texture(ui.painter(), area, corners, shown.id, uv, Color32::WHITE.gamma_multiply(shown.opacity));
+        }
+    }
+}
+
+/// Foto akun yang bulat. Tanpa foto, yang tampil huruf pertama namanya.
+pub fn avatar(ui: &Ui, images: &mut Images, rect: Rect, url: Option<&str>, name: &str) {
+    if url.is_some() {
+        return cover(ui, images, rect, url, CoverShape::Round);
+    }
+    let painter = ui.painter();
+    painter.circle_filled(rect.center(), rect.width() / 2.0, theme::surface_high());
+    match name.trim().chars().next() {
+        Some(letter) => {
+            let font = theme::semibold(rect.height() * 0.42);
+            let text = letter.to_uppercase().to_string();
+            painter.text(rect.center(), Align2::CENTER_CENTER, text, font, theme::text());
+        }
+        None => {
+            let area = Rect::from_center_size(rect.center(), rect.size() * 0.5);
+            paint_icon(painter, area, Icon::Person, theme::text());
+        }
     }
 }
 

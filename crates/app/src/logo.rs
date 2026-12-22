@@ -9,7 +9,7 @@
 //! gambar yang dibuat dari sini (ikon exe dan ikon PNG situs) ditulis ulang
 //! dengan contoh `ikon`.
 
-use eframe::egui::{Color32, IconData};
+use egui::{Color32, IconData};
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Point, Rect, RoundedRect, Shape, Vec2};
 use vello_cpu::peniko::ImageAlphaType;
@@ -71,12 +71,6 @@ pub fn icon(side: usize) -> IconData {
     draw(side, margin, CORNER, side <= SIMPLE_UP_TO)
 }
 
-/// Ikon jendela. eframe mengecilkannya sendiri untuk bilah tugas, jadi
-/// gambarnya besar tetapi sederhana.
-pub fn window_icon() -> IconData {
-    draw(256, 10.0, CORNER, true)
-}
-
 /// Ikon selebar `side` piksel yang pinknya penuh sampai tepi, untuk sistem yang
 /// membulatkan sudutnya sendiri.
 pub fn full_icon(side: usize) -> IconData {
@@ -107,8 +101,8 @@ fn draw(side: usize, margin: f64, corner: f64, simple: bool) -> IconData {
     let mut pixels = Pixmap::new(edge, edge);
     context.render(&mut pixels, &mut Resources::new());
     let mut rgba = pixels.take_rgba8(ImageAlphaType::Alpha);
-    // Piksel yang bening pun pink. eframe mengecilkan ikon jendela tanpa
-    // memperhitungkan beningnya, jadi warna hitam di sana menggelapkan sudutnya.
+    // Piksel yang bening pun pink. Kalau ikonnya dikecilkan lagi tanpa
+    // memperhitungkan beningnya, warna hitam di sana menggelapkan sudutnya.
     for pixel in rgba.as_chunks_mut::<4>().0.iter_mut().filter(|pixel| pixel[3] == 0) {
         *pixel = [PINK.r(), PINK.g(), PINK.b(), 0];
     }

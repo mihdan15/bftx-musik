@@ -15,24 +15,29 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # HTTP. TLS memakai rustls dengan penyedia kripto ring, bukan aws-lc-rs bawaan
-# ureq, karena aws-lc-rs butuh NASM untuk dibangun di Windows. Sertifikat
-# diperiksa lewat penyimpanan sertifikat sistem operasi, supaya aplikasi tetap
-# jalan di komputer yang antivirusnya memeriksa lalu lintas HTTPS.
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip", "json", "platform-verifier"] }
+# ureq, karena aws-lc-rs butuh NASM untuk dibangun di Windows. Pemeriksa
+# sertifikatnya dipilih di crates/core menurut sistem operasinya.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 # Dekode audio. Hanya MP4 dan AAC yang dinyalakan, itu yang dipakai YouTube
-# untuk itag 140.
-symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "opt-simd"] }
+# untuk itag 140. Fitur opt-simd tidak dinyalakan, karena ia membawa rustfft
+# yang isinya hampir satu MB.
+symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4"] }
 
 # Keluaran suara saja. Dekoder bawaan rodio tidak dipakai karena masih
 # memakai symphonia 0.5, yang memindai seluruh berkas sebelum mulai memutar.
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 
-# Jendela aplikasi, digambar lewat wgpu.
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "accesskit", "clipboard", "default_fonts", "system_fonts"] }
+# Isi jendela aplikasi. Jendelanya sendiri dan penggambarnya buatan sendiri,
+# lihat crates/app/src/window.rs dan gpu.rs.
+egui = { version = "0.38", default-features = false, features = ["bytemuck"] }
+# Catatan dari pustaka-pustaka lain tidak dibaca siapa pun, jadi kalimatnya
+# dibuang dari versi rilis.
+log = { version = "0.4", features = ["release_max_level_off"] }
+tracing = { version = "0.1", default-features = false, features = ["release_max_level_off"] }
 # Uji tampilan tanpa membuka jendela.
-egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
+egui_kittest = { version = "0.38", features = ["snapshot"] }
 # Membuka sampul dan foto (JPEG, PNG, WebP), dan menyimpan potret jendela ke
 # PNG di program pemeriksa.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -42,12 +47,35 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 [profile.dev.package."*"]
 opt-level = 2
 
+# Mesin di dalam APK. Ukurannya didahulukan, karena pekerjaannya lebih banyak
+# menunggu jaringan.
+[profile.apk]
+inherits = "release"
+opt-level = "z"
+[profile.apk.package]
+"*".opt-level = "z"
+
 [profile.release]
 opt-level = 3
-lto = "thin"
+# Lebih lama dibangun, tetapi hasilnya paling kecil.
+lto = "fat"
 codegen-units = 1
 # Nama fungsi dan nomor baris untuk jejak di galat.txt. Di Windows letaknya di
 # berkas .pdb tersendiri, jadi bftx-musik.exe tidak membesar. Di Android ikut
 # dibuang strip.
 debug = "line-tables-only"
 strip = true
+
+# Pustaka yang jarang bekerja dibuat kecil. Yang menggambar tiap bingkai,
+# membuka sampul, dan mendekode audio tetap dibuat cepat.
+[profile.release.package]
+"*".opt-level = "s"
+egui.opt-level = 3
+epaint.opt-level = 3
+emath.opt-level = 3
+ecolor.opt-level = 3
+image.opt-level = 3
+image-webp.opt-level = 3
+zune-jpeg.opt-level = 3
+symphonia-core.opt-level = 3
+symphonia-codec-aac.opt-level = 3

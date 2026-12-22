@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use bftx_musik_core::model::{AccountLibrary, Link, Page, Shelf, Song, Target};
-use eframe::egui::{
+use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Rect, RichText, Role, ScrollArea,
     Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
@@ -14,12 +14,11 @@ use eframe::egui::{
 use crate::paint::{self, Side};
 use crate::parts::{self, CardRef, Cx, INSET, Lead, Look};
 use crate::view::{AccountState, Action, Content, Load, Route, SearchResults, ViewState};
-use crate::widgets::{self, CoverShape, Icon, PillLook};
-use crate::{explore, playing, theme};
+use crate::widgets::{self, ButtonLook, CoverShape, Icon, PillLook};
+use crate::{explore, gerak, own, playing, theme};
 
 const EMPTY_SEARCH: &str = "Ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter.";
-const EMPTY_LIBRARY: &str =
-    "Koleksi masih kosong. Tekan tanda hati di baris lagu, atau Simpan di halaman album, playlist, dan penyanyi.";
+const EMPTY_LIBRARY: &str = "Koleksi masih kosong. Tekan tanda hati di baris lagu, Simpan di halaman album atau penyanyi, atau buat playlist sendiri.";
 const EMPTY_LIBRARY_ACCOUNT: &str =
     "Playlist dan riwayat YouTube Music Anda bisa tampil di sini setelah masuk dengan akun Google di Pengaturan.";
 pub const SIGNING_IN: &str = "Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai.";
@@ -75,6 +74,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         Route::Library => library(ui, state, cx, content.account),
         Route::Playing => playing::show(ui, state, cx, content),
         Route::Page(target) => page(ui, cx, target, content.page),
+        Route::Own(id) => own::show(ui, state, cx, *id),
     }
 }
 
@@ -151,6 +151,7 @@ fn play_action(card: CardRef<'_>, shelf: &Shelf) -> Action {
             let index = songs.iter().position(|shelf_song| shelf_song.video_id == song.video_id).unwrap_or(0);
             Action::Play { songs, index }
         }
+        CardRef::Own(playlist) => Action::Play { songs: playlist.songs.clone(), index: 0 },
     }
 }
 
@@ -169,6 +170,7 @@ fn open_target(card: CardRef<'_>) -> Option<(Target, &'static str)> {
             let album = song.album.as_ref()?.browse_id.as_deref()?;
             Some((Target::from_browse_id(album)?, "Lihat album"))
         }
+        CardRef::Own(_) => None,
     }
 }
 
@@ -212,7 +214,7 @@ fn banner(ui: &mut Ui, banner: &mut Banner, cx: &mut Cx<'_>, features: &[Feature
     if shown >= 1.0 {
         banner.previous = None;
     } else {
-        ui.ctx().request_repaint();
+        gerak::keep_fading(ui.ctx());
     }
     let cover_side = height - 68.0;
     let with_cover = width >= 620.0;
@@ -560,7 +562,8 @@ fn page(ui: &mut Ui, cx: &mut Cx<'_>, target: &Target, page: Option<&Load<Page>>
     });
 }
 
-/// Tombol di kepala halaman: Putar, kalau halamannya punya lagu, dan Simpan.
+/// Tombol di kepala halaman: Putar, kalau halamannya punya lagu, Simpan, dan
+/// memasukkan semua lagu album atau playlist ke playlist sendiri.
 fn header_buttons(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
@@ -579,39 +582,80 @@ fn header_buttons(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
         if widgets::pill_button(ui, Some(icon), label, &name, PillLook::Outline).clicked() {
             cx.actions.push(Action::ToggleSave(crate::link_to(page)));
         }
+        if !page.songs.is_empty() && !matches!(page.target, Target::Artist(_)) {
+            let (area, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+            let id = Id::unique("semua-ke-playlist");
+            let look = ButtonLook::Soft;
+            if widgets::icon_button(ui, area, id, Icon::AddTo, "Tambah semua lagu ke playlist", look, true).clicked() {
+                cx.actions.push(Action::AskPlaylist(own::Ask::Choose(page.songs.clone())));
+            }
+        }
     });
 }
 
-/// Kepala halaman album dan playlist: sampul besar di atas latar warna
-/// sampulnya, judul, keterangan, dan tombol putar.
+/// Tulisan di kepala halaman album atau playlist.
+pub struct Heading<'a> {
+    /// Jenis halamannya, di atas judul.
+    pub kind: &'a str,
+    pub title: &'a str,
+    /// Keterangan di bawah judul. Boleh kosong.
+    pub details: &'a str,
+    /// Gambar yang warnanya menjadi latar.
+    pub url: Option<&'a str>,
+}
+
+/// Kepala halaman album dan playlist dari YouTube.
 fn page_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &Page) {
+    // Jenisnya sudah ditampilkan di atas judul, jadi tidak diulang di
+    // keterangannya.
+    let kind = kind_of(&page.target, &page.subtitle);
+    let details = page.subtitle.strip_prefix(&format!("{kind} \u{2022} ")).unwrap_or(&page.subtitle);
+    let url = page.thumbnail.as_deref();
+    let text = Heading { kind: &kind, title: &page.title, details, url };
+    heading(
+        ui,
+        cx,
+        &text,
+        |ui, cx, rect| widgets::cover(ui, cx.images, rect, url, CoverShape::Square),
+        |ui, cx| header_buttons(ui, cx, page),
+    );
+}
+
+/// Kepala halaman berisi lagu: gambar besar di atas latar warna gambarnya,
+/// judul, keterangan, dan tombol. `cover` menggambar gambarnya, `buttons`
+/// tombolnya.
+pub fn heading(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    text: &Heading<'_>,
+    cover: impl FnOnce(&mut Ui, &mut Cx<'_>, Rect),
+    buttons: impl FnOnce(&mut Ui, &mut Cx<'_>),
+) {
     const COVER: f32 = 220.0;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, COVER + 56.0), Sense::hover());
     let _inks = theme::over_picture();
-    let url = page.thumbnail.as_deref();
-    backdrop(ui, cx, rect, url, 24);
+    backdrop(ui, cx, rect, text.url, 24);
 
-    let cover = Rect::from_min_size(rect.min + vec2(28.0, 28.0), Vec2::splat(COVER));
-    paint::glow(ui.painter(), cover, widgets::radius_of(cover, CoverShape::Square), Color32::from_black_alpha(160), 36);
-    widgets::cover(ui, cx.images, cover, url, CoverShape::Square);
+    let picture = Rect::from_min_size(rect.min + vec2(28.0, 28.0), Vec2::splat(COVER));
+    let radius = widgets::radius_of(picture, CoverShape::Square);
+    paint::glow(ui.painter(), picture, radius, Color32::from_black_alpha(160), 36);
+    cover(ui, cx, picture);
 
     // Teksnya disusun dari bawah, supaya tombol putar sejajar dengan dasar
     // sampul berapa pun panjang judulnya.
-    let texts = Rect::from_min_max(pos2(cover.right() + 28.0, cover.top()), pos2(rect.right() - 28.0, cover.bottom()));
+    let right = rect.right() - 28.0;
+    let texts = Rect::from_min_max(pos2(picture.right() + 28.0, picture.top()), pos2(right, picture.bottom()));
     let mut lines = ui.new_child(UiBuilder::new().max_rect(texts).layout(Layout::bottom_up(Align::Min)));
     lines.spacing_mut().item_spacing.y = 6.0;
-    header_buttons(&mut lines, cx, page);
+    buttons(&mut lines, cx);
     lines.add_space(10.0);
-    // Jenisnya sudah ditampilkan di atas judul, jadi tidak diulang di sini.
-    let kind = kind_of(&page.target, &page.subtitle);
-    let details = page.subtitle.strip_prefix(&format!("{kind} \u{2022} ")).unwrap_or(&page.subtitle);
-    if !details.is_empty() {
-        lines.add(parts::clamped_label(details, theme::regular(14.5), theme::strong().gamma_multiply(0.8), 2));
+    if !text.details.is_empty() {
+        lines.add(parts::clamped_label(text.details, theme::regular(14.5), theme::strong().gamma_multiply(0.8), 2));
     }
-    lines.add(parts::clamped_label(&page.title, theme::bold(44.0), theme::strong(), 2));
+    lines.add(parts::clamped_label(text.title, theme::bold(44.0), theme::strong(), 2));
     lines.add(parts::plain_label(
-        RichText::new(kind).font(theme::semibold(13.5)).color(theme::strong().gamma_multiply(0.75)),
+        RichText::new(text.kind).font(theme::semibold(13.5)).color(theme::strong().gamma_multiply(0.75)),
     ));
 }
 
@@ -666,14 +710,20 @@ fn backdrop(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, url: Option<&str>, radius:
     paint::fade(painter, rect, radius, theme::bg().gamma_multiply(0.35), Side::Left);
 }
 
-/// Koleksi: pustaka YouTube Music kalau sudah masuk dengan akun Google, lalu
-/// lagu yang disukai, album, playlist, dan penyanyi yang disimpan, dan lagu
-/// yang baru diputar. Bagian selain pustaka YouTube Music tersimpan di
-/// komputer ini.
+/// Koleksi: playlist buatan sendiri, pustaka YouTube Music kalau sudah masuk
+/// dengan akun Google, lalu lagu yang disukai, album, playlist, dan penyanyi
+/// yang disimpan, dan lagu yang baru diputar. Bagian selain pustaka YouTube
+/// Music tersimpan di komputer ini.
 fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, account: &AccountState) {
     let library = cx.library;
-    if library.is_empty() && *account == AccountState::SignedOut {
-        return parts::notice(ui, EMPTY_LIBRARY, Some(EMPTY_LIBRARY_ACCOUNT), false);
+    let own = &cx.playlists.list;
+    if library.is_empty() && own.is_empty() && *account == AccountState::SignedOut {
+        parts::notice(ui, EMPTY_LIBRARY, Some(EMPTY_LIBRARY_ACCOUNT), false);
+        ui.vertical_centered(|ui| {
+            ui.add_space(14.0);
+            new_playlist_button(ui, cx, PillLook::Quiet);
+        });
+        return;
     }
     scrolled(ui, ("koleksi", ""), |ui| {
         library_header(ui, cx);
@@ -681,6 +731,11 @@ fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, account: &Accoun
         let gap = |ui: &mut Ui| {
             ui.add_space(if first.replace(false) { 22.0 } else { SHELF_GAP });
         };
+
+        if !own.is_empty() {
+            gap(ui);
+            parts::shelf(ui, cx, ("koleksi", 2), "Playlist saya", own.iter().map(CardRef::Own));
+        }
 
         if let AccountState::SignedIn { library: found, .. } = account {
             youtube_library(ui, state, cx, found, &gap);
@@ -842,8 +897,15 @@ fn account_prompt(ui: &mut Ui, cx: &mut Cx<'_>, account: &AccountState) {
     });
 }
 
+/// Tombol untuk membuat playlist sendiri yang masih kosong.
+fn new_playlist_button(ui: &mut Ui, cx: &mut Cx<'_>, look: PillLook) {
+    if widgets::pill_button(ui, Some(Icon::Plus), own::NEW, own::NEW, look).clicked() {
+        cx.actions.push(Action::AskPlaylist(own::Ask::Create(Vec::new())));
+    }
+}
+
 /// Kepala halaman Koleksi: bidang aksen redup, jumlah isinya, dan tombol untuk
-/// memutar semua lagu yang disukai.
+/// memutar semua lagu yang disukai dan membuat playlist.
 fn library_header(ui: &mut Ui, cx: &mut Cx<'_>) {
     let library = cx.library;
     let width = ui.available_width();
@@ -854,6 +916,7 @@ fn library_header(ui: &mut Ui, cx: &mut Cx<'_>) {
 
     let artists = library.saved.iter().filter(|link| matches!(link.target, Target::Artist(_))).count();
     let counts = [
+        (cx.playlists.list.len(), "playlist sendiri"),
         (library.liked.len(), "lagu disukai"),
         (library.saved.len() - artists, "album dan playlist"),
         (artists, "penyanyi"),
@@ -864,13 +927,17 @@ fn library_header(ui: &mut Ui, cx: &mut Cx<'_>) {
     let texts = Rect::from_min_max(rect.min + vec2(36.0, 24.0), rect.max - vec2(36.0, 28.0));
     let mut lines = ui.new_child(UiBuilder::new().max_rect(texts).layout(Layout::bottom_up(Align::Min)));
     lines.spacing_mut().item_spacing.y = 6.0;
-    if !library.liked.is_empty() {
-        let label = "Putar lagu disukai";
-        if widgets::pill_button(&mut lines, Some(Icon::Play), label, label, PillLook::Primary).clicked() {
-            cx.actions.push(Action::Play { songs: library.liked.clone(), index: 0 });
+    lines.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        if !library.liked.is_empty() {
+            let label = "Putar lagu disukai";
+            if widgets::pill_button(ui, Some(Icon::Play), label, label, PillLook::Primary).clicked() {
+                cx.actions.push(Action::Play { songs: library.liked.clone(), index: 0 });
+            }
         }
-        lines.add_space(10.0);
-    }
+        new_playlist_button(ui, cx, PillLook::Outline);
+    });
+    lines.add_space(10.0);
     if !summary.is_empty() {
         lines.add(parts::plain_label(
             RichText::new(summary.join(", ")).font(theme::regular(15.0)).color(theme::strong().gamma_multiply(0.82)),

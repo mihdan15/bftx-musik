@@ -10,14 +10,14 @@ use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
 use bftx_musik_core::model::{Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
 use bftx_musik_core::translate::{self, Translation};
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
     Align, Color32, CursorIcon, FontId, Label, Layout, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::paint::{self, Side};
-use crate::parts::{self, Cx, Lead};
+use crate::parts::{self, Cx, Lead, Place};
 use crate::view::{Action, Content, Load, Route, Setting, ViewState};
 use crate::widgets::{self, ChipState, CoverShape, PillLook};
 use crate::{gerak, theme};
@@ -171,14 +171,13 @@ fn queue_view(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, queue: &[Song]) {
             ui.add_space(4.0);
         }
         // Klik sebuah lagu pindah ke lagu itu tanpa mengganti antrean.
-        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
-        for (index, queued) in queue.iter().enumerate() {
+        parts::rows(ui, queue.len(), |ui, index| {
             let is_current = current == Some(index);
-            if parts::song_row(ui, cx, index, queued, Lead::Cover, is_current, Some(index)).clicked() {
+            let place = Place::Queue(index);
+            if parts::song_row(ui, cx, index, &queue[index], Lead::Cover, is_current, place).clicked() {
                 cx.actions.push(Action::JumpTo(index));
             }
-        }
-        ui.spacing_mut().item_spacing.y = spacing;
+        });
     });
 }
 

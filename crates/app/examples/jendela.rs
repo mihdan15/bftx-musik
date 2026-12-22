@@ -20,7 +20,11 @@
 //!
 //! Dengan kata `mini`, setelah berandanya dimuat jendelanya dikecilkan
 //! menjadi mini player dengan Ctrl+M, dipotret ke `jendela-mini.png`, lalu
-//! dibesarkan lagi. Ukuran dan letak jendela di tiap tahap dicetak.
+//! dibesarkan lagi. Ukuran dan letak jendela di tiap tahap dicetak, dan jendela
+//! besarnya harus kembali seperti semula.
+//!
+//! Di setiap pemeriksaan, alamat situsnya dibuka lewat egui dan harus sampai ke
+//! pembuka peramban. Perambannya sendiri tidak dibuka.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -30,8 +34,9 @@ use std::time::{Duration, Instant};
 
 use bftx_musik_app::store::Store;
 use bftx_musik_app::view::Load;
-use bftx_musik_app::{App, NAME, theme};
-use eframe::egui::{self, Align2, Event, Key, Modifiers, Rect, pos2};
+use bftx_musik_app::window::{self, Frame, Program};
+use bftx_musik_app::{App, browser, theme};
+use egui::{Align2, Event, Key, Modifiers, OpenUrl, Rect, pos2};
 
 /// Bingkai yang dilewatkan dulu, supaya font sistem sempat dimuat.
 const WARM_UP_FRAMES: u32 = 12;
@@ -52,6 +57,9 @@ const SAMPLES: [&str; 5] = [
     "Tanda: \u{2019} \u{201c} \u{201d} \u{2026} \u{b7} \u{266a} \u{2665} \u{2605} \u{2122} \u{a9} \u{20ac}",
     "Emoji: Hujan + Perasaan \u{1f327}\u{fe0f}\u{1f3b6}   Favorit selamanya! \u{1faf6}   \u{1f525} \u{2764}\u{fe0f} \u{2728} \u{1f3a7} \u{1f1ee}\u{1f1e9} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
 ];
+
+/// Halaman yang dibuka untuk diperiksa.
+const PAGE: &str = "https://musik.bftx.site";
 
 /// Lama menunggu jendela selesai berubah ukuran.
 const RESIZE_TIME: Duration = Duration::from_millis(900);
@@ -81,8 +89,10 @@ struct Probe {
     stage: Stage,
     /// Tekan Ctrl+M pada bingkai berikutnya.
     press: bool,
-    /// Ukuran dan letak jendela di tiap tahap.
+    /// Ukuran dan letak jendela di tiap tahap, dan bisa tidaknya ditarik.
     sizes: Vec<String>,
+    /// Jendela besar sebelum menjadi mini player.
+    before: Option<(Rect, bool)>,
     started: Instant,
     frames: u32,
     /// Bingkai berturut-turut dengan beranda sudah dimuat dan tanpa gambar
@@ -106,6 +116,7 @@ impl Probe {
             stage: Stage::Big,
             press: false,
             sizes: Vec::new(),
+            before: None,
             started: Instant::now(),
             frames: 0,
             calm: 0,
@@ -159,13 +170,21 @@ impl Probe {
         ))
     }
 
-    /// Mencatat ukuran dan letak jendela di tahap `stage`.
-    fn measure(&mut self, ctx: &egui::Context, stage: &str) {
+    /// Mencatat ukuran dan letak jendela di tahap `stage`, dan bisa tidaknya
+    /// ditarik.
+    fn measure(&mut self, ctx: &egui::Context, frame: &Frame, stage: &str) -> Option<(Rect, bool)> {
         let (inner, outer) = ctx.input(|input| (input.viewport().inner_rect, input.viewport().outer_rect));
-        let size =
-            inner.map_or("tidak diketahui".to_owned(), |inner| format!("{} x {}", inner.width(), inner.height()));
-        let place = outer.map_or("tidak diketahui".to_owned(), |outer| format!("{}, {}", outer.left(), outer.top()));
-        self.sizes.push(format!("{stage}: {size} di {place}, mini player: {}", self.app.is_mini()));
+        let area = Rect::from_min_size(outer?.min, inner?.size());
+        let stretches = stretches(frame.handle());
+        self.sizes.push(format!(
+            "{stage}: {} x {} di {}, {}, bisa ditarik: {stretches}, mini player: {}",
+            area.width(),
+            area.height(),
+            area.left(),
+            area.top(),
+            self.app.is_mini()
+        ));
+        Some((area, stretches))
     }
 
     fn finish(&mut self, ctx: &egui::Context, outcome: Result<String, String>) {
@@ -176,19 +195,16 @@ impl Probe {
     }
 }
 
-impl eframe::App for Probe {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+impl Program for Probe {
+    fn logic(&mut self, ctx: &egui::Context, frame: &Frame) {
         // Sama seperti aplikasinya: kontrol media, ikon baki, dan permintaan
         // menutup jendela.
-        eframe::App::logic(&mut self.app, ctx, frame);
+        self.app.logic(ctx, frame);
         if self.done {
             return;
         }
         if self.adapter.is_none() {
-            self.adapter = frame.wgpu_render_state().map(|state| {
-                let info = state.adapter.get_info();
-                format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type)
-            });
+            self.adapter = Some(frame.graphics().to_owned());
         }
 
         if let Ok(image) = self.shots.try_recv() {
@@ -198,7 +214,9 @@ impl eframe::App for Probe {
                     Ok(report) => self.sizes.insert(0, report),
                     Err(problem) => return self.finish(ctx, Err(problem)),
                 }
-                self.measure(ctx, "Kecil");
+                if self.measure(ctx, frame, "Kecil").is_none_or(|(_, stretches)| stretches) {
+                    return self.finish(ctx, Err("mini player masih bisa ditarik Windows ke tepi layar".to_owned()));
+                }
                 self.press = true;
                 self.stage = Stage::BigAgain(Instant::now());
                 ctx.request_repaint();
@@ -209,8 +227,17 @@ impl eframe::App for Probe {
         }
         if let Stage::BigAgain(since) = self.stage {
             if since.elapsed() > RESIZE_TIME {
-                self.measure(ctx, "Kembali");
-                self.finish(ctx, Ok(self.sizes.join("\n")));
+                let after = self.measure(ctx, frame, "Kembali");
+                let report = self.sizes.join("\n");
+                let same = after.is_some() && after == self.before;
+                self.finish(
+                    ctx,
+                    if same {
+                        Ok(report)
+                    } else {
+                        Err(format!("jendela besarnya tidak kembali seperti semula\n{report}"))
+                    },
+                );
             }
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
@@ -228,7 +255,7 @@ impl eframe::App for Probe {
         let ready = warm && (self.calm >= CALM_FRAMES || waited >= PATIENCE);
         let ready = match self.stage {
             Stage::Big if ready && self.check == Check::Mini => {
-                self.measure(ctx, "Besar");
+                self.before = self.measure(ctx, frame, "Besar");
                 self.press = true;
                 self.stage = Stage::Mini(Instant::now());
                 false
@@ -248,16 +275,23 @@ impl eframe::App for Probe {
         ctx.request_repaint_after(Duration::from_millis(50));
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn input(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if std::mem::take(&mut self.press) {
             let (key, modifiers) = (Key::M, Modifiers::COMMAND);
             raw.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn background(&self) -> egui::Color32 {
+        self.app.background()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        if self.frames == 0 {
+            ui.ctx().open_url(OpenUrl::new_tab(PAGE));
+        }
         self.frames += 1;
-        eframe::App::ui(&mut self.app, ui, frame);
+        self.app.ui(ui);
         if self.check != Check::Samples {
             return;
         }
@@ -273,6 +307,22 @@ impl eframe::App for Probe {
             y += 46.0;
         }
     }
+}
+
+/// Windows boleh melebarkan jendelanya: tepinya bisa ditarik, atau
+/// jendelanya bisa dibesarkan.
+#[cfg(windows)]
+fn stretches(window: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW, WS_MAXIMIZEBOX, WS_SIZEBOX};
+    // Aman: hanya membaca sifat jendela ini sendiri.
+    let style = unsafe { GetWindowLongW(HWND(window as *mut _), GWL_STYLE) } as u32;
+    style & (WS_SIZEBOX | WS_MAXIMIZEBOX).0 != 0
+}
+
+#[cfg(not(windows))]
+fn stretches(_window: isize) -> bool {
+    false
 }
 
 fn main() -> ExitCode {
@@ -291,14 +341,20 @@ fn main() -> ExitCode {
     // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
     options.viewport = options.viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
 
+    let pages = target.join("jendela-tautan.txt");
+    let _ = std::fs::create_dir_all(&target);
+    let _ = std::fs::remove_file(&pages);
+    // Aman: belum ada utas lain yang membaca variabel lingkungan.
+    unsafe { std::env::set_var(browser::ENV_FILE, &pages) };
+
     let (outcome, outcomes) = mpsc::channel();
-    let run = eframe::run_native(
-        NAME,
-        options,
-        Box::new(move |creation| Ok(Box::new(Probe::new(&creation.egui_ctx, target, check, outcome)))),
-    );
-    if let Err(err) = run {
+    if let Err(err) = window::run(options, move |ctx, _| Box::new(Probe::new(ctx, target, check, outcome))) {
         eprintln!("Jendela tidak bisa dibuka: {err}");
+        return ExitCode::FAILURE;
+    }
+    let opened = std::fs::read_to_string(&pages).unwrap_or_default();
+    if opened.trim() != PAGE {
+        eprintln!("Gagal: halaman yang dibuka \"{}\", bukan {PAGE}", opened.trim());
         return ExitCode::FAILURE;
     }
 

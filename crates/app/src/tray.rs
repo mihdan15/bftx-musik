@@ -79,7 +79,7 @@ impl Tray {
 #[cfg(not(windows))]
 impl Tray {
     pub fn create(
-        _icon: &eframe::egui::IconData,
+        _icon: &egui::IconData,
         _tip: &str,
         _wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Tray, String> {
@@ -101,11 +101,7 @@ impl Tray {
 impl Tray {
     /// Memasang ikon `icon` di baki sistem dengan keterangan `tip`. `wake`
     /// dipanggil tiap ada pilihan, supaya aplikasi segera membacanya.
-    pub fn create(
-        icon: &eframe::egui::IconData,
-        tip: &str,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Tray, String> {
+    pub fn create(icon: &egui::IconData, tip: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Tray, String> {
         let (sender, commands) = mpsc::channel();
         let inner = windows_tray::Inner::create(icon, tip, sender, Box::new(wake)).map_err(|err| err.message())?;
         Ok(Tray { commands, inner })
@@ -147,7 +143,7 @@ mod windows_tray {
     use std::sync::atomic::{AtomicPtr, Ordering};
     use std::sync::mpsc::Sender;
 
-    use eframe::egui::IconData;
+    use egui::IconData;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         BI_BITFIELDS, BITMAPINFO, BITMAPV5HEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC,

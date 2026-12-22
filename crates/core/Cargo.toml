@@ -19,11 +19,18 @@ rodio = { workspace = true, optional = true }
 # SHA-1 untuk tanda tangan SAPISIDHASH permintaan atas nama akun. Sudah ikut
 # lewat rustls.
 ring = "0.17"
+log.workspace = true
 
 [features]
 default = ["playback"]
 # Pemutar desktop: unduh, dekode, keluaran suara, dan pengendali pemutar.
 playback = ["dep:symphonia", "dep:rodio"]
+
+# Sertifikat diperiksa lewat penyimpanan sertifikat sistem operasi, supaya
+# aplikasi tetap jalan di komputer yang antivirusnya memeriksa lalu lintas
+# HTTPS.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ureq = { workspace = true, features = ["platform-verifier"] }
 
 # Di Android, sertifikat dibaca dari daftar Mozilla yang ikut di program,
 # karena pemeriksa sertifikat sistem butuh bagian Java tersendiri.

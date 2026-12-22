@@ -44,13 +44,12 @@ mod windows_check {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use bftx_musik_app::App;
     use bftx_musik_app::store::{Settings, Store};
     use bftx_musik_app::tray::{TrayCommand, menu_id};
-    use bftx_musik_app::{App, NAME};
+    use bftx_musik_app::window::{self, Frame, Program};
     use bftx_musik_core::Engine;
     use bftx_musik_core::player::{Snapshot, Status};
-    use eframe::egui;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -111,20 +110,16 @@ mod windows_check {
         }
     }
 
-    impl eframe::App for Probe {
-        fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    impl Program for Probe {
+        fn logic(&mut self, ctx: &egui::Context, frame: &Frame) {
             // Sama seperti aplikasinya: kontrol media, ikon baki, dan
             // permintaan menutup jendela, juga selama jendelanya tersembunyi.
-            eframe::App::logic(&mut self.app, ctx, frame);
-            let window = match frame.window_handle().map(|handle| handle.as_raw()) {
-                Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
-                _ => 0,
-            };
+            self.app.logic(ctx, frame);
             let seen = Seen {
                 player: self.app.player().snapshot(),
                 attached: self.app.media_attached(),
                 hidden: self.app.is_hidden(),
-                window,
+                window: frame.handle(),
                 tray: self.app.tray().map_or(0, |tray| tray.window()),
             };
             *self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(seen);
@@ -158,8 +153,12 @@ mod windows_check {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
-        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-            eframe::App::ui(&mut self.app, ui, frame);
+        fn ui(&mut self, ui: &mut egui::Ui) {
+            self.app.ui(ui);
+        }
+
+        fn background(&self) -> egui::Color32 {
+            self.app.background()
         }
     }
 
@@ -213,57 +212,49 @@ mod windows_check {
         let (report, reports) = mpsc::channel();
         let forced = Arc::new(Mutex::new(false));
         let forced_by_probe = Arc::clone(&forced);
-        let run = eframe::run_native(
-            NAME,
-            options,
-            Box::new(move |creation| {
-                let app = App::with_store(&creation.egui_ctx, store);
-                // Pengaman kedua: volume 0 sebelum lagu pertama.
-                app.player().set_volume(0.0);
-                app.player().play(songs, 0);
+        let run = window::run(options, move |ctx, _| {
+            let app = App::with_store(ctx, store);
+            // Pengaman kedua: volume 0 sebelum lagu pertama.
+            app.player().set_volume(0.0);
+            app.player().play(songs, 0);
 
-                let shared: Shared = Arc::new(Mutex::new(None));
-                let (for_results, results) = mpsc::channel();
-                let (for_asks, asks) = mpsc::channel();
-                let watched = Arc::clone(&shared);
-                let wake = creation.egui_ctx.clone();
-                thread::Builder::new()
-                    .name("periksa-kontrol-media".to_owned())
-                    .spawn(move || {
-                        let mut lines = Vec::new();
-                        let outcome = press_buttons(&watched, &for_asks, &wake, &mut lines);
-                        let tray = watched
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .as_ref()
-                            .map_or(0, |seen| seen.tray);
-                        let passed = outcome.is_ok();
-                        let _ = for_results.send(match outcome {
-                            Ok(()) => Ok(lines),
-                            Err(problem) => Err((lines, problem)),
-                        });
-                        wake.request_repaint();
-                        // Terakhir: Keluar dari menu ikon baki.
-                        if passed && tray != 0 {
-                            let id = WPARAM(menu_id(TrayCommand::Quit));
-                            // Aman: pesan biasa ke jendela ikon baki yang masih ada.
-                            let _ = unsafe { PostMessageW(Some(HWND(tray as *mut _)), WM_COMMAND, id, LPARAM(0)) };
-                        }
-                    })
-                    .map_err(|err| err.to_string())?;
+            let shared: Shared = Arc::new(Mutex::new(None));
+            let (for_results, results) = mpsc::channel();
+            let (for_asks, asks) = mpsc::channel();
+            let watched = Arc::clone(&shared);
+            let wake = ctx.clone();
+            let checking = move || {
+                let mut lines = Vec::new();
+                let outcome = press_buttons(&watched, &for_asks, &wake, &mut lines);
+                let seen = watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                let tray = seen.map_or(0, |seen| seen.tray);
+                let passed = outcome.is_ok();
+                let _ = for_results.send(match outcome {
+                    Ok(()) => Ok(lines),
+                    Err(problem) => Err((lines, problem)),
+                });
+                wake.request_repaint();
+                // Terakhir: Keluar dari menu ikon baki.
+                if passed && tray != 0 {
+                    let id = WPARAM(menu_id(TrayCommand::Quit));
+                    // Aman: pesan biasa ke jendela ikon baki yang masih ada.
+                    let _ = unsafe { PostMessageW(Some(HWND(tray as *mut _)), WM_COMMAND, id, LPARAM(0)) };
+                }
+            };
+            let name = "periksa-kontrol-media".to_owned();
+            thread::Builder::new().name(name).spawn(checking).expect("utas pemeriksa bisa dibuat");
 
-                Ok(Box::new(Probe {
-                    app,
-                    shared,
-                    started: Instant::now(),
-                    asks,
-                    results,
-                    report,
-                    finished: None,
-                    forced: forced_by_probe,
-                }))
-            }),
-        );
+            Box::new(Probe {
+                app,
+                shared,
+                started: Instant::now(),
+                asks,
+                results,
+                report,
+                finished: None,
+                forced: forced_by_probe,
+            })
+        });
         if let Err(err) = run {
             return Err((Vec::new(), format!("jendela tidak bisa dibuka: {err}")));
         }

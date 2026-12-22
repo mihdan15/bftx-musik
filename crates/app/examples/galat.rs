@@ -3,9 +3,9 @@
 //!
 //! `gambar`, `pemutar`, `akses`, dan `grafis` membuat aplikasinya gagal dua
 //! detik setelah terbuka: panik saat menggambar, panik di utas pemutar, akses
-//! memori yang salah, dan kartu grafis yang terputus. Yang terakhir memutus
-//! kartu grafis untuk program ini saja, seperti saat drivernya diperbarui.
-//! Pesan dan catatannya dicetak.
+//! memori yang salah, dan kartu grafis yang terputus. Yang terakhir hanya
+//! berpura-pura, tanpa menyentuh kartu grafisnya. Pesan dan catatannya
+//! dicetak.
 //!
 //! `dua` menyembunyikan jendelanya ke baki, membuka aplikasinya sekali lagi,
 //! dan memeriksa bahwa jendela yang pertama tampil lagi. Fokus papan ketik
@@ -43,15 +43,14 @@ mod windows_check {
 
     use bftx_musik_app::store::{Settings, Store};
     use bftx_musik_app::tray::{TrayCommand, menu_id};
+    use bftx_musik_app::window::{Frame, Program};
     use bftx_musik_app::{App, crash};
     use bftx_musik_core::player;
-    use eframe::{egui, wgpu};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-    use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE, WM_COMMAND,
     };
-    use windows::core::{Interface as _, PCWSTR, w};
+    use windows::core::{PCWSTR, w};
 
     /// Yang dijalankan program ini sebagai aplikasinya.
     const ROLE: &str = "BFTX_MUSIK_CONTOH_GALAT";
@@ -101,8 +100,8 @@ mod windows_check {
         opened: Instant,
     }
 
-    impl eframe::App for Failing {
-        fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    impl Program for Failing {
+        fn logic(&mut self, ctx: &egui::Context, frame: &Frame) {
             self.app.logic(ctx, frame);
             if self.how == "jalan" {
                 return;
@@ -123,31 +122,24 @@ mod windows_check {
                     let nowhere = black_box(16_usize) as *const u8;
                     black_box(unsafe { nowhere.read_volatile() });
                 }
-                "grafis" => {
-                    let state = frame.wgpu_render_state().expect("jendelanya memakai wgpu");
-                    // Aman: hanya perangkat milik program ini yang dilepas.
-                    unsafe {
-                        let device = state.device.as_hal::<wgpu::hal::api::Dx12>().expect("jendelanya memakai DX12");
-                        device.raw_device().cast::<ID3D12Device5>().expect("Windows 10 1903 ke atas").RemoveDevice();
-                    }
-                }
+                "grafis" => frame.lose_graphics(),
                 _ => {}
             }
         }
 
-        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-            self.app.ui(ui, frame);
+        fn ui(&mut self, ui: &mut egui::Ui) {
+            self.app.ui(ui);
             if self.how == "gambar" && self.opened.elapsed() >= BEFORE {
                 panic!("penggambarnya dibuat gagal");
             }
         }
 
-        fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-            self.app.clear_color(visuals)
+        fn background(&self) -> egui::Color32 {
+            self.app.background()
         }
 
-        fn on_exit(&mut self) {
-            self.app.on_exit();
+        fn closing(&mut self) {
+            self.app.closing();
         }
     }
 

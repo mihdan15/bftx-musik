@@ -7,7 +7,7 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::Engine;
 use crate::decode::AudioSource;
@@ -22,6 +22,9 @@ use crate::stream::Progress;
 /// Jarak antar pemeriksaan saat ada yang berjalan: posisi putar, akhir lagu,
 /// kemajuan unduhan, hasil lompatan.
 const TICK: Duration = Duration::from_millis(100);
+/// Jarak antar kabar selagi yang berubah hanya posisi lagu dan unduhannya.
+/// Isi [`Snapshot`] tetap diperbarui tiap [`TICK`].
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 /// Tombol "sebelumnya" mengulang lagu dari awal kalau lagu sudah berjalan
 /// lebih lama dari ini.
 const RESTART_AFTER: Duration = Duration::from_secs(3);
@@ -136,6 +139,24 @@ impl Snapshot {
     pub fn has_previous(&self) -> bool {
         self.index > 0
     }
+
+    /// Benar kalau bedanya dari `before` hanya lagu yang berjalan sebentar dan
+    /// unduhannya.
+    fn only_moved_on(&self, before: &Snapshot) -> bool {
+        let step = self.position.checked_sub(before.position);
+        step.is_some_and(|step| step < Duration::from_secs(1))
+            && *before == Snapshot { position: before.position, downloaded: before.downloaded, ..self.clone() }
+    }
+}
+
+/// Yang berubah di pemutar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Lagu, antrean, tombol, atau letak lompatannya berganti.
+    State,
+    /// Lagunya berjalan atau unduhannya bertambah. Dikabarkan paling sering dua
+    /// kali sedetik.
+    Progress,
 }
 
 enum Command {
@@ -184,7 +205,7 @@ pub struct Player {
 
 impl Player {
     /// Menyalakan pemutar yang mengambil lagu dari YouTube lewat `engine`.
-    pub fn for_engine(engine: Arc<Engine>, on_change: impl Fn() + Send + 'static) -> Player {
+    pub fn for_engine(engine: Arc<Engine>, on_change: impl Fn(Change) + Send + 'static) -> Player {
         let radio = Arc::clone(&engine);
         let loader: Loader = Arc::new(move |song: &Song| {
             let resolved = engine.resolve(&song.video_id)?;
@@ -198,12 +219,12 @@ impl Player {
     /// Menyalakan pemutar tanpa putar otomatis. `on_change` dipanggil dari
     /// utas pengendali setiap keadaannya berubah, misalnya untuk meminta
     /// jendela digambar ulang.
-    pub fn start(loader: Loader, on_change: impl Fn() + Send + 'static) -> Player {
+    pub fn start(loader: Loader, on_change: impl Fn(Change) + Send + 'static) -> Player {
         Player::start_with(loader, None, on_change)
     }
 
     /// Menyalakan pemutar. `more` mencari lagu serupa untuk putar otomatis.
-    pub fn start_with(loader: Loader, more: Option<MoreLoader>, on_change: impl Fn() + Send + 'static) -> Player {
+    pub fn start_with(loader: Loader, more: Option<MoreLoader>, on_change: impl Fn(Change) + Send + 'static) -> Player {
         let (messages, inbox) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Snapshot::default()));
 
@@ -221,6 +242,8 @@ impl Player {
                 messages: for_loaders,
                 shared: for_snapshots,
                 on_change: Box::new(on_change),
+                announced: Instant::now(),
+                owed: false,
                 generation: 0,
                 output: None,
                 queue: Queue::new(seed),
@@ -395,7 +418,11 @@ struct Controller {
     /// Untuk utas pemuat mengirim hasilnya.
     messages: Sender<Message>,
     shared: Arc<Mutex<Snapshot>>,
-    on_change: Box<dyn Fn() + Send>,
+    on_change: Box<dyn Fn(Change) + Send>,
+    /// Kapan perubahan terakhir dikabarkan.
+    announced: Instant,
+    /// Posisi lagu atau unduhannya berubah tapi belum dikabarkan.
+    owed: bool,
     /// Nomor permintaan muat terakhir. Hasil dengan nomor lain sudah basi.
     generation: u64,
     /// Perangkat suara. Dibuka saat lagu pertama siap, dan tidak pernah
@@ -477,7 +504,7 @@ impl Controller {
             .progress
             .as_ref()
             .is_some_and(|progress| progress.downloaded_bytes() < progress.total_bytes() && progress.error().is_none());
-        self.status == Status::Playing || self.seek.is_some() || !self.abandoned.is_empty() || downloading
+        self.status == Status::Playing || self.seek.is_some() || !self.abandoned.is_empty() || downloading || self.owed
     }
 
     fn handle(&mut self, command: Command) {
@@ -858,7 +885,7 @@ impl Controller {
         }
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
         let song = self.queue.current().cloned();
         let playing = matches!(self.status, Status::Playing | Status::Paused);
         let stated = song.as_ref().and_then(|song| song.duration_secs).map(|secs| Duration::from_secs(u64::from(secs)));
@@ -889,11 +916,24 @@ impl Controller {
         };
 
         let mut shared = lock(&self.shared);
-        if *shared != snapshot {
-            *shared = snapshot;
-            drop(shared);
-            (self.on_change)();
+        let changed = *shared != snapshot;
+        let flows = changed && snapshot.only_moved_on(&shared);
+        *shared = snapshot;
+        drop(shared);
+        if changed && !flows {
+            self.announce(Change::State);
+            return;
         }
+        self.owed |= flows;
+        if self.owed && self.announced.elapsed() >= PROGRESS_EVERY {
+            self.announce(Change::Progress);
+        }
+    }
+
+    fn announce(&mut self, change: Change) {
+        self.owed = false;
+        self.announced = Instant::now();
+        (self.on_change)(change);
     }
 }
 
@@ -914,6 +954,19 @@ mod tests {
         assert_eq!(gain(0.5), 0.25);
         assert_eq!(gain(-1.0), 0.0);
         assert_eq!(gain(7.0), 1.0);
+    }
+
+    #[test]
+    fn a_song_that_moves_on_is_told_from_a_change() {
+        let before = Snapshot { status: Status::Playing, position: Duration::from_secs(10), ..Snapshot::default() };
+        let after = |millis: u64| Snapshot { position: Duration::from_millis(millis), ..before.clone() };
+        assert!(after(10_100).only_moved_on(&before));
+        assert!(Snapshot { downloaded: 0.5, ..after(10_100) }.only_moved_on(&before));
+        // Lompatan maju, lompatan mundur, dan jeda dikabarkan saat itu juga.
+        assert!(!after(40_000).only_moved_on(&before));
+        assert!(!after(9_900).only_moved_on(&before));
+        assert!(!Snapshot { status: Status::Paused, ..after(10_100) }.only_moved_on(&before));
+        assert!(!Snapshot { volume: 0.1, ..after(10_100) }.only_moved_on(&before));
     }
 
     #[test]

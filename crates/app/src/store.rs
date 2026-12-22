@@ -1,6 +1,7 @@
-//! Simpanan di komputer pengguna: pengaturan, koleksi, dan sesi akun Google.
+//! Simpanan di komputer pengguna: pengaturan, koleksi, playlist buatan
+//! sendiri, dan sesi akun Google.
 //!
-//! Pengaturan dan koleksi berkas JSON di folder data. Sesi akun disimpan
+//! Selain sesi akun, semuanya berkas JSON di folder data. Sesi akun disimpan
 //! terenkripsi dengan DPAPI Windows (lihat [`crate::vault`]). Semuanya ditulis
 //! lewat berkas sementara lalu diganti namanya, supaya berkas lama tidak rusak
 //! kalau penulisan terputus.
@@ -23,10 +24,14 @@ use bftx_musik_core::queue::Repeat;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::playlists::Playlists;
+
 /// Nama folder data di `%APPDATA%`.
 const FOLDER: &str = "BFTX Musik";
 const SETTINGS: &str = "pengaturan.json";
 const LIBRARY: &str = "koleksi.json";
+/// Playlist buatan sendiri.
+const PLAYLISTS: &str = "playlist.json";
 /// Antrean dan posisi lagu saat aplikasi terakhir dipakai.
 const SESSION: &str = "sesi.json";
 /// Lagu antrean yang diingat paling banyak, di sekitar lagu yang diputar.
@@ -115,8 +120,8 @@ pub struct Settings {
     pub mini_on_top: bool,
     /// Mini player menampilkan baris lirik yang sedang dinyanyikan.
     pub mini_lyrics: bool,
-    /// Letak mini player terakhir di layar, dalam titik.
-    pub mini_position: Option<[f32; 2]>,
+    /// Pojok kiri atas mini player terakhir, dalam piksel layar.
+    pub mini_corner: Option<[i32; 2]>,
     /// Sekali sehari aplikasi memeriksa apakah ada versi baru.
     pub check_updates: bool,
     /// Saat versi baru terakhir diperiksa, dalam detik sejak 1970.
@@ -150,7 +155,7 @@ impl Default for Settings {
             lyrics_size: LyricsSize::Medium,
             mini_on_top: true,
             mini_lyrics: true,
-            mini_position: None,
+            mini_corner: None,
             check_updates: true,
             update_checked: None,
             update_found: None,
@@ -365,6 +370,15 @@ impl Store {
         self.save(LIBRARY, library)
     }
 
+    /// Playlist buatan sendiri.
+    pub fn load_playlists(&self) -> Playlists {
+        self.load(PLAYLISTS)
+    }
+
+    pub fn save_playlists(&self, playlists: &Playlists) -> Result<(), String> {
+        self.save(PLAYLISTS, playlists)
+    }
+
     /// Antrean terakhir, kalau ada dan masih utuh.
     pub fn load_session(&self) -> Option<Session> {
         let folder = self.folder.as_ref()?;
@@ -540,7 +554,7 @@ mod tests {
             lyrics_size: LyricsSize::Large,
             mini_on_top: false,
             mini_lyrics: false,
-            mini_position: Some([40.0, 900.0]),
+            mini_corner: Some([-40, 900]),
             check_updates: false,
             update_checked: Some(1_797_900_000),
             update_found: Some("9.9.9".to_owned()),
@@ -553,8 +567,14 @@ mod tests {
         library.played(&song("b"));
         store.save_settings(&settings).unwrap();
         store.save_library(&library).unwrap();
+        let mut playlists = Playlists::default();
+        playlists.create("Kosong", &[]).unwrap();
+        playlists.create("Pagi hari", &[song("a"), song("b")]).unwrap();
+        assert_eq!(store.load_playlists(), Playlists::default());
+        store.save_playlists(&playlists).unwrap();
         assert_eq!(store.load_settings(), settings);
         assert_eq!(store.load_library(), library);
+        assert_eq!(store.load_playlists(), playlists);
         assert!(!folder.join("koleksi.json.tmp").exists(), "berkas sementara sudah diganti namanya");
 
         // Isian yang hilang memakai nilai bawaan, isian yang tidak dikenal dilewati.

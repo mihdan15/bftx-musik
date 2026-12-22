@@ -6,23 +6,32 @@
 //! pemutar di mesin.
 //!
 //! Pekerjaan yang tidak menggambar, seperti mencatat riwayat putar, kontrol
-//! media Windows, dan ikon baki, dijalankan di [`eframe::App::logic`]. Bagian
-//! itu tetap jalan selama jendelanya disembunyikan ke baki.
+//! media Windows, dan ikon baki, dijalankan di [`App::tick`]. Bagian itu tetap
+//! jalan selama jendelanya disembunyikan ke baki.
 
+pub mod browser;
+#[cfg(windows)]
+mod cover;
 pub mod crash;
 pub mod dialog;
 mod explore;
 mod gerak;
+#[cfg(windows)]
+pub mod gpu;
 pub mod identity;
 pub mod images;
 pub mod login;
 pub mod logo;
 pub mod media;
 mod mini;
+mod own;
 mod pages;
 mod paint;
 mod parts;
+mod place;
 mod playing;
+pub mod playlists;
+mod profile;
 mod settings;
 pub mod single;
 pub mod store;
@@ -31,6 +40,7 @@ pub mod tray;
 pub mod vault;
 pub mod view;
 mod widgets;
+pub mod window;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,15 +51,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bftx_musik_core::account::Session;
 use bftx_musik_core::lyrics::Found;
 use bftx_musik_core::model::{Account, AccountLibrary, Explore, Link, Mood, Page, SearchKind, Shelf, Song, Target};
-use bftx_musik_core::player::{Player, Snapshot, Status};
+use bftx_musik_core::player::{Change, Player, Snapshot, Status};
 use bftx_musik_core::translate::Translation;
 use bftx_musik_core::{Engine, Error, equalizer, guard, palette, update};
-use eframe::egui;
-use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
-use eframe::wgpu;
 
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
+use crate::playlists::{PlaylistId, Playlists};
 use crate::single::{Ask, Asks};
 use crate::store::{Library, SavedAccount, Session as LastSession, Settings, Store};
 use crate::tray::{Tray, TrayCommand};
@@ -65,55 +73,18 @@ pub const NAME: &str = "BFTX Musik";
 const WINDOW: [f32; 2] = [1180.0, 760.0];
 const SMALLEST: [f32; 2] = [900.0, 600.0];
 
-/// Pengaturan jendela aplikasi. Ukurannya mengikuti jendela terakhir.
-pub fn options() -> eframe::NativeOptions {
-    options_for(&Store::locate())
-}
-
 /// Pengaturan jendela dengan ukuran jendela terakhir yang diingat `store`.
-pub fn options_for(store: &Store) -> eframe::NativeOptions {
+pub fn options_for(store: &Store) -> window::Options {
     let settings = store.load_settings();
     let size = settings.window.map_or(WINDOW, |[width, height]| [width.max(SMALLEST[0]), height.max(SMALLEST[1])]);
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(NAME)
-            .with_inner_size(size)
-            .with_maximized(settings.maximized)
-            .with_min_inner_size(SMALLEST)
-            // Bilah judul Windows diganti bilah atas aplikasi sendiri.
-            .with_decorations(false)
-            .with_icon(Arc::new(logo::window_icon())),
-        ..Default::default()
-    };
-    options.wgpu_options.wgpu_setup = graphics();
-    options
-}
-
-/// Pengaturan kartu grafis.
-///
-/// Bawaan eframe cocok untuk gim: semua penggambar dinyalakan, kartu grafis
-/// tercepat yang dipilih, dan blok memori besar dipesan di muka. Di laptop
-/// pengembang, jendela ini memakai 334 MB dengan bawaan itu dan sekitar 200 MB
-/// dengan pengaturan di bawah.
-///
-/// Tiap penggambar yang dinyalakan memuat pengandar kartu grafisnya sendiri,
-/// walaupun akhirnya tidak dipakai menggambar. Jadi di Windows hanya DX12 yang
-/// dinyalakan. Windows 10 ke atas selalu punya DX12, dengan penggambar
-/// perangkat lunak kalau kartu grafisnya tidak mendukung. Variabel lingkungan
-/// `WGPU_BACKEND` (misalnya `vulkan` atau `gl`) dan `WGPU_POWER_PREF`
-/// (`high` untuk kartu grafis tercepat) mengganti pilihan ini.
-fn graphics() -> WgpuSetup {
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    if cfg!(windows) && wgpu::Backends::from_env().is_none() {
-        setup.instance_descriptor.backends = wgpu::Backends::DX12;
-    }
-    setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
-    let usual = Arc::clone(&setup.device_descriptor);
-    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
-        ..usual(adapter)
-    });
-    WgpuSetup::CreateNew(setup)
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(NAME)
+        .with_inner_size(size)
+        .with_maximized(settings.maximized)
+        .with_min_inner_size(SMALLEST)
+        // Bilah judul Windows diganti bilah atas aplikasi sendiri.
+        .with_decorations(false);
+    window::Options { viewport, icon: logo::icon, graphics_lost: crash::lose_graphics }
 }
 
 /// Membuka jendela dan menjalankan aplikasi sampai jendelanya ditutup.
@@ -125,7 +96,7 @@ fn graphics() -> WgpuSetup {
 /// Sebelum jendelanya dibuat, aplikasi ini memakai pengenal `BFTX.Musik` dan
 /// memastikan pintasannya ada di menu Start, kalau pintasan itu dipakai. Dari
 /// situ Windows membaca namanya untuk kontrol media.
-pub fn run() -> eframe::Result {
+pub fn run() -> Result<(), window::Error> {
     run_as(Store::locate(), |_| {}, |app| Box::new(app))
 }
 
@@ -133,9 +104,9 @@ pub fn run() -> eframe::Result {
 /// jendelanya dan `wrap` membungkus aplikasinya, untuk pemeriksaan.
 pub fn run_as(
     store: Store,
-    place: impl FnOnce(&mut eframe::NativeOptions),
-    wrap: impl FnOnce(App) -> Box<dyn eframe::App>,
-) -> eframe::Result {
+    place: impl FnOnce(&mut window::Options),
+    wrap: impl FnOnce(App) -> Box<dyn window::Program>,
+) -> Result<(), window::Error> {
     crash::watch(&store);
     let Some(held) = single::claim(&store) else { return Ok(()) };
     login::clean_leftovers();
@@ -145,23 +116,13 @@ pub fn run_as(
     let mut options = options_for(&store);
     place(&mut options);
     let listener = &held;
-    let outcome = eframe::run_native(
-        NAME,
-        options,
-        Box::new(move |creation| {
-            let ctx = &creation.egui_ctx;
-            let wake = || {
-                let ctx = ctx.clone();
-                move || ctx.request_repaint()
-            };
-            if let Some(state) = &creation.wgpu_render_state {
-                crash::watch_graphics(state, wake());
-            }
-            let mut app = App::with_store(ctx, store);
-            app.asks = listener.listen(wake());
-            Ok(wrap(app))
-        }),
-    );
+    let outcome = window::run(options, move |ctx, frame| {
+        crash::uses_graphics(frame.graphics());
+        let mut app = App::with_store(ctx, store);
+        let wake = ctx.clone();
+        app.asks = listener.listen(move || wake.request_repaint());
+        wrap(app)
+    });
     crash::closing();
     if let Err(err) = &outcome {
         crash::window_failed(err);
@@ -418,6 +379,13 @@ fn radio_queue(song: Song, similar: Vec<Song>) -> Vec<Song> {
     queue
 }
 
+/// Bilangan mana saja di bawah `count`, dari jam komputer.
+fn any_below(count: usize) -> usize {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.subsec_nanos());
+    // Jam Windows maju tiap 100 nanodetik.
+    (nanos / 100) as usize % count.max(1)
+}
+
 /// Menit timer tidur sebagai teks: `30 menit` atau `1 jam`.
 fn minutes_text(minutes: u32) -> String {
     if minutes.is_multiple_of(60) { format!("{} jam", minutes / 60) } else { format!("{minutes} menit") }
@@ -443,23 +411,11 @@ fn mini_level(on_top: bool) -> egui::WindowLevel {
 /// Jendela besar sebelum mengecil menjadi mini player.
 #[derive(Debug, Clone, Copy)]
 struct BigWindow {
+    /// Ukuran isinya, dalam titik.
     size: egui::Vec2,
-    position: Option<egui::Pos2>,
+    /// Pojok kiri atasnya, dalam piksel layar. Kosong kalau sedang dibesarkan.
+    corner: Option<egui::Pos2>,
     maximized: bool,
-}
-
-/// Titik `x`, `y` dalam piksel layar ada di salah satu layar yang terpasang.
-#[cfg(windows)]
-fn on_a_screen(x: i32, y: i32) -> bool {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
-    // SAFETY: fungsi ini hanya membaca susunan layar.
-    !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_invalid()
-}
-
-#[cfg(not(windows))]
-fn on_a_screen(_x: i32, _y: i32) -> bool {
-    true
 }
 
 pub struct App {
@@ -481,6 +437,8 @@ pub struct App {
     /// Lagu disukai, halaman tersimpan, riwayat putar, dan halaman yang baru
     /// dibuka.
     library: Library,
+    /// Playlist buatan sendiri.
+    playlists: Playlists,
     /// Lagu terakhir yang dicatat di riwayat putar.
     last_played: Option<String>,
     /// Lirik per ID lagu.
@@ -564,12 +522,18 @@ impl App {
         theme::install(ctx);
         let engine = Arc::new(Engine::new());
         let repaint = ctx.clone();
-        let player = Player::for_engine(Arc::clone(&engine), move || repaint.request_repaint());
+        // Posisi lagu cukup digambar sekali. Perubahan lain digambar dua kali,
+        // karena egui baru menata ukuran barunya di bingkai kedua.
+        let player = Player::for_engine(Arc::clone(&engine), move |change| match change {
+            Change::State => repaint.request_repaint(),
+            Change::Progress => repaint.request_repaint_after(Duration::from_millis(1)),
+        });
         let for_images = Arc::clone(&engine);
         let fetch: Fetcher = Arc::new(move |url: &str| for_images.fetch_image(url).map_err(|err| err.to_string()));
         let (for_arrivals, arrivals) = mpsc::channel();
         let settings = store.load_settings();
         let library = store.load_library();
+        let playlists = store.load_playlists();
         // Temanya sudah terpasang sebelum jendelanya digambar pertama kali.
         theme::follow(ctx, palette::resolve(&settings.theme, settings.accent.as_deref(), None));
         player.set_volume(settings.volume);
@@ -611,6 +575,7 @@ impl App {
             settings,
             settings_changed: None,
             library,
+            playlists,
             last_played: None,
             lyrics: HashMap::new(),
             translations: HashMap::new(),
@@ -706,6 +671,11 @@ impl App {
 
     pub fn library(&self) -> &Library {
         &self.library
+    }
+
+    /// Playlist buatan sendiri.
+    pub fn playlists(&self) -> &Playlists {
+        &self.playlists
     }
 
     pub fn settings(&self) -> &Settings {
@@ -919,6 +889,7 @@ impl App {
             data_folder: self.store.folder(),
             account: &self.account,
             library: &self.library,
+            playlists: &self.playlists,
             lyrics: snapshot.song.as_ref().and_then(|song| self.lyrics.get(&song.video_id)),
             translation: snapshot
                 .song
@@ -1045,6 +1016,18 @@ impl App {
                     self.load_page(target);
                 }
             },
+            Action::PlayShuffled(songs) => {
+                if songs.is_empty() {
+                    return;
+                }
+                self.play_when_loaded = None;
+                self.radio_waiting = None;
+                self.player.set_shuffle(true);
+                self.settings.shuffle = true;
+                self.save_settings();
+                let first = any_below(songs.len());
+                self.player.play(songs, first);
+            }
             Action::TogglePause => self.player.toggle_pause(),
             Action::Next => self.player.next(),
             Action::Previous => self.player.previous(),
@@ -1123,6 +1106,42 @@ impl App {
                 self.library.clear_history();
                 self.save_library();
             }
+            // Dialognya milik tampilan, dan diambil di sana.
+            Action::AskPlaylist(_) => {}
+            Action::CreatePlaylist { name, songs } => {
+                let Some(id) = self.playlists.create(&name, &songs) else { return };
+                let saved = self.save_playlists();
+                if songs.is_empty() {
+                    self.go(Route::Own(id));
+                } else if saved {
+                    // Playlist baru tidak mungkin sudah berisi lagu ini.
+                    let count = self.playlists.get(id).map_or(0, |playlist| playlist.songs.len());
+                    self.notify(own::added_text(&name, count, count));
+                }
+            }
+            Action::RenamePlaylist { id, name } => {
+                if self.playlists.rename(id, &name) {
+                    self.save_playlists();
+                }
+            }
+            Action::DeletePlaylist(id) => self.delete_playlist(id),
+            Action::AddToPlaylist { id, songs } => {
+                let added = self.playlists.add(id, &songs);
+                let Some(name) = self.playlists.get(id).map(|playlist| playlist.name.clone()) else { return };
+                if added == 0 || self.save_playlists() {
+                    self.notify(own::added_text(&name, added, songs.len()));
+                }
+            }
+            Action::RemoveFromPlaylist { id, index, video_id } => {
+                if self.playlists.remove(id, index, &video_id) {
+                    self.save_playlists();
+                }
+            }
+            Action::MoveInPlaylist { id, from, to } => {
+                if self.playlists.move_song(id, from, to) {
+                    self.save_playlists();
+                }
+            }
             Action::SignIn => {
                 if self.account != AccountState::SigningIn {
                     self.account = AccountState::SigningIn;
@@ -1197,6 +1216,7 @@ impl App {
                         self.send(Request::Account { generation });
                     }
                 }
+                Route::Own(_) => {}
             },
             Action::Window(action) => {
                 let command = match action {
@@ -1276,42 +1296,49 @@ impl App {
         use egui::ViewportCommand as Command;
         let ctx = self.ctx.clone();
         let send = |command: Command| ctx.send_viewport_cmd(command);
+        // Mini player yang ditarik ke tepi layar tidak ikut dilebarkan
+        // Windows menjadi separuh atau sepenuh layar.
+        let snaps = |on: bool| {
+            send(Command::Resizable(on));
+            send(Command::EnableButtons { close: true, minimized: true, maximize: on });
+        };
+        let (outer, maximized, scale) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (viewport.outer_rect, viewport.maximized.unwrap_or(false), input.pixels_per_point())
+        });
+        // Dalam piksel layar.
+        let now = outer.map(|outer| outer * scale);
         if let Some(big) = self.mini.take() {
+            snaps(true);
             send(Command::WindowLevel(egui::WindowLevel::Normal));
+            // Dipindahkan dulu, supaya ukurannya dihitung dengan skala layar
+            // tujuannya.
+            if let Some(corner) = place::unfolded(big.corner, big.size * scale, now, place::screen) {
+                send(Command::OuterPosition(corner / scale));
+            }
             send(Command::MinInnerSize(SMALLEST.into()));
             send(Command::InnerSize(big.size));
-            if let Some(position) = big.position {
-                send(Command::OuterPosition(position));
-            }
             if big.maximized {
                 send(Command::Maximized(true));
             }
             return;
         }
-        let (outer, maximized, scale) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (viewport.outer_rect, viewport.maximized.unwrap_or(false), input.pixels_per_point())
-        });
         let size = mini::size(&self.settings);
-        // Tempat terakhirnya, kalau tengahnya masih ada di layar. Kalau
-        // tidak, pojok kanan bawah jendela besar.
-        let known = self.settings.mini_position.map(egui::Pos2::from).filter(|at| {
-            let center = (*at + size / 2.0).to_vec2() * scale;
-            on_a_screen(center.x as i32, center.y as i32)
-        });
-        let position = known.or_else(|| outer.map(|outer| outer.max - size - egui::vec2(24.0, 24.0)));
+        let last = self.settings.mini_corner.map(|[x, y]| egui::pos2(x as f32, y as f32));
+        let corner = place::folded(last, size * scale, now, place::screen);
         self.mini = Some(BigWindow {
             size: self.settings.window.unwrap_or(WINDOW).into(),
-            position: outer.filter(|_| !maximized).map(|outer| outer.min),
+            corner: now.filter(|_| !maximized).map(|now| now.min),
             maximized,
         });
         if maximized {
             send(Command::Maximized(false));
         }
+        snaps(false);
         send(Command::MinInnerSize(size));
         send(Command::InnerSize(size));
-        if let Some(position) = position {
-            send(Command::OuterPosition(position));
+        if let Some(corner) = corner {
+            send(Command::OuterPosition(corner / scale));
         }
         send(Command::WindowLevel(mini_level(self.settings.mini_on_top)));
     }
@@ -1484,16 +1511,13 @@ impl App {
     }
 
     /// Mendaftarkan jendela ke kontrol media Windows, sekali saja.
-    fn attach_media(&mut self, frame: &eframe::Frame) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    fn attach_media(&mut self, window: isize) {
         if self.media_tried {
             return;
         }
         self.media_tried = true;
-        let handle = frame.window_handle().ok().map(|handle| handle.as_raw());
-        let Some(RawWindowHandle::Win32(handle)) = handle else { return };
         let repaint = self.ctx.clone();
-        self.media = MediaControls::attach(handle.hwnd.get(), move || repaint.request_repaint()).ok();
+        self.media = MediaControls::attach(window, move || repaint.request_repaint()).ok();
     }
 
     /// Mencatat lagu yang mulai berjalan di riwayat putar.
@@ -1509,43 +1533,30 @@ impl App {
         }
     }
 
-    /// Mencatat ukuran jendela dan dibesarkan atau tidaknya, untuk dibuka
-    /// dengan ukuran yang sama lain kali.
-    /// Selama menjadi mini player, yang dicatat hanya tempatnya.
+    /// Mencatat ukuran dan letak jendelanya, untuk dibuka seperti itu lain
+    /// kali.
     fn follow_window(&mut self, ctx: &egui::Context) {
-        let (inner, outer, maximized, minimized) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (viewport.inner_rect, viewport.outer_rect, viewport.maximized, viewport.minimized.unwrap_or(false))
+        let (settings, mini) = (&mut self.settings, self.mini.is_some());
+        let changed = ctx.input(|input| {
+            let window = input.viewport();
+            if mini {
+                place::note_mini(settings, window, input.pixels_per_point())
+            } else {
+                place::note(settings, window)
+            }
         });
-        let Some(maximized) = maximized else { return };
-        if self.mini.is_some() {
-            self.fit_mini(ctx, inner);
-            let place =
-                outer.filter(|_| !maximized && !minimized).map(|outer| [outer.left().round(), outer.top().round()]);
-            if place.is_some() && place != self.settings.mini_position {
-                self.settings.mini_position = place;
-                self.settings_changed = Some(Instant::now());
-            }
-            return;
-        }
-        let mut changed = maximized != self.settings.maximized;
-        self.settings.maximized = maximized;
-        if let Some(inner) = inner.filter(|_| !maximized) {
-            let size = [inner.width().round(), inner.height().round()];
-            // Sesaat setelah mini player ditutup, jendelanya masih kecil.
-            if size[0] >= SMALLEST[0] - 1.0 && size[1] >= SMALLEST[1] - 1.0 {
-                changed |= self.settings.window != Some(size);
-                self.settings.window = Some(size);
-            }
-        }
         if changed {
             self.settings_changed = Some(Instant::now());
+        }
+        if mini {
+            self.fit_mini(ctx);
         }
     }
 
     /// Tinggi mini player mengikuti ada tidaknya baris lirik.
-    fn fit_mini(&self, ctx: &egui::Context, inner: Option<egui::Rect>) {
+    fn fit_mini(&self, ctx: &egui::Context) {
         let size = mini::size(&self.settings);
+        let inner = ctx.input(|input| input.viewport().inner_rect);
         if inner.is_some_and(|inner| (inner.height() - size.y).abs() > 1.5 || (inner.width() - size.x).abs() > 1.5) {
             ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
@@ -1570,6 +1581,37 @@ impl App {
 
     fn save_library(&self) {
         let _ = self.store.save_library(&self.library);
+    }
+
+    /// Menyimpan playlist buatan sendiri. Mengembalikan benar kalau berhasil.
+    /// Kalau gagal, penggunanya diberi tahu, karena susunan lagunya tidak bisa
+    /// diambil lagi dari mana pun.
+    fn save_playlists(&mut self) -> bool {
+        let saved = self.store.save_playlists(&self.playlists).is_ok();
+        if !saved {
+            self.notify("Playlist tidak bisa disimpan ke folder data.");
+        }
+        saved
+    }
+
+    /// Menghapus playlist buatan sendiri. Tombol kembali dan maju tidak
+    /// sampai ke halamannya lagi.
+    fn delete_playlist(&mut self, id: PlaylistId) {
+        let Some(gone) = self.playlists.delete(id) else { return };
+        let page = Route::Own(id);
+        if self.route == page {
+            self.route = Route::Library;
+        }
+        for kept in [&mut self.history, &mut self.forward] {
+            kept.retain(|route| *route != page);
+            kept.dedup();
+            while kept.last() == Some(&self.route) {
+                kept.pop();
+            }
+        }
+        if self.save_playlists() {
+            self.notify(format!("Playlist {} dihapus.", gone.name));
+        }
     }
 
     fn load_explore(&mut self) {
@@ -1774,8 +1816,8 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+impl window::Program for App {
+    fn logic(&mut self, ctx: &egui::Context, frame: &window::Frame) {
         if crash::graphics_lost() {
             self.save_all();
             crash::end_without_graphics();
@@ -1783,22 +1825,20 @@ impl eframe::App for App {
         if self.drawn {
             crash::opened();
         }
-        self.attach_media(frame);
+        self.attach_media(frame.handle());
         self.tick(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         self.frame(ui);
         self.drawn = true;
     }
 
-    /// Warna jendela sebelum isinya digambar, misalnya selagi ukurannya
-    /// ditarik.
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::bg().to_normalized_gamma_f32()
+    fn background(&self) -> egui::Color32 {
+        theme::bg()
     }
 
-    fn on_exit(&mut self) {
+    fn closing(&mut self) {
         self.save_all();
         crash::closing();
     }

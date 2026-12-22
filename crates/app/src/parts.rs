@@ -7,19 +7,20 @@
 
 use bftx_musik_core::model::{Card, Link, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
-use eframe::egui::text::LayoutJob;
-use eframe::egui::{
+use egui::text::LayoutJob;
+use egui::{
     Align, Color32, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, Popup, Rect, RectAlign, Response, RichText,
-    Role, ScrollArea, Sense, Shadow, Spinner, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2,
-    scroll_area::ScrollBarVisibility, vec2,
+    Role, ScrollArea, Sense, Shadow, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, scroll_area::ScrollBarVisibility,
+    vec2,
 };
 
 use crate::images::Images;
 use crate::paint::{self, Side};
+use crate::playlists::{Playlist, PlaylistId, Playlists};
 use crate::store::Library;
-use crate::theme;
 use crate::view::{Action, Route, clock};
 use crate::widgets::{self, ButtonLook, CoverShape, Icon, PillLook};
+use crate::{own, theme};
 
 /// Yang dibawa tiap potongan tampilan selagi menggambar.
 pub struct Cx<'a> {
@@ -27,6 +28,8 @@ pub struct Cx<'a> {
     pub player: &'a Snapshot,
     /// Untuk menandai lagu yang disukai dan halaman yang tersimpan.
     pub library: &'a Library,
+    /// Playlist buatan sendiri.
+    pub playlists: &'a Playlists,
     pub actions: &'a mut Vec<Action>,
 }
 
@@ -74,7 +77,7 @@ pub fn notice(ui: &mut Ui, text: &str, detail: Option<&str>, busy: bool) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.34).max(24.0));
         if busy {
-            ui.add(Spinner::new().size(24.0).color(theme::accent_text()));
+            widgets::spinner(ui, 24.0);
             ui.add_space(8.0);
         }
         ui.label(RichText::new(text).font(theme::regular(15.0)).color(theme::muted()));
@@ -114,7 +117,7 @@ pub fn section_note(ui: &mut Ui, text: &str, busy: bool) {
     ui.horizontal(|ui| {
         ui.add_space(INSET);
         if busy {
-            ui.add(Spinner::new().size(16.0).color(theme::accent_text()));
+            widgets::spinner(ui, 16.0);
         }
         ui.label(RichText::new(text).font(theme::regular(13.5)).color(theme::muted()));
     });
@@ -135,8 +138,58 @@ pub enum Lead {
     Cover,
 }
 
-const ROW_HEIGHT: f32 = 60.0;
+/// Daftar tempat sebuah lagu ditampilkan, kalau lagunya bisa dikeluarkan dari
+/// sana lewat menunya.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    /// Daftar biasa.
+    List,
+    /// Antrean, dengan urutan lagunya di sana.
+    Queue(usize),
+    /// Playlist buatan sendiri, dengan urutan lagunya di sana.
+    Own(PlaylistId, usize),
+}
+
+pub const ROW_HEIGHT: f32 = 60.0;
 const ROW_COVER: f32 = 44.0;
+/// Jarak antar baris lagu.
+const ROW_GAP: f32 = 2.0;
+/// Jarak dari atas satu baris lagu ke baris berikutnya.
+pub const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
+/// Baris di luar layar yang tetap digambar di tiap sisi, supaya tombol Tab
+/// bisa sampai ke sana.
+const ROW_MARGIN: usize = 3;
+
+/// Baris yang terlihat dari `count` baris kalau baris pertamanya di `top` dan
+/// yang tampil antara `from` dan `to`, ditambah beberapa baris di luarnya.
+fn rows_in_view(top: f32, from: f32, to: f32, count: usize) -> std::ops::Range<usize> {
+    let first = ((from - top) / ROW_PITCH).floor().max(0.0) as usize;
+    let last = ((to - top) / ROW_PITCH).ceil().max(0.0) as usize;
+    let start = first.saturating_sub(ROW_MARGIN).min(count);
+    start..(last + ROW_MARGIN).clamp(start, count)
+}
+
+/// Menyusun `count` baris setinggi [`ROW_HEIGHT`]. Yang digambar hanya baris
+/// yang terlihat. Baris lain cukup diberi tempat, jadi daftar berisi ratusan
+/// lagu tetap ringan.
+pub fn rows(ui: &mut Ui, count: usize, mut row: impl FnMut(&mut Ui, usize)) {
+    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, ROW_GAP);
+    ui.scope(|ui| {
+        let view = ui.clip_rect();
+        let shown = rows_in_view(ui.cursor().top(), view.top(), view.bottom(), count);
+        ui.add_space(shown.start as f32 * ROW_PITCH);
+        for index in shown.clone() {
+            // Nama barisnya tetap, berapa pun baris yang tidak digambar di atasnya.
+            ui.push_id(index, |ui| row(ui, index));
+        }
+        let below = count - shown.end;
+        if below > 0 {
+            ui.add_space((below - 1) as f32 * ROW_PITCH);
+            ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
+        }
+    });
+    ui.spacing_mut().item_spacing.y = spacing;
+}
 
 /// Daftar lagu. `shown` lagu pertama digambar. Mengeklik sebuah baris memutar
 /// lagu itu dengan seluruh `songs` sebagai antrean.
@@ -144,17 +197,16 @@ const ROW_COVER: f32 = 44.0;
 /// `current` menunjuk baris lagu yang sedang diputar. Kalau kosong, baris
 /// yang lagunya sama dengan lagu di pemutar yang ditandai.
 pub fn song_list(ui: &mut Ui, cx: &mut Cx<'_>, songs: &[Song], shown: usize, lead: Lead, current: Option<usize>) {
-    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
-    for (index, song) in songs.iter().enumerate().take(shown) {
+    rows(ui, songs.len().min(shown), |ui, index| {
+        let song = &songs[index];
         let is_current = match current {
             Some(current) => current == index,
             None => cx.playing().is_some_and(|playing| playing.video_id == song.video_id),
         };
-        if song_row(ui, cx, index, song, lead, is_current, None).clicked() {
+        if song_row(ui, cx, index, song, lead, is_current, Place::List).clicked() {
             cx.actions.push(Action::Play { songs: songs.to_vec(), index });
         }
-    }
-    ui.spacing_mut().item_spacing.y = spacing;
+    });
 }
 
 /// Satu baris lagu selebar ruang yang tersisa. Seluruh barisnya bisa diklik.
@@ -162,8 +214,7 @@ pub fn song_list(ui: &mut Ui, cx: &mut Cx<'_>, songs: &[Song], shown: usize, lea
 /// menu lagu.
 ///
 /// Baris lagu yang sedang diputar diberi latar aksen dan batang yang naik
-/// turun. `queued` berisi urutan lagu itu di antrean kalau barisnya ada di
-/// daftar antrean, supaya lagunya bisa dihapus dari sana.
+/// turun. `place` tempat barisnya, supaya lagunya bisa dihapus dari sana.
 pub fn song_row(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
@@ -171,11 +222,14 @@ pub fn song_row(
     song: &Song,
     lead: Lead,
     current: bool,
-    queued: Option<usize>,
+    place: Place,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let artists = song.artist_line();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}, {artists}", song.title)));
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -278,7 +332,7 @@ pub fn song_row(
     }
 
     // Lagu yang sedang diputar tidak bisa dihapus dari antrean.
-    let removable = queued.filter(|_| !current);
+    let place = if current && matches!(place, Place::Queue(_)) { Place::List } else { place };
     let menu_id = response.id.with("menu");
     let button = (pointed || Popup::is_id_open(ui.ctx(), menu_id)).then(|| {
         let more = Rect::from_center_size(more_column.center(), Vec2::splat(32.0));
@@ -293,15 +347,15 @@ pub fn song_row(
             .id(menu_id)
             .frame(menu_frame())
             .align(RectAlign::BOTTOM_END)
-            .show(|ui| song_menu(ui, cx.actions, song, removable));
+            .show(|ui| song_menu(ui, cx.actions, song, place));
     }
-    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, removable));
+    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, place));
 
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Lebar menu lagu.
-const MENU_WIDTH: f32 = 240.0;
+/// Lebar menu lagu dan menu lain yang isinya pendek.
+pub const MENU_WIDTH: f32 = 240.0;
 
 /// Bingkai menu yang melayang di atas halaman.
 pub fn menu_frame() -> Frame {
@@ -313,10 +367,10 @@ pub fn menu_frame() -> Frame {
         .shadow(Shadow { offset: [0, 10], blur: 28, spread: 0, color: theme::shadow(120) })
 }
 
-/// Isi menu sebuah lagu: putar berikutnya, tambah ke antrean, radio, album,
-/// penyanyi, dan tautannya. `queued` berisi urutan lagu itu di antrean kalau
+/// Isi menu sebuah lagu: putar berikutnya, tambah ke antrean dan playlist,
+/// radio, album, penyanyi, dan tautannya. `place` tempat lagu itu, kalau
 /// lagunya bisa dihapus dari sana.
-pub fn song_menu(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, queued: Option<usize>) {
+pub fn song_menu(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, place: Place) {
     ui.set_width(MENU_WIDTH);
     ui.spacing_mut().item_spacing.y = 0.0;
     if menu_item(ui, Icon::Next, "Putar berikutnya").clicked() {
@@ -325,10 +379,21 @@ pub fn song_menu(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, queued: Op
     if menu_item(ui, Icon::Plus, "Tambah ke antrean").clicked() {
         actions.push(Action::Enqueue(song.clone()));
     }
-    if let Some(position) = queued
-        && menu_item(ui, Icon::Close, "Hapus dari antrean").clicked()
-    {
-        actions.push(Action::RemoveFromQueue(position));
+    if menu_item(ui, Icon::AddTo, own::ADD).clicked() {
+        actions.push(Action::AskPlaylist(own::Ask::Choose(vec![song.clone()])));
+    }
+    match place {
+        Place::List => {}
+        Place::Queue(position) => {
+            if menu_item(ui, Icon::Close, "Hapus dari antrean").clicked() {
+                actions.push(Action::RemoveFromQueue(position));
+            }
+        }
+        Place::Own(id, index) => {
+            if menu_item(ui, Icon::Close, "Hapus dari playlist").clicked() {
+                actions.push(Action::RemoveFromPlaylist { id, index, video_id: song.video_id.clone() });
+            }
+        }
     }
     if menu_item(ui, Icon::Radio, "Putar radio lagu ini").clicked() {
         actions.push(Action::StartRadio(song.clone()));
@@ -405,9 +470,9 @@ pub fn song_link(video_id: &str) -> String {
     format!("https://music.youtube.com/watch?v={video_id}")
 }
 
-/// Satu pilihan di menu: ikon dan teksnya.
+/// Satu pilihan selebar menunya: ikon dan teksnya.
 pub fn menu_item(ui: &mut Ui, icon: impl Into<Option<Icon>>, text: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(MENU_WIDTH, 36.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, text));
     let lit = response.hovered() || response.has_focus();
     if lit {
@@ -427,14 +492,14 @@ pub fn menu_item(ui: &mut Ui, icon: impl Into<Option<Icon>>, text: &str) -> Resp
 
 /// Keterangan di menu yang tidak bisa diklik, misalnya judulnya.
 pub fn menu_note(ui: &mut Ui, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 30.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let label = rect.shrink2(vec2(12.0, 0.0));
     text_in(ui, label, Align::Min, RichText::new(text).font(theme::semibold(12.5)).color(theme::muted()));
 }
 
 /// Garis pemisah di menu.
 pub fn menu_line(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 9.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
     ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, theme::line()));
 }
 
@@ -443,6 +508,8 @@ pub fn menu_line(ui: &mut Ui) {
 pub enum CardRef<'a> {
     Song(&'a Song),
     Link(&'a Link),
+    /// Playlist buatan sendiri.
+    Own(&'a Playlist),
 }
 
 impl<'a> From<&'a Card> for CardRef<'a> {
@@ -459,14 +526,17 @@ impl<'a> CardRef<'a> {
         match self {
             CardRef::Song(song) => &song.title,
             CardRef::Link(link) => &link.title,
+            CardRef::Own(playlist) => &playlist.name,
         }
     }
 
-    /// Penyanyi untuk lagu, keterangan dari YouTube untuk yang lain.
+    /// Penyanyi untuk lagu, isi untuk playlist sendiri, dan keterangan dari
+    /// YouTube untuk yang lain.
     pub fn subtitle(self) -> String {
         match self {
             CardRef::Song(song) => song.artist_line(),
             CardRef::Link(link) => link.subtitle.clone(),
+            CardRef::Own(playlist) => playlist.summary(),
         }
     }
 
@@ -474,6 +544,7 @@ impl<'a> CardRef<'a> {
         match self {
             CardRef::Song(song) => song.thumbnail.as_deref(),
             CardRef::Link(link) => link.thumbnail.as_deref(),
+            CardRef::Own(playlist) => playlist.covers().first().copied(),
         }
     }
 
@@ -606,12 +677,17 @@ fn card(ui: &mut Ui, cx: &mut Cx<'_>, card: CardRef<'_>, width: f32) -> Picked {
     let hovered = response.contains_pointer() || response.has_focus();
     let lit = ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15);
     card_backdrop(ui, cx, rect, cover, shape, card.thumbnail(), lit);
-    widgets::cover(ui, cx.images, cover, card.thumbnail(), shape);
+    match card {
+        CardRef::Own(playlist) => widgets::mosaic(ui, cx.images, cover, &playlist.covers()),
+        _ => widgets::cover(ui, cx.images, cover, card.thumbnail(), shape),
+    }
     let playing = matches!(card, CardRef::Song(song) if cx.playing().is_some_and(|now| now.video_id == song.video_id));
     if playing {
         playing_mark(ui, cx, cover, shape);
     }
-    let badge = !playing && play_badge(ui, cover, response.id.with("putar"), lit, &format!("Putar {}", card.title()));
+    // Playlist sendiri yang masih kosong tidak punya apa-apa untuk diputar.
+    let playable = !playing && !matches!(card, CardRef::Own(playlist) if playlist.songs.is_empty());
+    let badge = playable && play_badge(ui, cover, response.id.with("putar"), lit, &format!("Putar {}", card.title()));
 
     let texts = Rect::from_min_max(pos2(cover.left(), cover.bottom() + 12.0), pos2(cover.right(), rect.bottom()));
     let align = if shape == CoverShape::Round { Align::Center } else { Align::Min };
@@ -624,8 +700,14 @@ fn card(ui: &mut Ui, cx: &mut Cx<'_>, card: CardRef<'_>, width: f32) -> Picked {
         lines.add(plain_label(RichText::new(subtitle).font(theme::regular(12.5)).color(theme::muted())));
     }
 
-    if let CardRef::Song(song) = card {
-        Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, None));
+    match card {
+        CardRef::Song(song) => {
+            Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, Place::List));
+        }
+        CardRef::Own(playlist) => {
+            Popup::context_menu(&response).frame(menu_frame()).show(|ui| own::menu(ui, cx.actions, playlist.id));
+        }
+        CardRef::Link(_) => {}
     }
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if badge {
@@ -689,7 +771,7 @@ fn video_card(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, width: f32) -> Picked {
     lines.add(plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(title_color)));
     lines.add(plain_label(RichText::new(song.artist_line()).font(theme::regular(12.5)).color(theme::muted())));
 
-    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, None));
+    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, Place::List));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if badge || response.clicked() { Picked::Card } else { Picked::Nothing }
 }
@@ -711,7 +793,7 @@ fn tile(ui: &mut Ui, cx: &mut Cx<'_>, link: &Link, size: Vec2) -> Picked {
     let painter = ui.painter();
     // Bawah ubin digelapkan supaya judulnya terbaca di atas gambar apa pun.
     let lower = Rect::from_min_max(pos2(rect.left(), rect.top() + rect.height() * 0.3), rect.max);
-    let corners = eframe::egui::CornerRadius { nw: 0, ne: 0, sw: 18, se: 18 };
+    let corners = egui::CornerRadius { nw: 0, ne: 0, sw: 18, se: 18 };
     paint::fade(painter, lower, corners, Color32::from_black_alpha(215), Side::Bottom);
     if lit > 0.0 {
         painter.rect_filled(rect, 18, Color32::from_white_alpha((14.0 * lit) as u8));
@@ -756,7 +838,7 @@ pub fn shelf<'a>(
         .clone()
         .filter_map(|card| match card {
             CardRef::Song(song) => Some(song),
-            CardRef::Link(_) => None,
+            CardRef::Link(_) | CardRef::Own(_) => None,
         })
         .collect();
     let mut picked: Option<(CardRef<'a>, Picked)> = None;
@@ -816,14 +898,16 @@ pub fn shelf<'a>(
                             for (number, column) in songs.chunks(ROWS_PER_COLUMN).enumerate() {
                                 let first = number * ROWS_PER_COLUMN;
                                 ui.allocate_ui_with_layout(
-                                    vec2(stride - unit_gap, ROWS_PER_COLUMN as f32 * (ROW_HEIGHT + 2.0)),
+                                    vec2(stride - unit_gap, ROWS_PER_COLUMN as f32 * ROW_PITCH),
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(stride - unit_gap);
-                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.spacing_mut().item_spacing.y = ROW_GAP;
                                         for (row, song) in column.iter().enumerate() {
                                             let current = cx.playing().is_some_and(|now| now.video_id == song.video_id);
-                                            if song_row(ui, cx, first + row, song, Lead::Cover, current, None).clicked()
+                                            let place = Place::List;
+                                            if song_row(ui, cx, first + row, song, Lead::Cover, current, place)
+                                                .clicked()
                                             {
                                                 picked = Some((CardRef::Song(song), Picked::Card));
                                             }
@@ -857,6 +941,10 @@ pub fn shelf<'a>(
     match picked {
         Some((CardRef::Link(link), Picked::Card)) => cx.actions.push(Action::Go(Route::Page(link.target.clone()))),
         Some((CardRef::Link(link), Picked::Play)) => cx.actions.push(Action::PlayTarget(link.target.clone())),
+        Some((CardRef::Own(playlist), Picked::Card)) => cx.actions.push(Action::Go(Route::Own(playlist.id))),
+        Some((CardRef::Own(playlist), Picked::Play)) => {
+            cx.actions.push(Action::Play { songs: playlist.songs.clone(), index: 0 });
+        }
         Some((CardRef::Song(song), Picked::Card | Picked::Play)) => {
             let index = songs.iter().position(|shelf_song| std::ptr::eq(*shelf_song, song)).unwrap_or(0);
             cx.actions.push(Action::Play { songs: songs.iter().map(|&song| song.clone()).collect(), index });
@@ -940,6 +1028,19 @@ mod tests {
             Look::Cards
         );
         assert_eq!(look(&[]), Look::Cards);
+    }
+
+    #[test]
+    fn only_rows_in_view_are_drawn() {
+        // Daftar di atas halaman, yang tampil setinggi sepuluh baris.
+        assert_eq!(rows_in_view(0.0, 0.0, 10.0 * ROW_PITCH, 200), 0..13);
+        // Digulung lima puluh baris.
+        let top = -50.0 * ROW_PITCH;
+        assert_eq!(rows_in_view(top, 0.0, 10.0 * ROW_PITCH, 200), 47..63);
+        // Seluruh daftar di bawah atau di atas yang tampil.
+        assert_eq!(rows_in_view(9000.0, 0.0, 600.0, 200), 0..3);
+        assert_eq!(rows_in_view(-90_000.0, 0.0, 600.0, 200), 200..200);
+        assert_eq!(rows_in_view(0.0, 0.0, 600.0, 0), 0..0);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Uji alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda,
 //! lompat, lagu berikutnya, lalu halaman album (disimpan ke Koleksi), halaman
 //! penyanyi, halaman Sedang diputar dengan lirik dari LRCLIB, menyukai lagu,
-//! halaman Koleksi, dan putar otomatis lagu serupa. Semuanya memakai YouTube Music dan LRCLIB yang
-//! sebenarnya. Dari liriknya hanya jumlah baris yang dicetak.
+//! halaman Koleksi, putar otomatis lagu serupa, dan playlist buatan sendiri.
+//! Semuanya memakai YouTube Music dan LRCLIB yang sebenarnya. Dari liriknya
+//! hanya jumlah baris yang dicetak.
 //!
 //! Pengaturan dan koleksinya disimpan di folder sementara yang dihapus di akhir
 //! uji. Koleksi pengguna tidak tersentuh.
@@ -17,6 +18,8 @@
 //! Kalau `BFTX_MUSIK_POTRET` diisi nama folder, tiap halaman digambar ke PNG
 //! di sana.
 
+mod alat;
+
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,9 +30,11 @@ use bftx_musik_app::view::{self, Load, Route, SearchResults, UpdateState};
 use bftx_musik_core::lyrics::{Found, Lyrics, Source};
 use bftx_musik_core::model::{Link, Page, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
-use eframe::egui::{Key, Modifiers, Role, Vec2, vec2};
-use egui_kittest::Harness;
+use egui::{Event, Key, Modifiers, Role, Vec2, vec2};
+use egui_kittest::HarnessBuilder;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+use alat::Held;
 
 /// Ukuran jendela aplikasi saat baru dibuka. Potret diambil pada ukuran ini.
 const WINDOW: Vec2 = vec2(1180.0, 760.0);
@@ -39,10 +44,22 @@ const TALL: Vec2 = vec2(1180.0, 1100.0);
 /// Jendela yang sangat tinggi, untuk memotret seluruh isi sebuah halaman.
 const WHOLE_PAGE: Vec2 = vec2(1180.0, 2600.0);
 
+/// Jendela uji yang menjalankan aplikasinya.
+type Harness = egui_kittest::Harness<'static, Held<App>>;
+
+/// Membuka aplikasi dengan simpanan `store`.
+fn open(builder: HarnessBuilder<Held<App>>, store: Store) -> Harness {
+    let create = move |ctx: &egui::Context| App::with_store(ctx, store);
+    alat::build(builder, create, |app, ui| {
+        app.tick(&ui.ctx().clone());
+        app.frame(ui);
+    })
+}
+
 /// Menjalankan bingkai demi bingkai sampai `done` terpenuhi, lalu satu bingkai
 /// lagi supaya yang tergambar sudah memakai keadaan terbaru. Mengembalikan
 /// lama menunggunya.
-fn pump(harness: &mut Harness<'_, App>, what: &str, limit: Duration, done: impl Fn(&App) -> bool) -> Duration {
+fn pump(harness: &mut Harness, what: &str, limit: Duration, done: impl Fn(&App) -> bool) -> Duration {
     let started = Instant::now();
     loop {
         harness.step();
@@ -57,7 +74,7 @@ fn pump(harness: &mut Harness<'_, App>, what: &str, limit: Duration, done: impl 
 }
 
 /// Menjalankan bingkai selama `time`, seperti jendela yang dibiarkan terbuka.
-fn idle(harness: &mut Harness<'_, App>, time: Duration) {
+fn idle(harness: &mut Harness, time: Duration) {
     let started = Instant::now();
     while started.elapsed() < time {
         harness.step();
@@ -67,7 +84,7 @@ fn idle(harness: &mut Harness<'_, App>, time: Duration) {
 
 /// Menjalankan bingkai sampai sampul yang terlihat selesai dimuat.
 /// Mengembalikan jumlah gambar yang tersimpan dan memorinya.
-fn settle_covers(harness: &mut Harness<'_, App>) -> (usize, usize) {
+fn settle_covers(harness: &mut Harness) -> (usize, usize) {
     let started = Instant::now();
     let mut calm = 0;
     while calm < 8 && started.elapsed() < Duration::from_secs(30) {
@@ -105,7 +122,7 @@ fn megabytes(bytes: usize) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
 
-fn snapshot(harness: &Harness<'_, App>) -> Snapshot {
+fn snapshot(harness: &Harness) -> Snapshot {
     harness.state().player().snapshot()
 }
 
@@ -119,13 +136,13 @@ fn card_label(link: &Link) -> String {
     if link.subtitle.is_empty() { link.title.clone() } else { format!("{}, {}", link.title, link.subtitle) }
 }
 
-fn press(harness: &mut Harness<'_, App>, button: &str) {
+fn press(harness: &mut Harness, button: &str) {
     harness.get_by_role_and_label(Role::Button, button).click();
 }
 
 /// Mengeklik kendali pertama yang bernama `label` di isi halaman. Kendalinya
 /// harus terlihat: di dalam jendela dan tidak tertutup bilah pemutar.
-fn click(harness: &mut Harness<'_, App>, label: &str) {
+fn click(harness: &mut Harness, label: &str) {
     // Bidang kiri bilah pemutar setinggi bilahnya.
     let floor = harness
         .query_by_role_and_label(Role::Button, "Buka Sedang diputar")
@@ -143,7 +160,7 @@ fn refused_by_youtube(snapshot: &Snapshot) -> bool {
 }
 
 /// Menggambar jendela ke `<folder>/<name>.png` pada ukuran `size`.
-fn portrait(harness: &mut Harness<'_, App>, folder: Option<&Path>, name: &str, size: Vec2) {
+fn portrait(harness: &mut Harness, folder: Option<&Path>, name: &str, size: Vec2) {
     let Some(folder) = folder else { return };
     harness.set_size(size);
     settle_covers(harness);
@@ -205,7 +222,7 @@ fn lyrics_summary(lyrics: &Load<Option<Found>>) -> String {
 }
 
 /// Membuka halaman `link` dengan mengeklik kartunya, dan menunggu isinya.
-fn open_page(harness: &mut Harness<'_, App>, link: &Link) -> (Page, Duration) {
+fn open_page(harness: &mut Harness, link: &Link) -> (Page, Duration) {
     click(harness, &card_label(link));
     let target: Target = link.target.clone();
     let took = pump(harness, "memuat halaman", Duration::from_secs(40), |app| {
@@ -229,7 +246,7 @@ fn browse_search_play_and_open_pages() {
     // Judul lagu sungguhan bisa memakai aksara di luar font bawaan uji ini.
     let mut builder = Harness::builder().with_size(TALL).allow_missing_glyphs();
     if folder.is_some() {
-        builder = builder.wgpu();
+        builder = alat::painted(builder);
     }
     // Volume 0 sudah tercatat di pengaturan sebelum aplikasinya dibuat. Ikon
     // baki dimatikan, supaya tidak muncul di baki sistem selama uji. Putar
@@ -237,8 +254,7 @@ fn browse_search_play_and_open_pages() {
     let data = DataFolder::new("jelajah");
     let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
     data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
-    let store = data.store();
-    let mut harness = builder.build_eframe(move |creation| App::with_store(&creation.egui_ctx, store));
+    let mut harness = open(builder, data.store());
 
     // Senyap dulu, sebelum ada lagu.
     harness.state().player().set_volume(0.0);
@@ -517,17 +533,16 @@ fn browse_search_play_and_open_pages() {
 }
 
 /// Membuka aplikasi dengan folder data `data`, tanpa suara sejak awal.
-fn silent_app(data: &DataFolder) -> Harness<'static, App> {
+fn silent_app(data: &DataFolder) -> Harness {
     let builder = Harness::builder().with_size(TALL).allow_missing_glyphs();
-    let store = data.store();
-    let mut harness = builder.build_eframe(move |creation| App::with_store(&creation.egui_ctx, store));
+    let mut harness = open(builder, data.store());
     harness.state().player().set_volume(0.0);
     pump(&mut harness, "senyap", Duration::from_secs(5), |app| app.player().snapshot().volume == 0.0);
     harness
 }
 
 /// Membuka menu lagu dari klik kanan pada barisnya, lalu memilih `item`.
-fn from_menu(harness: &mut Harness<'_, App>, row: &str, item: &str) {
+fn from_menu(harness: &mut Harness, row: &str, item: &str) {
     harness.get_by_role_and_label(Role::Button, row).click_secondary();
     harness.step();
     harness.step();
@@ -722,6 +737,151 @@ fn queue_menu_sleep_timer_radio_and_last_session() {
     harness.get_by_role_and_label(Role::Button, "Cari hindia evaluasi");
 }
 
+/// Mengeklik tombol `button`, lalu menggambar dua bingkai supaya akibatnya
+/// terlihat.
+fn press_and_wait(harness: &mut Harness, button: &str) {
+    press(harness, button);
+    harness.step();
+    harness.step();
+}
+
+fn write(harness: &mut Harness, text: &str) {
+    harness.event(Event::Text(text.to_owned()));
+    harness.step();
+    harness.step();
+}
+
+#[test]
+#[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
+fn own_playlist_is_built_played_and_kept() {
+    let data = DataFolder::new("playlist");
+    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
+    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    let mut harness = silent_app(&data);
+    harness.get_by_role(Role::TextInput).click();
+    harness.step();
+    harness.get_by_role(Role::TextInput).type_text("menari dengan bayangan hindia");
+    harness.step();
+    harness.key_press(Key::Enter);
+    pump(&mut harness, "mendapat hasil cari", Duration::from_secs(40), |app| {
+        app.search().is_some_and(|search| !search.songs.is_loading() && !search.albums.is_loading())
+    });
+    let search = harness.state().search().expect("pencarian ada");
+    let (Load::Ready(songs), Load::Ready(albums)) = (&search.songs, &search.albums) else {
+        panic!("hasil cari tidak termuat: {}", describe(harness.state()));
+    };
+    // Album yang utuh, bukan single yang isinya satu lagu. Empat kartu pertama
+    // pasti terlihat.
+    let shown = &albums[..albums.len().min(4)];
+    let album = shown.iter().find(|link| link.subtitle.starts_with("Album")).unwrap_or(&albums[0]).clone();
+    let songs = songs[..3].to_vec();
+    let held = |harness: &Harness| -> Vec<String> {
+        harness.state().playlists().list[0].songs.iter().map(|song| song.video_id.clone()).collect()
+    };
+    let card = |harness: &Harness| {
+        let playlist = &harness.state().playlists().list[0];
+        format!("{}, {}", playlist.name, playlist.summary())
+    };
+    let id = |index: usize| songs[index].video_id.clone();
+
+    // Playlist pertama dibuat dari menu lagu, lalu dua lagu lain menyusul.
+    from_menu(&mut harness, &row_label(&songs[0]), "Tambah ke playlist");
+    harness.get_by_role_and_label(Role::Dialog, "Playlist baru");
+    write(&mut harness, "Uji sore");
+    press_and_wait(&mut harness, "Buat");
+    assert_eq!(harness.state().notice(), Some("Lagu ditambahkan ke Uji sore."));
+    for song in &songs[1..] {
+        from_menu(&mut harness, &row_label(song), "Tambah ke playlist");
+        let label = card(&harness);
+        press_and_wait(&mut harness, &label);
+    }
+    assert_eq!(held(&harness), [id(0), id(1), id(2)]);
+    println!("Playlist    : dibuat dari menu lagu, berisi 3 lagu");
+
+    // Halamannya: baris pertama digeser ke paling bawah, baris tengah dihapus.
+    press_and_wait(&mut harness, "Koleksi");
+    let label = card(&harness);
+    click(&mut harness, &label);
+    idle(&mut harness, Duration::from_millis(400));
+    assert!(matches!(harness.state().route(), Route::Own(_)));
+    let row = |harness: &Harness, index: usize| {
+        harness.get_by_role_and_label(Role::Button, &row_label(&songs[index])).rect().center()
+    };
+    let (from, to) = (row(&harness, 0), row(&harness, 2) + vec2(0.0, 20.0));
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.step();
+    for part in 1..=4 {
+        harness.hover_at(from + (to - from) * (part as f32 / 4.0));
+        harness.step();
+    }
+    harness.drop_at(to);
+    harness.step();
+    harness.step();
+    assert_eq!(held(&harness), [id(1), id(2), id(0)], "baris pertama pindah ke bawah");
+    assert_eq!(snapshot(&harness).queue_len, 0, "menggeser baris tidak memutarnya");
+    from_menu(&mut harness, &row_label(&songs[2]), "Hapus dari playlist");
+    assert_eq!(held(&harness), [id(1), id(0)]);
+    println!("Halamannya  : satu lagu digeser ke bawah, satu lagu dihapus");
+
+    press(&mut harness, "Putar Uji sore");
+    let took = pump(&mut harness, "memutar playlist", Duration::from_secs(40), |app| {
+        let snapshot = app.player().snapshot();
+        snapshot.status == Status::Playing || snapshot.trouble.is_some()
+    });
+    let playing = snapshot(&harness);
+    assert_eq!(playing.trouble, None, "lagu pertama playlist gagal dimuat");
+    assert_eq!(ids(&playing)[..2], [id(1), id(0)], "antrean urut seperti playlistnya");
+    println!("Diputar     : lagu pertama berbunyi dalam {} ms", took.as_millis());
+
+    // Seluruh lagu sebuah album masuk sekaligus, tanpa lagu kembar.
+    press_and_wait(&mut harness, "Kembali");
+    press_and_wait(&mut harness, "Kembali");
+    let (page, _) = open_page(&mut harness, &album);
+    idle(&mut harness, Duration::from_millis(400));
+    press_and_wait(&mut harness, "Tambah semua lagu ke playlist");
+    let label = card(&harness);
+    press_and_wait(&mut harness, &label);
+    let all = held(&harness);
+    assert_eq!(all[..2], [id(1), id(0)]);
+    assert!(page.songs.iter().all(|song| all.contains(&song.video_id)), "ada lagu album yang tertinggal");
+    let mut unique = all.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), all.len(), "ada lagu kembar");
+    println!("Dari album  : {} lagu, playlist jadi {} lagu", page.songs.len(), all.len());
+
+    // Yang tersimpan sama, dan tetap ada setelah aplikasinya dibuka lagi.
+    let kept = harness.state().playlists().clone();
+    assert_eq!(data.store().load_playlists(), kept, "playlist.json sama dengan isi aplikasi");
+    drop(harness);
+    let mut harness = silent_app(&data);
+    assert_eq!(harness.state().playlists(), &kept);
+    press_and_wait(&mut harness, "Koleksi");
+    let label = card(&harness);
+    click(&mut harness, &label);
+    idle(&mut harness, Duration::from_millis(400));
+    let menu = |harness: &mut Harness, item: &str| {
+        press_and_wait(harness, "Ganti nama atau hapus playlist");
+        harness.get_by_role_and_label(Role::MenuItem, item).click();
+        harness.step();
+        harness.step();
+    };
+    menu(&mut harness, "Ganti nama");
+    write(&mut harness, "Uji malam");
+    press_and_wait(&mut harness, "Simpan");
+    assert_eq!(data.store().load_playlists().list[0].name, "Uji malam");
+    menu(&mut harness, "Hapus playlist");
+    press_and_wait(&mut harness, "Hapus");
+    assert_eq!(harness.state().notice(), Some("Playlist Uji malam dihapus."));
+    assert_eq!(harness.state().route(), &Route::Library);
+    assert!(harness.state().playlists().list.is_empty() && data.store().load_playlists().list.is_empty());
+    // Tombol kembali melewati halaman yang sudah dihapus.
+    press_and_wait(&mut harness, "Kembali");
+    assert_eq!(harness.state().route(), &Route::Home);
+    println!("Simpanan    : playlist masih ada setelah dibuka lagi, lalu diganti nama dan dihapus");
+}
+
 /// Jumlah baris yang punya bacaan Latin, tanpa isinya.
 fn latin_summary(latin: Option<&Load<Vec<Option<String>>>>) -> String {
     match latin {
@@ -732,7 +892,7 @@ fn latin_summary(latin: Option<&Load<Vec<Option<String>>>>) -> String {
 }
 
 /// Membuka dialog Pengaturan di bagian `section`.
-fn open_settings(harness: &mut Harness<'_, App>, section: &str) {
+fn open_settings(harness: &mut Harness, section: &str) {
     if harness.query_by_role_and_label(Role::Dialog, "Pengaturan").is_none() {
         press(harness, "Pengaturan");
         idle(harness, Duration::from_millis(300));

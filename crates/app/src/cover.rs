@@ -1,0 +1,144 @@
+//! Jendela yang tertutup seluruhnya oleh jendela lain tidak perlu digambar.
+//!
+//! Windows tidak memberi tahu kapan itu terjadi, jadi jendela-jendela di
+//! atasnya dikurangkan satu per satu dari luas jendela ini. Yang dihitung hanya
+//! jendela biasa yang tidak tembus pandang. Kalau ragu, jendelanya dianggap
+//! terlihat.
+
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongW, IsIconic, IsWindowVisible,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
+};
+
+/// Jenis jendela Chrome, Edge, dan aplikasi yang dibuat dengan Electron.
+const BROWSER: &str = "Chrome_WidgetWin_1";
+
+/// Jendela di atasnya yang diperiksa paling banyak. Urutannya bisa berganti
+/// selagi dibaca, jadi harus ada batasnya.
+const MOST: usize = 2000;
+
+/// Benar kalau tidak ada bagian `window` yang terlihat, karena tertutup
+/// jendela lain atau berada di desktop virtual lain.
+pub fn covered(window: HWND) -> bool {
+    if cloaked(window) {
+        return true;
+    }
+    let Some(own) = bounds(window) else { return false };
+    let mut open = vec![own];
+    let mut other = window;
+    for _ in 0..MOST {
+        // Aman: hanya bertanya. Jendela yang sudah tutup dijawab kosong.
+        let Ok(above) = (unsafe { GetWindow(other, GW_HWNDPREV) }) else { return false };
+        other = above;
+        if let Some(cover) = solid(above) {
+            open = open.into_iter().flat_map(|area| without(area, cover)).collect();
+            if open.is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Luas `window` di layar, kalau yang di belakangnya pasti tidak terlihat.
+fn solid(window: HWND) -> Option<RECT> {
+    // Aman: hanya bertanya soal jendela orang lain.
+    let (shown, style, extra) = unsafe {
+        let shown = IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool();
+        let style = WINDOW_STYLE(GetWindowLongW(window, GWL_STYLE) as u32);
+        (shown, style, WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32))
+    };
+    let has = |mark: WINDOW_EX_STYLE| extra.contains(mark);
+    // Tanda terakhir dipakai jendela yang menggambar dirinya sendiri. Sebagian
+    // tembus pandang, tapi peramban yang punya judul tidak pernah.
+    let see_through =
+        has(WS_EX_LAYERED) || has(WS_EX_TRANSPARENT) || (has(WS_EX_NOREDIRECTIONBITMAP) && !is_browser(window));
+    let usual = style.contains(WS_CAPTION) && !see_through;
+    (shown && usual && !cloaked(window)).then(|| bounds(window)).flatten()
+}
+
+fn is_browser(window: HWND) -> bool {
+    let mut name = [0; 64];
+    // Aman: hanya bertanya nama jenis jendelanya.
+    let length = unsafe { GetClassNameW(window, &mut name) }.max(0) as usize;
+    BROWSER.encode_utf16().eq(name[..length].iter().copied())
+}
+
+/// Jendelanya ada, tapi disembunyikan Windows. Misalnya karena berada di
+/// desktop virtual lain.
+fn cloaked(window: HWND) -> bool {
+    ask::<u32>(window, DWMWA_CLOAKED).is_some_and(|why| why != 0)
+}
+
+/// Tepi jendela yang terlihat, dalam piksel layar, tanpa bayangannya.
+fn bounds(window: HWND) -> Option<RECT> {
+    ask::<RECT>(window, DWMWA_EXTENDED_FRAME_BOUNDS).filter(|area| area.left < area.right && area.top < area.bottom)
+}
+
+fn ask<T: Default>(window: HWND, what: DWMWINDOWATTRIBUTE) -> Option<T> {
+    let mut answer = T::default();
+    // Aman: `answer` seukuran jawaban yang diminta.
+    unsafe { DwmGetWindowAttribute(window, what, (&raw mut answer).cast(), size_of::<T>() as u32) }.ok()?;
+    Some(answer)
+}
+
+/// Bagian `area` yang tidak tertutup `cover`: paling banyak empat potong, di
+/// atas, di bawah, di kiri, dan di kanannya.
+fn without(area: RECT, cover: RECT) -> Vec<RECT> {
+    let (left, right) = (area.left.max(cover.left), area.right.min(cover.right));
+    let (top, bottom) = (area.top.max(cover.top), area.bottom.min(cover.bottom));
+    if left >= right || top >= bottom {
+        return vec![area];
+    }
+    let pieces = [
+        RECT { bottom: top, ..area },
+        RECT { top: bottom, ..area },
+        RECT { left: area.left, top, right: left, bottom },
+        RECT { left: right, top, right: area.right, bottom },
+    ];
+    pieces.into_iter().filter(|piece| piece.left < piece.right && piece.top < piece.bottom).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn area(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
+
+    /// Yang masih terlihat dari `own` di bawah `covers`.
+    fn seen(own: RECT, covers: &[RECT]) -> Vec<RECT> {
+        covers.iter().fold(vec![own], |open, cover| open.into_iter().flat_map(|area| without(area, *cover)).collect())
+    }
+
+    #[test]
+    fn a_window_is_covered_only_when_nothing_is_left() {
+        let own = area(100, 100, 500, 400);
+        // Jendela yang lebih besar, dan yang seukuran.
+        assert_eq!(seen(own, &[area(0, 0, 1920, 1080)]), []);
+        assert_eq!(seen(own, &[own]), []);
+        // Dua jendela yang masing-masing menutup separuhnya.
+        assert_eq!(seen(own, &[area(0, 0, 300, 900), area(300, 50, 700, 400)]), []);
+        // Tersisa satu garis di antaranya.
+        assert_eq!(seen(own, &[area(0, 0, 300, 900), area(301, 50, 700, 400)]), [area(300, 100, 301, 400)]);
+        // Yang tidak bersinggungan tidak menutupi apa pun.
+        assert_eq!(seen(own, &[area(500, 100, 900, 400), area(100, 0, 500, 100)]), [own]);
+    }
+
+    #[test]
+    fn a_small_window_on_top_leaves_a_frame() {
+        let left = seen(area(0, 0, 100, 100), &[area(40, 30, 60, 50)]);
+        assert_eq!(
+            left,
+            [area(0, 0, 100, 30), area(0, 50, 100, 100), area(0, 30, 40, 50), area(60, 30, 100, 50)],
+            "yang di atas, di bawah, di kiri, dan di kanan"
+        );
+        let size: i32 = left.iter().map(|area| (area.right - area.left) * (area.bottom - area.top)).sum();
+        assert_eq!(size, 100 * 100 - 20 * 20);
+    }
+}

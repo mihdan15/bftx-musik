@@ -70,7 +70,7 @@ fn plays_a_queue_from_local_files() {
     let path = PathBuf::from(std::env::var(ENV_AUDIO).expect("isi BFTX_MUSIK_UJI_AUDIO dengan letak berkas M4A"));
     let changes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&changes);
-    let player = Player::start(loader(path), move || {
+    let player = Player::start(loader(path), move |_| {
         counter.fetch_add(1, Ordering::Relaxed);
     });
     let queue = vec![song("satu"), song("dua")];
@@ -179,7 +179,7 @@ fn plays_a_queue_from_local_files() {
     // Menutup pemutar menghentikan utasnya.
     let token = Arc::new(());
     let held = Arc::clone(&token);
-    let short_lived = Player::start(loader(PathBuf::new()), move || {
+    let short_lived = Player::start(loader(PathBuf::new()), move |_| {
         let _ = &held;
     });
     drop(short_lived);

@@ -3,7 +3,7 @@
 //! palsu.
 //!
 //! Uji `potret` menggambar tiap keadaan ke berkas PNG untuk dilihat mata. Ia
-//! butuh penggambar wgpu, jadi tidak ikut `cargo test` biasa:
+//! butuh folder tujuan, jadi tidak ikut `cargo test` biasa:
 //!
 //! ```text
 //! BFTX_MUSIK_POTRET=/folder/tujuan cargo test -p bftx-musik-app --test tampilan -- --ignored
@@ -13,6 +13,8 @@
 //! di layar beresolusi tinggi. `BFTX_MUSIK_POTRET_HANYA=22,29` menggambar
 //! adegan yang namanya berawalan itu saja.
 
+mod alat;
+
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -21,6 +23,7 @@ use std::thread;
 use std::time::Duration;
 
 use bftx_musik_app::images::{Fetcher, Images};
+use bftx_musik_app::playlists::{PlaylistId, Playlists};
 use bftx_musik_app::store::{Library, LyricsSize, Settings};
 use bftx_musik_app::view::{
     self, AccountState, Action, Content, Load, Route, SearchResults, Setting, SleepChoice, SleepShown, UpdateState,
@@ -34,9 +37,11 @@ use bftx_musik_core::palette::{self, THEMES};
 use bftx_musik_core::player::{Snapshot, Status, Trouble, TroubleKind};
 use bftx_musik_core::queue::Repeat;
 use bftx_musik_core::translate::Translation;
-use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, Vec2, pos2, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, Vec2, pos2, vec2};
+use egui_kittest::HarnessBuilder;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use egui_kittest::{Harness, HarnessBuilder};
+
+use alat::Held;
 
 const WINDOW: Vec2 = vec2(1180.0, 760.0);
 const SMALLEST: Vec2 = vec2(900.0, 600.0);
@@ -64,6 +69,7 @@ struct Setup {
     mood: Option<Load<Vec<Shelf>>>,
     queue: Vec<Song>,
     library: Library,
+    playlists: Playlists,
     lyrics: Option<Load<Option<Found>>>,
     translation: Option<Load<Translation>>,
     latin: Option<Load<Vec<Option<String>>>>,
@@ -94,6 +100,7 @@ impl Default for Setup {
             mood: None,
             queue: Vec::new(),
             library: Library::default(),
+            playlists: Playlists::default(),
             // Lirik yang sudah dicari dan tidak ada, supaya halaman Sedang
             // diputar tidak terus memintanya.
             lyrics: Some(Load::Ready(None)),
@@ -122,10 +129,11 @@ struct Scene {
     actions: Vec<Action>,
 }
 
-/// Adegan dijalankan sebagai aplikasi eframe, supaya isi jendelanya sama persis
-/// dengan jendela sungguhan: tanpa tepi tambahan dari alat uji.
-impl eframe::App for Scene {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+/// Jendela uji yang sedang menampilkan adegannya.
+type Harness = egui_kittest::Harness<'static, Held<Scene>>;
+
+impl Scene {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         self.images.begin_frame();
         let setup = &self.setup;
         let content = Content {
@@ -140,6 +148,7 @@ impl eframe::App for Scene {
             queue: &setup.queue,
             recent: &setup.recent,
             library: &setup.library,
+            playlists: &setup.playlists,
             lyrics: setup.lyrics.as_ref(),
             translation: setup.translation.as_ref(),
             latin: setup.latin.as_ref(),
@@ -159,53 +168,54 @@ impl eframe::App for Scene {
     }
 }
 
-fn builder(size: Vec2) -> HarnessBuilder<Scene> {
+fn builder(size: Vec2) -> HarnessBuilder<Held<Scene>> {
     // Geseran rak, pudar sampul, dan pergantian spanduk butuh beberapa bingkai
     // sampai tenang.
     Harness::builder().with_size(size).with_max_steps(16)
 }
 
-fn build(builder: HarnessBuilder<Scene>, setup: Setup) -> Harness<'static, Scene> {
-    builder.build_eframe(|creation| {
-        theme::install(&creation.egui_ctx);
-        let images = Images::new(&creation.egui_ctx, Arc::clone(&setup.fetch));
+fn build(builder: HarnessBuilder<Held<Scene>>, setup: Setup) -> Harness {
+    let create = |ctx: &egui::Context| {
+        theme::install(ctx);
+        let images = Images::new(ctx, Arc::clone(&setup.fetch));
         Scene { state: ViewState::default(), images, setup, actions: Vec::new() }
-    })
+    };
+    alat::build(builder, create, Scene::ui)
 }
 
-fn harness_sized(setup: Setup, size: Vec2) -> Harness<'static, Scene> {
+fn harness_sized(setup: Setup, size: Vec2) -> Harness {
     build(builder(size), setup)
 }
 
-fn harness(setup: Setup) -> Harness<'static, Scene> {
+fn harness(setup: Setup) -> Harness {
     harness_sized(setup, WINDOW)
 }
 
 /// Mengambil semua permintaan yang terkumpul dan mengosongkannya.
-fn taken(harness: &mut Harness<'_, Scene>) -> Vec<Action> {
+fn taken(harness: &mut Harness) -> Vec<Action> {
     std::mem::take(&mut harness.state_mut().actions)
 }
 
 /// Mengeklik tombol bernama `label`. Dicari bersama perannya, karena tombol
 /// yang sedang ditunjuk juga menampilkan namanya sebagai keterangan.
-fn press(harness: &mut Harness<'_, Scene>, label: &str) {
+fn press(harness: &mut Harness, label: &str) {
     harness.get_by_role_and_label(Role::Button, label).click();
     harness.run();
 }
 
 /// Pilihan atau sakelar bernama `label` sedang menyala.
-fn is_on(harness: &Harness<'_, Scene>, role: Role, label: &str) -> bool {
+fn is_on(harness: &Harness, role: Role, label: &str) -> bool {
     harness.get_by_role_and_label(role, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 /// Mengeklik sakelar bernama `label`.
-fn flip(harness: &mut Harness<'_, Scene>, label: &str) {
+fn flip(harness: &mut Harness, label: &str) {
     harness.get_by_role_and_label(Role::Switch, label).click();
     harness.run();
 }
 
 /// Membuka dialog Pengaturan di bagian `section`.
-fn open_settings(harness: &mut Harness<'_, Scene>, section: &str) {
+fn open_settings(harness: &mut Harness, section: &str) {
     if harness.query_by_role_and_label(Role::Dialog, "Pengaturan").is_none() {
         press(harness, "Pengaturan");
     }
@@ -214,7 +224,7 @@ fn open_settings(harness: &mut Harness<'_, Scene>, section: &str) {
 }
 
 /// Menunjuk kendali bernama `label` sampai tampilannya tenang.
-fn hover(harness: &mut Harness<'_, Scene>, label: &str) {
+fn hover(harness: &mut Harness, label: &str) {
     harness.get_by_role_and_label(Role::Button, label).hover();
     harness.run();
 }
@@ -594,7 +604,7 @@ fn window_is_moved_resized_and_closed_by_the_app() {
     assert_eq!(taken(&mut harness), [Action::Window(Minimize), Action::Window(ToggleMaximize), Action::Window(Close)]);
 
     // Menyeret bidang kosong bilah atas menggeser jendela.
-    let empty = pos2(940.0, 28.0);
+    let empty = pos2(870.0, 28.0);
     harness.hover_at(empty);
     harness.drag_at(empty);
     harness.step();
@@ -1049,7 +1059,7 @@ fn settings_switches_send_their_choices() {
 }
 
 /// Dialog Pengaturan sedang terbuka.
-fn settings_open(harness: &Harness<'_, Scene>) -> bool {
+fn settings_open(harness: &Harness) -> bool {
     harness.query_by_role_and_label(Role::Dialog, "Pengaturan").is_some()
 }
 
@@ -1430,7 +1440,7 @@ fn shelf_arrows_slide_the_cards() {
     let mut harness = harness_sized(Setup { home, ..Setup::default() }, SMALLEST);
     harness.run();
     let first = "Rumah Kayu, Album \u{2022} Senja Kala \u{2022} 2021";
-    let left_of = |harness: &Harness<'_, Scene>| harness.get_by_label(first).rect().left();
+    let left_of = |harness: &Harness| harness.get_by_label(first).rect().left();
     let start = left_of(&harness);
 
     // Di awal deretan, tombol kiri tidak menggeser apa-apa.
@@ -1466,6 +1476,7 @@ fn smallest_window_keeps_every_control() {
     let buttons = [
         "Kembali",
         "Maju",
+        "Masuk ke akun Google",
         "Kecilkan",
         "Besarkan",
         "Tutup",
@@ -1527,7 +1538,7 @@ fn songs_are_liked_from_rows_and_the_player_bar() {
 }
 
 /// Memilih pilihan bernama `label` di menu yang sedang terbuka.
-fn choose(harness: &mut Harness<'_, Scene>, label: &str) {
+fn choose(harness: &mut Harness, label: &str) {
     harness.get_by_role_and_label(Role::MenuItem, label).click();
     harness.run();
 }
@@ -1552,7 +1563,7 @@ fn song_menu_queues_plays_radio_and_opens_pages() {
     let search = SearchResults { songs: Load::Ready(all), ..found(3) };
     let mut harness = harness_sized(Setup { player: playing(0), queue: songs(), ..on_search(search) }, TALL);
     harness.run();
-    let open_menu = |harness: &mut Harness<'_, Scene>| {
+    let open_menu = |harness: &mut Harness| {
         hover(harness, "Jalan Pulang, Senja Kala, Rana");
         press(harness, "Menu Jalan Pulang");
     };
@@ -1712,12 +1723,12 @@ fn notice_fades_out_after_it_is_gone() {
 fn library_page_lists_likes_saves_and_history() {
     let mut empty = harness(Setup { route: Route::Library, ..Setup::default() });
     empty.run();
-    empty.get_by_label(
-        "Koleksi masih kosong. Tekan tanda hati di baris lagu, atau Simpan di halaman album, playlist, dan penyanyi.",
-    );
+    empty.get_by_label_contains("Koleksi masih kosong. Tekan tanda hati di baris lagu");
     empty.get_by_label(
         "Playlist dan riwayat YouTube Music Anda bisa tampil di sini setelah masuk dengan akun Google di Pengaturan.",
     );
+    press(&mut empty, "Playlist baru");
+    empty.get_by_role_and_label(Role::Dialog, "Playlist baru");
 
     let all = songs();
     let mut library = Library::default();
@@ -1755,6 +1766,290 @@ fn library_page_lists_likes_saves_and_history() {
             Action::ClearHistory,
         ]
     );
+}
+
+/// Playlist buatan sendiri karangan: satu berisi lima lagu, satu kosong.
+fn own_playlists() -> Playlists {
+    let mut own = Playlists::default();
+    own.create("Belum diisi", &[]);
+    own.create("Teman lari", &songs()[3..8]);
+    own
+}
+
+fn on_own(playlists: Playlists, id: PlaylistId) -> Setup {
+    Setup { route: Route::Own(id), playlists, can_go_back: true, ..Setup::default() }
+}
+
+fn dialog_open(harness: &Harness, title: &str) -> bool {
+    harness.query_by_role_and_label(Role::Dialog, title).is_some()
+}
+
+/// Mengetik `text` di kendali yang sedang dipakai.
+fn write(harness: &mut Harness, text: &str) {
+    harness.event(Event::Text(text.to_owned()));
+    harness.run();
+}
+
+#[test]
+fn own_playlists_open_and_play_from_the_library() {
+    let own = own_playlists();
+    let (full, empty) = (own.list[0].clone(), own.list[1].clone());
+    let setup = Setup { route: Route::Library, playlists: own, ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    harness.get_by_label("Playlist saya");
+    harness.get_by_label("2 playlist sendiri");
+    press(&mut harness, "Belum diisi, Belum ada lagu");
+    // Playlist kosong tidak punya tombol putar.
+    assert!(harness.query_by_label("Putar Belum diisi").is_none());
+    hover(&mut harness, "Teman lari, 5 lagu, 15 menit");
+    press(&mut harness, "Putar Teman lari");
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Own(empty.id)), play(&full.songs, 0)]);
+
+    // Klik kanan pada kartunya: ganti nama dan hapus.
+    harness.get_by_role_and_label(Role::Button, "Teman lari, 5 lagu, 15 menit").click_secondary();
+    harness.run();
+    choose(&mut harness, "Hapus playlist");
+    assert!(dialog_open(&harness, "Hapus playlist"));
+    press(&mut harness, "Batal");
+    assert!(!dialog_open(&harness, "Hapus playlist"));
+    assert_eq!(taken(&mut harness), []);
+
+    // Playlist baru dari kepala halamannya, tanpa lagu.
+    press(&mut harness, "Playlist baru");
+    write(&mut harness, "Akhir pekan");
+    press(&mut harness, "Buat");
+    assert_eq!(taken(&mut harness), [Action::CreatePlaylist { name: "Akhir pekan".to_owned(), songs: Vec::new() }]);
+}
+
+#[test]
+fn songs_go_into_own_playlists_from_their_menu() {
+    let own = own_playlists();
+    let empty = own.list[1].id;
+    let all = songs();
+    let setup = Setup { playlists: own, can_go_back: true, ..on_search(found(4)) };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    let ask = |harness: &mut Harness, row: &str, title: &str| {
+        hover(harness, row);
+        press(harness, &format!("Menu {title}"));
+        choose(harness, "Tambah ke playlist");
+        assert!(dialog_open(harness, "Tambah ke playlist"));
+    };
+
+    // Lagu yang sudah ada di sebuah playlist tidak bisa dimasukkan lagi.
+    ask(&mut harness, "Sebentar, Rana", "Sebentar");
+    press(&mut harness, "Teman lari, Sudah ada di sini");
+    assert!(dialog_open(&harness, "Tambah ke playlist"));
+    // Halaman di belakangnya tidak ikut berpindah.
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+    harness.run();
+    assert_eq!(taken(&mut harness), []);
+    press(&mut harness, "Belum diisi, Belum ada lagu");
+    assert!(!dialog_open(&harness, "Tambah ke playlist"));
+    assert_eq!(taken(&mut harness), [Action::AddToPlaylist { id: empty, songs: vec![all[3].clone()] }]);
+
+    // Playlist baru dari dialog yang sama. Enter tanpa nama tidak menutupnya.
+    ask(&mut harness, "Jalan Pulang, Senja Kala", "Jalan Pulang");
+    press(&mut harness, "Playlist baru");
+    assert!(dialog_open(&harness, "Playlist baru"));
+    harness.get_by_label("Jalan Pulang langsung masuk ke playlist ini.");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(dialog_open(&harness, "Playlist baru"));
+    write(&mut harness, "  Pagi  hari ");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(!dialog_open(&harness, "Playlist baru"));
+    let songs = vec![all[1].clone()];
+    assert_eq!(taken(&mut harness), [Action::CreatePlaylist { name: "Pagi hari".to_owned(), songs }]);
+
+    // Esc dan tombol tutup membatalkan.
+    ask(&mut harness, "Sebentar, Rana", "Sebentar");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(!dialog_open(&harness, "Tambah ke playlist"));
+    ask(&mut harness, "Sebentar, Rana", "Sebentar");
+    press(&mut harness, "Tutup dialog");
+    assert!(!dialog_open(&harness, "Tambah ke playlist"));
+    assert_eq!(taken(&mut harness), []);
+
+    // Sebelum ada playlist, dialognya langsung menanyakan nama.
+    harness.state_mut().setup.playlists = Playlists::default();
+    hover(&mut harness, "Sebentar, Rana");
+    press(&mut harness, "Menu Sebentar");
+    choose(&mut harness, "Tambah ke playlist");
+    assert!(dialog_open(&harness, "Playlist baru"));
+}
+
+#[test]
+fn album_songs_go_into_a_playlist_together() {
+    let page = album_page();
+    let own = own_playlists();
+    let id = own.list[0].id;
+    let setup = Setup { playlists: own, ..on_page(Load::Ready(page.clone()), page.target.clone()) };
+    let mut harness = harness(setup);
+    harness.run();
+    press(&mut harness, "Tambah semua lagu ke playlist");
+    harness.get_by_label("8 lagu");
+    press(&mut harness, "Teman lari, 5 lagu, 15 menit");
+    assert_eq!(taken(&mut harness), [Action::AddToPlaylist { id, songs: page.songs }]);
+
+    // Halaman penyanyi hanya memuat lagu teratasnya, jadi tidak menawarkannya.
+    let page = artist_page();
+    harness.state_mut().setup.route = Route::Page(page.target.clone());
+    harness.state_mut().setup.page = Some(Load::Ready(page));
+    harness.run();
+    assert!(harness.query_by_label("Tambah semua lagu ke playlist").is_none());
+}
+
+#[test]
+fn own_playlist_page_plays_shuffles_and_removes() {
+    let own = own_playlists();
+    let (full, empty) = (own.list[0].clone(), own.list[1].id);
+    let mut harness = harness_sized(on_own(own, full.id), TALL);
+    harness.run();
+    harness.get_by_label("Teman lari");
+    harness.get_by_label("5 lagu, 15 menit");
+    press(&mut harness, "Putar Teman lari");
+    press(&mut harness, "Acak Teman lari");
+    press(&mut harness, "Titik Temu, Dua Arah");
+    hover(&mut harness, "Surat Kecil, Mira Santika");
+    press(&mut harness, "Menu Surat Kecil");
+    choose(&mut harness, "Hapus dari playlist");
+    assert_eq!(
+        taken(&mut harness),
+        [
+            play(&full.songs, 0),
+            Action::PlayShuffled(full.songs.clone()),
+            play(&full.songs, 2),
+            Action::RemoveFromPlaylist { id: full.id, index: 4, video_id: full.songs[4].video_id.clone() },
+        ]
+    );
+
+    // Playlist kosong menjelaskan cara mengisinya.
+    harness.state_mut().setup.route = Route::Own(empty);
+    harness.run();
+    harness.get_by_label("Belum ada lagu");
+    harness.get_by_label_contains("pilih \"Tambah ke playlist\"");
+    assert!(harness.query_by_label("Putar Belum diisi").is_none());
+    press(&mut harness, "Cari lagu");
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Search)]);
+
+    // Playlist yang sudah tidak ada.
+    harness.state_mut().setup.route = Route::Own(1);
+    harness.run();
+    harness.get_by_label("Playlist ini sudah dihapus.");
+}
+
+#[test]
+fn own_playlist_is_renamed_and_deleted() {
+    let own = own_playlists();
+    let id = own.list[0].id;
+    let mut harness = harness(on_own(own, id));
+    harness.run();
+    let menu = |harness: &mut Harness, item: &str| {
+        press(harness, "Ganti nama atau hapus playlist");
+        choose(harness, item);
+    };
+    menu(&mut harness, "Ganti nama");
+    assert!(dialog_open(&harness, "Ganti nama playlist"));
+    // Nama lama terpilih semua, jadi yang diketik menggantinya.
+    write(&mut harness, "Lari sore");
+    press(&mut harness, "Simpan");
+    assert_eq!(taken(&mut harness), [Action::RenamePlaylist { id, name: "Lari sore".to_owned() }]);
+
+    menu(&mut harness, "Hapus playlist");
+    harness.get_by_label("Hapus Teman lari? Susunan lagunya ikut hilang dan tidak bisa dikembalikan.");
+    press(&mut harness, "Hapus");
+    assert!(!dialog_open(&harness, "Hapus playlist"));
+    assert_eq!(taken(&mut harness), [Action::DeletePlaylist(id)]);
+}
+
+#[test]
+fn playlist_songs_are_dragged_into_another_order() {
+    let own = own_playlists();
+    let id = own.list[0].id;
+    let mut harness = harness_sized(on_own(own, id), TALL);
+    harness.run();
+    let row = |harness: &Harness, label: &str| harness.get_by_role_and_label(Role::Button, label).rect();
+    let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let first = row(&harness, "Sebentar, Rana");
+    let third = row(&harness, "Titik Temu, Dua Arah");
+    let grab = |harness: &mut Harness, from: Pos2, to: Pos2| {
+        harness.event(Event::PointerMoved(from));
+        harness.step();
+        harness.event(button(from, true));
+        harness.step();
+        harness.event(Event::PointerMoved(from.lerp(to, 0.5)));
+        harness.step();
+        harness.event(Event::PointerMoved(to));
+        harness.run_steps(3);
+    };
+
+    // Lagu pertama dilepas di bawah lagu ketiga.
+    let below_third = third.center_bottom();
+    grab(&mut harness, first.center(), below_third);
+    assert_eq!(taken(&mut harness), [], "belum dilepas");
+    harness.event(button(below_third, false));
+    harness.run_steps(3);
+    assert_eq!(taken(&mut harness), [Action::MoveInPlaylist { id, from: 0, to: 2 }]);
+
+    // Lagu ketiga dilepas di atas lagu pertama.
+    grab(&mut harness, third.center(), first.center_top());
+    harness.event(button(first.center_top(), false));
+    harness.run_steps(3);
+    assert_eq!(taken(&mut harness), [Action::MoveInPlaylist { id, from: 2, to: 0 }]);
+
+    // Dibatalkan dengan Esc, atau dilepas di tempat semula.
+    grab(&mut harness, first.center(), below_third);
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    harness.event(button(below_third, false));
+    harness.run_steps(3);
+    let beside = first.center() + vec2(60.0, 8.0);
+    grab(&mut harness, first.center(), beside);
+    harness.event(button(beside, false));
+    harness.run_steps(3);
+    assert_eq!(taken(&mut harness), []);
+}
+
+#[test]
+fn long_lists_draw_only_the_rows_in_view() {
+    let many: Vec<Song> = (0..400)
+        .map(|number| song(&format!("panjang{number:04}"), &format!("Lagu ke-{number}"), "Kebun Bunyi", None, 200))
+        .collect();
+    let mut own = Playlists::default();
+    let id = own.create("Panjang sekali", &many).expect("namanya ada isinya");
+    let mut harness = harness(on_own(own, id));
+    harness.run();
+    let drawn = |harness: &Harness| harness.query_all_by_label_contains("Lagu ke-").count();
+    assert!((3..60).contains(&drawn(&harness)), "{} label", drawn(&harness));
+
+    // Digulung sampai habis: baris terakhir ada di tempatnya dan bisa diklik.
+    harness.hover_at(pos2(700.0, 600.0));
+    for _ in 0..3 {
+        harness.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -20_000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        harness.run_steps(8);
+    }
+    assert!((3..60).contains(&drawn(&harness)), "{} label", drawn(&harness));
+    let last = harness.get_by_role_and_label(Role::Button, "Lagu ke-399, Kebun Bunyi").rect();
+    let before = harness.get_by_role_and_label(Role::Button, "Lagu ke-398, Kebun Bunyi").rect();
+    assert!((last.top() - before.bottom() - 2.0).abs() < 0.5, "{before:?} lalu {last:?}");
+    assert!((700.0..760.0).contains(&last.bottom()), "baris terakhir di dasar halaman: {last:?}");
+    press(&mut harness, "Lagu ke-399, Kebun Bunyi");
+    assert_eq!(taken(&mut harness), [play(&many, 399)]);
 }
 
 /// Akun karangan untuk uji.
@@ -1819,6 +2114,48 @@ fn settings_sign_in_and_out() {
         press(&mut harness, "Masuk dengan Google");
         assert_eq!(taken(&mut harness), [Action::SignIn]);
     }
+}
+
+#[test]
+fn profile_button_follows_the_account() {
+    let mut harness = harness(Setup::default());
+    harness.run();
+    press(&mut harness, "Masuk ke akun Google");
+    harness.get_by_label_contains("membawa playlist, album, dan riwayat YouTube Music Anda ke Koleksi");
+    press(&mut harness, "Masuk dengan Google");
+    assert_eq!(taken(&mut harness), [Action::SignIn]);
+
+    harness.state_mut().setup.account = AccountState::SigningIn;
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::Button, "Sedang masuk ke akun Google");
+
+    harness.state_mut().setup.account = signed_in(Load::Loading);
+    harness.run();
+    press(&mut harness, "Akun Nama Rekaan");
+    harness.get_by_label("Nama Rekaan");
+    harness.get_by_label("@namarekaan");
+    choose(&mut harness, "Keluar");
+    assert_eq!(taken(&mut harness), [Action::SignOut]);
+    press(&mut harness, "Akun Nama Rekaan");
+    choose(&mut harness, "Akun dan pengaturan");
+    assert!(settings_open(&harness));
+    harness.get_by_label("Masuk sebagai Nama Rekaan");
+    harness.key_press(Key::Escape);
+    harness.run();
+
+    harness.state_mut().setup.account = AccountState::Expired;
+    harness.run();
+    press(&mut harness, "Masuk lagi ke akun Google");
+    harness.get_by_label_contains("YouTube tidak mengenali sesi Google yang tersimpan lagi.");
+    press(&mut harness, "Masuk lagi");
+    assert_eq!(taken(&mut harness), [Action::SignIn]);
+
+    harness.state_mut().setup.account = AccountState::Failed("WebView2 tidak bisa dibuka.".to_owned());
+    harness.run();
+    press(&mut harness, "Masuk ke akun Google");
+    harness.get_by_label("Masuk belum berhasil. WebView2 tidak bisa dibuka.");
+    press(&mut harness, "Coba masuk lagi");
+    assert_eq!(taken(&mut harness), [Action::SignIn]);
 }
 
 #[test]
@@ -1921,7 +2258,7 @@ fn lyrics_follow_the_song() {
 
     // Tab Antrean dan kembali ke Lirik.
     press(&mut harness, "Antrean");
-    harness.get_by_label("Hari Ketujuh, Kebun Bunyi");
+    harness.get_by_label("Titik Temu, Dua Arah");
     assert!(harness.query_by_label("Angin sore membawa kabar baru").is_none());
     press(&mut harness, "Lirik");
     harness.get_by_label("Angin sore membawa kabar baru");
@@ -2320,6 +2657,7 @@ fn with_covers(mut setup: Setup) -> Setup {
     setup.recent.iter_mut().for_each(link_cover);
     setup.library.liked.iter_mut().chain(&mut setup.library.history).for_each(song_cover);
     setup.library.saved.iter_mut().for_each(link_cover);
+    setup.playlists.list.iter_mut().flat_map(|playlist| &mut playlist.songs).for_each(song_cover);
     setup.queue.iter_mut().for_each(song_cover);
     if let Some(song) = &mut setup.player.song {
         song_cover(song);
@@ -2515,7 +2853,7 @@ fn artwork(seed: u64) -> ([u8; 3], Vec<(Shape, [u8; 3])>) {
 }
 
 /// Menjalankan bingkai sampai tidak ada lagi sampul yang baru selesai dimuat.
-fn settle(harness: &mut Harness<'_, Scene>) {
+fn settle(harness: &mut Harness) {
     let (mut last, mut calm) = (usize::MAX, 0);
     for _ in 0..600 {
         harness.step();
@@ -2560,7 +2898,7 @@ fn only_covers_on_screen_are_fetched() {
 
 /// Menggambar tiap keadaan ke PNG.
 #[test]
-#[ignore = "butuh penggambar wgpu dan folder tujuan di BFTX_MUSIK_POTRET"]
+#[ignore = "butuh folder tujuan di BFTX_MUSIK_POTRET"]
 fn potret() {
     let folder = PathBuf::from(std::env::var("BFTX_MUSIK_POTRET").expect("isi BFTX_MUSIK_POTRET dengan folder tujuan"));
     std::fs::create_dir_all(&folder).expect("folder tujuan bisa dibuat");
@@ -2616,6 +2954,17 @@ fn potret() {
         searched.searched(query);
     }
     let suggested = ["senja", "senja kala", "senja di pelabuhan", "senja hari"].map(str::to_owned).to_vec();
+
+    let mut own = own_playlists();
+    own.create("Di jalan", &songs()[6..]);
+    own.create("Pagi hari", &songs()[..3]);
+    let filled = own.create("Lagu untuk menemani kerja sampai malam", &songs()).expect("namanya ada isinya");
+    let on_filled = || Setup { player: playing(5), ..Setup { queue: songs(), ..on_own(own.clone(), filled) } };
+    let owned = || Setup { playlists: own.clone(), player: playing(1), ..base() };
+    let with_photo = || AccountState::SignedIn {
+        account: Account { photo: Some(cover_url("akun")), ..made_up_account() },
+        library: Load::Ready(youtube_library()),
+    };
 
     let scenes: Vec<(&str, Vec2, Setup)> = vec![
         ("01-beranda", WINDOW, base()),
@@ -2863,17 +3212,45 @@ fn potret() {
                 ..base()
             },
         ),
+        ("52-playlist-sendiri", WINDOW, Setup { fetch: Arc::clone(&fetch), account: with_photo(), ..on_filled() }),
+        ("53-playlist-digeser", vec2(1180.0, 900.0), Setup { fetch: Arc::clone(&fetch), ..on_filled() }),
+        ("54-tambah-ke-playlist", WINDOW, owned()),
+        ("55-playlist-baru", WINDOW, owned()),
+        ("56-hapus-playlist", WINDOW, Setup { fetch: Arc::clone(&fetch), ..on_filled() }),
+        (
+            "57-koleksi-playlist",
+            WINDOW,
+            Setup { route: Route::Library, library: library.clone(), account: with_photo(), ..owned() },
+        ),
+        ("58-menu-akun", WINDOW, Setup { account: with_photo(), ..owned() }),
+        ("59-menu-masuk", WINDOW, owned()),
+        (
+            "60-terkecil-playlist-terang",
+            SMALLEST,
+            Setup {
+                fetch: Arc::clone(&fetch),
+                account: signed_in(Load::Loading),
+                settings: themed("terang"),
+                ..on_filled()
+            },
+        ),
+        ("61-koleksi-kosong", WINDOW, Setup { route: Route::Library, player: playing(1), ..base() }),
+        (
+            "62-menu-playlist-terang",
+            WINDOW,
+            Setup { fetch: Arc::clone(&fetch), settings: themed("krem"), ..on_filled() },
+        ),
         ("situs-tema", SITE, Setup { player: playing(1), ..base() }),
         ("situs-antrean", SITE, Setup { route: Route::Playing, player: playing(0), ..base() }),
-        ("situs-koleksi", SITE, Setup { route: Route::Library, library, player: playing(5), ..base() }),
+        ("situs-koleksi", SITE, Setup { route: Route::Library, library, player: playing(5), ..owned() }),
     ];
     let scale = std::env::var("BFTX_MUSIK_POTRET_SKALA").ok().and_then(|text| text.parse().ok()).unwrap_or(1.0);
     // Beberapa adegan saja: awalan namanya, dipisah koma.
     let only = std::env::var("BFTX_MUSIK_POTRET_HANYA").unwrap_or_default();
     let wanted = |name: &str| only.is_empty() || only.split(',').any(|start| name.starts_with(start));
     for (name, size, setup) in scenes.into_iter().filter(|(name, ..)| wanted(name)) {
-        let builder = builder(size).with_pixels_per_point(scale).allow_missing_glyphs().wgpu();
-        let mut harness = build(builder, with_covers(setup));
+        let builder = builder(size).with_pixels_per_point(scale).allow_missing_glyphs();
+        let mut harness = build(alat::painted(builder), with_covers(setup));
         harness.ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
         harness.state_mut().state.query = if name.contains("cari") { "senja".to_owned() } else { String::new() };
         // Spanduk yang ditunjuk tidak berganti selama sampulnya dimuat.
@@ -2934,6 +3311,42 @@ fn potret() {
                 hover(&mut harness, "Terjemahkan lirik, Lirik");
             }
             "29-jelajahi" => hover(&mut harness, "Fokus"),
+            "52-playlist-sendiri" => hover(&mut harness, "Jalan Pulang, Senja Kala"),
+            // Baris pertama diangkat dan dibawa ke antara baris ketiga dan keempat.
+            "53-playlist-digeser" => {
+                let from = harness.get_by_role_and_label(Role::Button, "Pagi di Teras, Senja Kala").rect().center();
+                harness.hover_at(from);
+                harness.drag_at(from);
+                harness.step();
+                harness.hover_at(from + vec2(0.0, 30.0));
+                harness.step();
+                harness.hover_at(from + vec2(-120.0, 62.0 * 2.4));
+                harness.step();
+            }
+            "54-tambah-ke-playlist" => {
+                hover(&mut harness, "Jalan Pulang, Senja Kala");
+                press(&mut harness, "Menu Jalan Pulang");
+                choose(&mut harness, "Tambah ke playlist");
+                hover(&mut harness, "Pagi hari, Sudah ada di sini");
+                hover(&mut harness, "Teman lari, 5 lagu, 15 menit");
+            }
+            "55-playlist-baru" => {
+                hover(&mut harness, "Jalan Pulang, Senja Kala");
+                press(&mut harness, "Menu Jalan Pulang");
+                choose(&mut harness, "Tambah ke playlist");
+                press(&mut harness, "Playlist baru");
+                write(&mut harness, "Akhir pekan");
+                harness.remove_cursor();
+            }
+            "56-hapus-playlist" => {
+                press(&mut harness, "Ganti nama atau hapus playlist");
+                choose(&mut harness, "Hapus playlist");
+                harness.remove_cursor();
+            }
+            "57-koleksi-playlist" => hover(&mut harness, "Di jalan, 5 lagu, 19 menit"),
+            "58-menu-akun" => press(&mut harness, "Akun Nama Rekaan"),
+            "59-menu-masuk" => press(&mut harness, "Masuk ke akun Google"),
+            "62-menu-playlist-terang" => press(&mut harness, "Ganti nama atau hapus playlist"),
             "51-tema-terang-menu" => {
                 hover(&mut harness, "Jalan Pulang, Senja Kala");
                 press(&mut harness, "Menu Jalan Pulang");

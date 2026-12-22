@@ -9,9 +9,7 @@ use std::time::Duration;
 use bftx_musik_core::lyrics::{Found, Lyrics};
 use bftx_musik_core::model::Song;
 use bftx_musik_core::player::Status;
-use eframe::egui::{
-    Align, Color32, Id, Label, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
-};
+use egui::{Align, Color32, Id, Label, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::images::Images;
 use crate::paint::{self, Side};
@@ -186,7 +184,7 @@ fn lyric(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, song: &Song,
     }
     let since = state.mini_lyric.as_ref().map_or(now, |(_, since)| *since);
     let shown = gerak::progress(ui.ctx(), since, gerak::PAGE);
-    let mut area = ui.new_child(eframe::egui::UiBuilder::new().max_rect(row));
+    let mut area = ui.new_child(egui::UiBuilder::new().max_rect(row));
     area.set_opacity(shown);
     let label = RichText::new(text).font(theme::semibold(14.0)).color(ink);
     parts::text_in(&mut area, row, Align::Min, label);
