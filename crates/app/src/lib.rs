@@ -14,6 +14,7 @@ mod gerak;
 pub mod identity;
 pub mod images;
 pub mod login;
+pub mod logo;
 pub mod media;
 mod mini;
 mod pages;
@@ -77,7 +78,7 @@ pub fn options_for(store: &Store) -> eframe::NativeOptions {
             .with_min_inner_size(SMALLEST)
             // Bilah judul Windows diganti bilah atas aplikasi sendiri.
             .with_decorations(false)
-            .with_icon(Arc::new(theme::icon())),
+            .with_icon(Arc::new(logo::window_icon())),
         ..Default::default()
     };
     options.wgpu_options.wgpu_setup = graphics();
@@ -1362,7 +1363,8 @@ impl App {
     fn tray_tick(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
         if self.settings.close_to_tray && self.tray.is_none() && !self.quitting {
             let wake = ctx.clone();
-            self.tray = Tray::create(&theme::icon_sized(32), &self.title, move || wake.request_repaint()).ok();
+            let picture = logo::icon(tray::icon_side());
+            self.tray = Tray::create(&picture, &self.title, move || wake.request_repaint()).ok();
             self.tray_shown = None;
         }
         let commands = self.tray.as_ref().map(Tray::commands).unwrap_or_default();

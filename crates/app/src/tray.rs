@@ -49,6 +49,20 @@ fn utf16_field<const N: usize>(text: &str) -> [u16; N] {
     field
 }
 
+/// Sisi ikon baki dalam piksel, menurut skala layar. Ikon yang digambar
+/// seukuran ini tidak dikecilkan lagi oleh Windows.
+pub fn icon_side() -> usize {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+        // Aman: hanya membaca ukuran dari Windows.
+        let side = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        usize::try_from(side).unwrap_or_default().clamp(16, 256)
+    }
+    #[cfg(not(windows))]
+    16
+}
+
 pub struct Tray {
     commands: Receiver<TrayCommand>,
     #[cfg(windows)]

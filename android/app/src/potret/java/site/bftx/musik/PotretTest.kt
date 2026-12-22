@@ -5,9 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.ColorDrawable
 import android.os.Looper
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +22,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Icon
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -30,6 +34,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.ViewModelProvider
 import androidx.media3.session.MediaSessionService
 import coil.Coil
@@ -344,8 +349,18 @@ class PotretTest {
     }
 
     private fun ikon() {
+        val app = controller.get()
+        val launcher = app.getDrawable(R.mipmap.ic_launcher) as AdaptiveIconDrawable
+        // Lapisan satu warnanya, diwarnai seperti ikon bertema di Android 13 ke atas.
+        val themed = AdaptiveIconDrawable(ColorDrawable(0xFFD6E3FF.toInt()), launcher.monochrome!!.mutate().apply { setTint(0xFF1B3A6B.toInt()) })
+        val notice = app.getDrawable(R.drawable.ic_notif)!!
         controller.get().setContent {
             FlowRow(Modifier.background(ComposeColor(0xFF10101C)).fillMaxSize().padding(8.dp)) {
+                for ((drawable, side) in listOf(launcher to 120, themed to 120, launcher to 48, themed to 48, notice to 72, notice to 24)) {
+                    val pixels = (side * app.resources.displayMetrics.density).roundToInt()
+                    val picture = drawable.toBitmap(pixels, pixels).asImageBitmap()
+                    Image(picture, contentDescription = null, modifier = Modifier.padding(6.dp).size(side.dp))
+                }
                 for ((index, icon) in Ikon.all.withIndex()) {
                     Column(Modifier.width(76.dp).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(icon, contentDescription = null, tint = ComposeColor.White, modifier = Modifier.size(56.dp))

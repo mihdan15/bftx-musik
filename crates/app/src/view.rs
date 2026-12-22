@@ -639,7 +639,6 @@ fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized:
 
     // Nama aplikasi, di atas sisi kiri.
     let logo = Rect::from_min_size(pos2(rect.left() + 22.0, rect.center().y - 15.0), Vec2::splat(30.0));
-    paint::glow(ui.painter(), logo, 8, theme::accent().gamma_multiply(0.45), 18);
     paint::logo(ui.painter(), logo);
     let mut name = LayoutJob::default();
     name.append("BFTX", 0.0, TextFormat::simple(theme::bold(19.0), theme::text()));

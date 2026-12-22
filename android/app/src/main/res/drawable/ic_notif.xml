@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Burung kutilang satu warna untuk bilah status. Sama dengan
+     `ic_launcher_monochrome.xml`, hanya ekornya dipotong. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M8,6.2C8,5.4 8.9,4.9 9.6,5.3L18.4,10.9C19.1,11.3 19.1,12.4 18.4,12.8L9.6,18.4C8.9,18.8 8,18.3 8,17.5Z" />
+    android:viewportWidth="240"
+    android:viewportHeight="240">
+    <group
+        android:translateX="-20"
+        android:translateY="-33">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M117.8 97L103.73 128.64A19 19 0 0 1 88.27 163.36L44.4 262H86.5L102.6 226C95 222 90 215 88 205.5A60 60 0 0 0 129.15 96.05C145.62 90.68 171 89.6 198 95L236 48L190.4 67.6C181.88 52.93 167.26 45 150 45C130 45 118 49 94 44C109 58 117 78 117.8 97ZM161 74A9 9 0 0 1 179 74A9 9 0 0 1 161 74Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M146.6 100.5C160 98.4 176 99 190 101.8L230 112.6L200.6 115.9C201.84 125.4 201.1 135.4 199 146C194.4 171.5 180.5 192.5 161 204C148 213 132 218 114 218C106.8 218 100.2 216.7 94.8 214.1A68 68 0 0 0 146.6 100.5Z" />
+    </group>
 </vector>

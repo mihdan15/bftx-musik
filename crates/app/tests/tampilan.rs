@@ -22,11 +22,11 @@ use std::time::Duration;
 
 use bftx_musik_app::images::{Fetcher, Images};
 use bftx_musik_app::store::{Library, LyricsSize, Settings};
-use bftx_musik_app::theme;
 use bftx_musik_app::view::{
     self, AccountState, Action, Content, Load, Route, SearchResults, Setting, SleepChoice, SleepShown, UpdateState,
     ViewState, WindowAction,
 };
+use bftx_musik_app::{logo, theme};
 use bftx_musik_core::equalizer::{FLAT, PRESETS};
 use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
 use bftx_musik_core::model::{Account, AccountLibrary, Card, Explore, Link, Mood, Named, Page, Shelf, Song, Target};
@@ -2564,7 +2564,7 @@ fn only_covers_on_screen_are_fetched() {
 fn potret() {
     let folder = PathBuf::from(std::env::var("BFTX_MUSIK_POTRET").expect("isi BFTX_MUSIK_POTRET dengan folder tujuan"));
     std::fs::create_dir_all(&folder).expect("folder tujuan bisa dibuat");
-    let icon = theme::icon();
+    let icon = logo::icon(256);
     let picture =
         image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba).expect("ukuran ikon cocok dengan isinya");
     picture.save(folder.join("ikon.png")).expect("PNG bisa disimpan");

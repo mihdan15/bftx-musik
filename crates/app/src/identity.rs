@@ -30,8 +30,8 @@ pub fn claim_app_id(id: &str) -> Result<(), String> {
 }
 
 /// Membuat pintasan `shortcut` ke program `exe` dengan pengenal `id`, atau
-/// memperbaikinya kalau sudah ada tetapi menunjuk program lain. Benar kalau
-/// pintasannya ditulis.
+/// memperbaikinya kalau sudah ada tetapi menunjuk program lain atau ikon lama.
+/// Benar kalau pintasannya ditulis.
 pub fn ensure_shortcut(shortcut: &Path, exe: &Path, id: &str) -> Result<bool, String> {
     windows_identity::ensure(shortcut, exe, id, DESCRIPTION)
 }
@@ -97,6 +97,14 @@ mod windows_identity {
     };
     use windows::core::{HSTRING, Interface, PWSTR};
 
+    /// Ikon nomor 2 di dalam `bftx-musik.exe`, yang ditulis `build.rs`. Angka
+    /// negatif berarti nomor, bukan urutan ikon di dalam berkas.
+    ///
+    /// Windows mengingat ikon menurut letak berkas dan angka ini. Kalau
+    /// gambarnya berubah, ganti nomornya di kedua tempat. Pintasannya lalu
+    /// ditulis ulang sekali, dan menu Start membaca gambar yang baru.
+    const ICON: i32 = -2;
+
     pub fn programs_folder() -> Option<PathBuf> {
         // Aman: string hasil Windows dibaca lalu dilepas dengan CoTaskMemFree.
         unsafe {
@@ -133,10 +141,12 @@ mod windows_identity {
 
     pub fn ensure(shortcut: &Path, exe: &Path, id: &str, description: &str) -> Result<bool, String> {
         let _com = Com::start();
-        if read(shortcut).is_some_and(|(target, known)| same_path(&target, exe) && known.as_deref() == Some(id)) {
+        let right =
+            |found: Shortcut| same_path(&found.target, exe) && found.id.as_deref() == Some(id) && found.icon == ICON;
+        if read(shortcut).is_some_and(right) {
             return Ok(false);
         }
-        write(shortcut, exe, id, description).map_err(|err| err.message())?;
+        write(shortcut, exe, id, description, ICON).map_err(|err| err.message())?;
         Ok(true)
     }
 
@@ -144,8 +154,16 @@ mod windows_identity {
         first.as_os_str().eq_ignore_ascii_case(second.as_os_str())
     }
 
-    /// Tujuan dan pengenal aplikasi pintasan `shortcut`, kalau bisa dibaca.
-    fn read(shortcut: &Path) -> Option<(PathBuf, Option<String>)> {
+    /// Isi pintasan yang sudah ada.
+    struct Shortcut {
+        target: PathBuf,
+        /// Pengenal aplikasinya.
+        id: Option<String>,
+        icon: i32,
+    }
+
+    /// Isi pintasan `shortcut`, kalau bisa dibaca.
+    fn read(shortcut: &Path) -> Option<Shortcut> {
         if !shortcut.is_file() {
             return None;
         }
@@ -159,19 +177,21 @@ mod windows_identity {
             link.GetPath(&mut buffer, std::ptr::null_mut(), 0).ok()?;
             let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
             let target = PathBuf::from(String::from_utf16_lossy(&buffer[..end]));
+            let mut icon = 0;
+            link.GetIconLocation(&mut buffer, &mut icon).ok()?;
             let store: IPropertyStore = link.cast().ok()?;
             let mut value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
-            let known = if value.Anonymous.Anonymous.vt == VT_LPWSTR {
+            let id = if value.Anonymous.Anonymous.vt == VT_LPWSTR {
                 value.Anonymous.Anonymous.Anonymous.pwszVal.to_string().ok()
             } else {
                 None
             };
             let _ = PropVariantClear(&mut value);
-            Some((target, known))
+            Some(Shortcut { target, id, icon })
         }
     }
 
-    fn write(shortcut: &Path, exe: &Path, id: &str, description: &str) -> windows::core::Result<()> {
+    fn write(shortcut: &Path, exe: &Path, id: &str, description: &str, icon: i32) -> windows::core::Result<()> {
         if let Some(folder) = shortcut.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
@@ -183,7 +203,7 @@ mod windows_identity {
             if let Some(folder) = exe.parent() {
                 link.SetWorkingDirectory(&HSTRING::from(folder.as_os_str()))?;
             }
-            link.SetIconLocation(&HSTRING::from(exe.as_os_str()), 0)?;
+            link.SetIconLocation(&HSTRING::from(exe.as_os_str()), icon)?;
             link.SetDescription(&HSTRING::from(description))?;
 
             let units: Vec<u16> = std::ffi::OsStr::new(id).encode_wide().chain([0]).collect();
@@ -210,6 +230,34 @@ mod windows_identity {
 
             let file: IPersistFile = link.cast()?;
             file.Save(&HSTRING::from(shortcut.as_os_str()), true)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const ID: &str = "BFTX.Musik.Uji";
+
+        #[test]
+        fn a_shortcut_is_rewritten_only_when_it_is_out_of_date() {
+            let folder = std::env::temp_dir().join(format!("bftx-musik-pintasan-{}", std::process::id()));
+            let shortcut = folder.join("Uji.lnk");
+            let exe = std::env::current_exe().expect("letak program uji diketahui");
+            let ensure = |exe: &Path| ensure(&shortcut, exe, ID, "Uji").expect("pintasan bisa ditulis");
+
+            assert!(ensure(&exe), "pintasannya belum ada");
+            assert!(!ensure(&exe), "yang sudah benar dibiarkan");
+            assert!(ensure(&folder.join("lain.exe")), "programnya pindah");
+            assert!(ensure(&exe), "programnya kembali");
+
+            // Pintasan dari versi 0.4.0 menunjuk ikon menurut urutannya.
+            let com = Com::start();
+            write(&shortcut, &exe, ID, "Uji", 0).expect("pintasan lama bisa ditulis");
+            drop(com);
+            assert!(ensure(&exe), "ikonnya ikon lama");
+            assert!(!ensure(&exe), "ikonnya sudah baru");
+            std::fs::remove_dir_all(&folder).expect("folder uji bisa dihapus");
         }
     }
 }

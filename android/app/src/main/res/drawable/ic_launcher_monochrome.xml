@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Burung kutilang satu warna, untuk ikon yang mengikuti warna tema ponsel.
+     Dada dan sayapnya dipisah celah karena warnanya sama. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="446"
+    android:viewportHeight="446">
+    <group
+        android:translateX="85"
+        android:translateY="95">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M117.8 97L103.73 128.64A19 19 0 0 1 88.27 163.36L0.7 360H42.8L102.6 226C95 222 90 215 88 205.5A60 60 0 0 0 129.15 96.05C145.62 90.68 171 89.6 198 95L236 48L190.4 67.6C181.88 52.93 167.26 45 150 45C130 45 118 49 94 44C109 58 117 78 117.8 97ZM161 74A9 9 0 0 1 179 74A9 9 0 0 1 161 74Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M146.6 100.5C160 98.4 176 99 190 101.8L230 112.6L200.6 115.9C201.84 125.4 201.1 135.4 199 146C194.4 171.5 180.5 192.5 161 204C148 213 132 218 114 218C106.8 218 100.2 216.7 94.8 214.1A68 68 0 0 0 146.6 100.5Z" />
+    </group>
+</vector>

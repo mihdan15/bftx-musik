@@ -11,7 +11,7 @@ use eframe::egui::{
     Color32, ColorImage, Context, CornerRadius, Id, Painter, Rect, TextureHandle, TextureId, TextureOptions, Vec2, pos2,
 };
 
-use crate::theme;
+use crate::{logo, theme};
 
 /// Seluruh tekstur, dari sudut kiri atas sampai sudut kanan bawah.
 pub const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -23,8 +23,6 @@ struct Paints {
     across: TextureHandle,
     /// Putih yang pekat di atas dan bening di bawah.
     down: TextureHandle,
-    /// Ikon aplikasi.
-    logo: TextureHandle,
 }
 
 impl Paints {
@@ -40,12 +38,9 @@ impl Paints {
             Color32::from_white_alpha((remaining * 255.0).round() as u8)
         };
         let load = |name: &str, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
-        let icon = theme::icon_sized(64);
-        let logo = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
         Paints {
             across: load("bftx-pudar-mendatar", ramp([STEPS, 1], &fading)),
             down: load("bftx-pudar-menurun", ramp([1, STEPS], &fading)),
-            logo: load("bftx-logo", logo),
         }
     }
 }
@@ -105,10 +100,23 @@ pub fn glow(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, colo
     painter.add(shadow.as_shape(rect, radius));
 }
 
-/// Ikon aplikasi di `rect`.
+/// Ikon aplikasi di `rect`, digambar pas untuk ukuran pikselnya di layar.
+/// Teksturnya dibuat sekali untuk tiap ukuran.
 pub fn logo(painter: &Painter, rect: Rect) {
-    let id = paints(painter.ctx()).logo.id();
-    painter.image(id, rect, WHOLE, Color32::WHITE);
+    let (ctx, scale) = (painter.ctx(), painter.pixels_per_point());
+    let side = (rect.width() * scale).round() as usize;
+    // Lebar dan tingginya sama persis sebanyak piksel ikonnya.
+    let size = Vec2::splat(side as f32 / scale);
+    let rect = Rect::from_min_size((rect.center() - size / 2.0).round_to_pixels(scale), size);
+    let id = Id::unique(("bftx-logo", side));
+    let texture = ctx.data(|data| data.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let icon = logo::icon(side);
+        let picture = ColorImage::from_rgba_unmultiplied([side, side], &icon.rgba);
+        let texture = ctx.load_texture("bftx-logo", picture, TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    painter.image(texture.id(), rect, WHOLE, Color32::WHITE);
 }
 
 /// Bagian gambar berukuran `size` yang mengisi bidang berukuran `target` tanpa

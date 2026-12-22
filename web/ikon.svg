@@ -1,1 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="2.56" y="2.56" width="58.88" height="58.88" rx="13.44" fill="#EC4899"/><path d="M25.6 18.56v26.88L47.36 32z" fill="#fff"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 10 236 236">
+<style>@media (max-width:40px){.besar{display:none}.kecil{display:inline}}</style>
+<clipPath id="petak"><rect x="20" y="10" width="236" height="236" rx="54"/></clipPath>
+<g clip-path="url(#petak)">
+<path fill="#EC4899" d="M20 10H256V246H20Z"/>
+<path fill="#0D1027" d="M80 182L0.7 360H42.8L120 187Z"/>
+<path fill="#FFF3E6" d="M122 92L192 90C202 108 203 126 199 146C193 180 170 206 138 214L84 196Z"/>
+<path fill="#FFB020" d="M80 192C82 210 96 218 114 218C132 218 148 213 161 204C146 184 114 172 84 180Z"/>
+<path fill="#0D1027" d="M117.8 97C117 78 109 58 94 44C118 49 130 45 150 45C176 45 196 63 198 95C168 89 140 91 124 98Z"/>
+<path fill="#0D1027" d="M178 73L236 48L198 95Z"/>
+<path fill="#0D1027" d="M197 97L230 112L187 117Z"/>
+<path fill="#0D1027" d="M120.4 91.19A60 60 0 0 1 71.6 200.81Z"/>
+<g class="besar">
+<path fill="#FFF3E6" d="M134.5 115.85A48.9 48.9 0 0 1 87.11 194.09L87.8 190.35A45.1 45.1 0 0 0 131.51 118.19Z"/>
+<path fill="#FFF3E6" d="M124.32 123.93A35.9 35.9 0 0 1 89.54 181.31L90.22 177.58A32.1 32.1 0 0 0 121.32 126.27Z"/>
+<path fill="#EC4899" d="M77 146A19 19 0 0 1 115 146A19 19 0 0 1 77 146Z"/>
+<path fill="#FFF3E6" d="M163.5 74A6.5 6.5 0 0 1 176.5 74A6.5 6.5 0 0 1 163.5 74Z"/>
+</g>
+<g class="kecil" display="none">
+<path fill="#EC4899" d="M75 146A21 21 0 0 1 117 146A21 21 0 0 1 75 146Z"/>
+<path fill="#FFF3E6" d="M161 74A9 9 0 0 1 179 74A9 9 0 0 1 161 74Z"/>
+</g>
+</g>
+</svg>

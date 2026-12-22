@@ -75,4 +75,4 @@ cd android; .\bangun.ps1 ":app:testDebugUnitTest"
 
 ## Lisensi
 
-BFTX Musik berlisensi GNU GPL versi 3 atau yang lebih baru (GPL-3.0-or-later). Teksnya ada di `LICENSE`. Semua kode di repo ini ditulis sendiri, tanpa kode dari Aeri (ytm-rs) atau rustypipe. Angka pengenal klien visionOS dibaca dari kode sumber yt-dlp (Unlicense). Font Plus Jakarta Sans dan Geist Mono berlisensi SIL Open Font License 1.1, dan ikon Android digambar dari Material Icons (Apache License 2.0).
+BFTX Musik berlisensi GNU GPL versi 3 atau yang lebih baru (GPL-3.0-or-later). Teksnya ada di `LICENSE`. Semua kode di repo ini ditulis sendiri, tanpa kode dari Aeri (ytm-rs) atau rustypipe. Angka pengenal klien visionOS dibaca dari kode sumber yt-dlp (Unlicense). Font Plus Jakarta Sans dan Geist Mono berlisensi SIL Open Font License 1.1, dan ikon tombol di versi Android digambar dari Material Icons (Apache License 2.0).

@@ -52,14 +52,15 @@ fn main() {
 }
 
 /// Isi berkas .rc: ikon program dan keterangan versinya. Angka-angkanya
-/// ditulis langsung supaya tidak butuh berkas kepala dari Windows SDK.
+/// ditulis langsung supaya tidak butuh berkas kepala dari Windows SDK. Nomor
+/// ikonnya sama dengan `ICON` di `src/identity.rs`.
 fn resource_script(icon: &Path, version: &str) -> String {
     let parts: Vec<u16> = version.split(['.', '-']).filter_map(|part| part.parse().ok()).take(3).collect();
     let number = |index: usize| parts.get(index).copied().unwrap_or(0);
     let numeric = format!("{},{},{},0", number(0), number(1), number(2));
     let icon = icon.display().to_string().replace('\\', "\\\\");
     format!(
-        r#"1 ICON "{icon}"
+        r#"2 ICON "{icon}"
 
 1 VERSIONINFO
 FILEVERSION {numeric}

@@ -1,11 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tanda putar putih di tengah, sama dengan ikon versi desktop. -->
+<!-- Burung kutilang, dengan jalur yang sama dengan `crates/app/src/logo.rs`.
+     Ekornya sengaja keluar dari bidang yang terlihat. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M45,40.6C45,38.2 47.6,36.7 49.7,37.9L71.6,51.3C73.6,52.5 73.6,55.5 71.6,56.7L49.7,70.1C47.6,71.3 45,69.8 45,67.4Z" />
+    android:viewportWidth="446"
+    android:viewportHeight="446">
+    <group
+        android:translateX="85"
+        android:translateY="95">
+        <path
+            android:fillColor="#FF0D1027"
+            android:pathData="M80 182L0.7 360H42.8L120 187Z" />
+        <path
+            android:fillColor="#FFFFF3E6"
+            android:pathData="M122 92L192 90C202 108 203 126 199 146C193 180 170 206 138 214L84 196Z" />
+        <path
+            android:fillColor="#FFFFB020"
+            android:pathData="M80 192C82 210 96 218 114 218C132 218 148 213 161 204C146 184 114 172 84 180Z" />
+        <path
+            android:fillColor="#FF0D1027"
+            android:pathData="M117.8 97C117 78 109 58 94 44C118 49 130 45 150 45C176 45 196 63 198 95C168 89 140 91 124 98Z" />
+        <path
+            android:fillColor="#FF0D1027"
+            android:pathData="M178 73L236 48L198 95Z" />
+        <path
+            android:fillColor="#FF0D1027"
+            android:pathData="M197 97L230 112L187 117Z" />
+        <path
+            android:fillColor="#FF0D1027"
+            android:pathData="M120.4 91.19A60 60 0 0 1 71.6 200.81Z" />
+        <path
+            android:fillColor="#FFFFF3E6"
+            android:pathData="M134.5 115.85A48.9 48.9 0 0 1 87.11 194.09L87.8 190.35A45.1 45.1 0 0 0 131.51 118.19Z" />
+        <path
+            android:fillColor="#FFFFF3E6"
+            android:pathData="M124.32 123.93A35.9 35.9 0 0 1 89.54 181.31L90.22 177.58A32.1 32.1 0 0 0 121.32 126.27Z" />
+        <path
+            android:fillColor="@color/pink"
+            android:pathData="M77 146A19 19 0 0 1 115 146A19 19 0 0 1 77 146Z" />
+        <path
+            android:fillColor="#FFFFF3E6"
+            android:pathData="M163.5 74A6.5 6.5 0 0 1 176.5 74A6.5 6.5 0 0 1 163.5 74Z" />
+    </group>
 </vector>

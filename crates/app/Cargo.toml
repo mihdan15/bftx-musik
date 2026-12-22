@@ -23,6 +23,9 @@ serde.workspace = true
 serde_json.workspace = true
 # Jendela aplikasi untuk kontrol media Windows.
 raw-window-handle = "0.6"
+# Menggambar ikon aplikasi dari jalurnya. Sudah ikut lewat egui, yang memakainya
+# untuk menggambar huruf.
+vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
 
 # Kontrol media Windows (tombol media di papan ketik dan kontrol di layar
 # kunci) dan ikon di baki sistem. Pustaka ini sudah ikut lewat eframe, di sini

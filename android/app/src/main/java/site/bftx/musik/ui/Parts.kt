@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
@@ -55,6 +57,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,6 +69,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import site.bftx.musik.R
 import site.bftx.musik.data.Card
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Link
@@ -242,18 +247,21 @@ fun Chip(label: String, state: ChipState, description: String = label, single: B
     }
 }
 
-/** Logo BFTX Musik. Warnanya sama dengan ikon aplikasi, di tema apa pun. */
+/** Logo BFTX Musik, gambar yang sama dengan ikon aplikasinya di tema apa pun. */
 @Composable
 fun Logo(side: Dp) {
     Box(
-        Modifier.size(side).clip(RoundedCornerShape(side * 0.3f)).background(LOGO),
+        Modifier.size(side).clip(RoundedCornerShape(side * 0.23f)).background(colorResource(R.color.pink)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Ikon.Putar, contentDescription = null, tint = Color.White, modifier = Modifier.size(side * 0.66f))
+        // Bidang ikon peluncur lebih lebar dari petak pinknya, 446 banding 236.
+        Image(
+            painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            modifier = Modifier.requiredSize(side * (446f / 236f)),
+        )
     }
 }
-
-private val LOGO = Color(0xFFEC4899)
 
 /** Tombol gerigi di kanan atas halaman utama. */
 @Composable
