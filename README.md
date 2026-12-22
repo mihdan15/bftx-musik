@@ -2,11 +2,11 @@
 
 Pemutar YouTube Music untuk Windows dan Android, ditulis dengan Rust dan Kotlin. Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music sendiri.
 
-Status per 21 Desember 2026, versi 0.2.0. Versi Windows: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Aplikasi juga bisa masuk dengan akun Google dengan cara yang sama seperti Aeri, lalu menampilkan pustaka YouTube Music akun itu di Koleksi.
+Status per 22 Desember 2026, versi 0.3.0. Versi Windows: jendelanya gelap dengan satu warna aksen, pink, tanpa bilah judul Windows. Beranda dibuka dengan spanduk besar yang berganti sendiri, lalu rak-rak bersampul. Ada pencarian lagu, album, penyanyi, dan playlist dengan hasil teratas, halaman album, playlist, dan penyanyi, halaman Sedang diputar dengan lirik tersinkron dari LRCLIB atau lirik YouTube Music dan antreannya, halaman Koleksi, dan halaman Pengaturan. Lagu bisa diputar, dijeda, dilompati, diacak, dan diulang, juga lewat tombol media di papan ketik dan kontrol media Windows. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan. Tombol tutup menyembunyikan jendela ke baki sistem selama musik berjalan. Lagu yang disukai, album, playlist, dan penyanyi yang disimpan, riwayat putar, dan pengaturan disimpan di komputer. Aplikasi juga bisa masuk dengan akun Google dengan cara yang sama seperti Aeri, lalu menampilkan pustaka YouTube Music akun itu di Koleksi.
 
-Versi Android baru di 0.2.0, dengan mesin Rust yang sama. Isinya Beranda dengan spanduk, Cari, halaman album, playlist, dan penyanyi, Koleksi, Pengaturan, masuk dengan akun Google, dan halaman Sedang diputar dengan lirik dan antrean. Musik tetap berjalan saat layar mati atau aplikasi ditutup, dengan notifikasi pemutar dan tombol headset. Rinciannya di bagian Versi Android.
+Versi Android ada sejak 0.2.0, dengan mesin Rust yang sama. Isinya Beranda dengan spanduk, Cari, halaman album, playlist, dan penyanyi, Koleksi, Pengaturan, masuk dengan akun Google, dan halaman Sedang diputar dengan lirik dan antrean. Musik tetap berjalan saat layar mati atau aplikasi ditutup, dengan notifikasi pemutar dan tombol headset. Rinciannya di bagian Versi Android.
 
-Kode di repo ini sudah lebih maju dari rilis 0.2.0. Sejak 22 Desember 2026 ada menu lagu (putar berikutnya, tambah ke antrean, radio lagu itu, buka album dan penyanyi, salin tautan), lagu yang bisa dihapus dari antrean, timer tidur, antrean terakhir yang kembali saat aplikasi dibuka lagi, dan saran serta riwayat cari. Semuanya ada di Windows dan Android, dan belum masuk rilis mana pun. Di Windows fitur itu lulus uji alur nyata pada 22 Desember 2026, dan di Android dicoba di emulator MuMu pada hari yang sama.
+Versi 0.3.0 menambah menu lagu (putar berikutnya, tambah ke antrean, radio lagu itu, buka album dan penyanyi, salin tautan), lagu yang bisa dihapus dari antrean, timer tidur, antrean terakhir yang kembali saat aplikasi dibuka lagi, saran serta riwayat cari, dan animasi pendek, di Windows dan Android. Sampul kecil di Windows juga lebih tajam. Di Windows semuanya lulus uji alur nyata pada 22 Desember 2026. Di Android fitur itu dicoba di emulator MuMu pada hari yang sama, kecuali animasinya, yang baru diperiksa lewat build dan uji Kotlin.
 
 Build dan lint tanpa peringatan. 194 uji Rust dan 12 uji Kotlin lulus. Pemeriksaan yang butuh internet juga lulus pada tanggal itu: alur nyata, jendela sebenarnya, kontrol media dengan ikon baki, HLS di sesi yang terpotong, jendela masuk Google sampai kolom email, dan APK Android di emulator. Masuk sampai selesai dengan akun sungguhan belum diuji, di Windows maupun Android. Pemutar mini di Windows dan putar tanpa internet belum ada.
 
@@ -16,14 +16,14 @@ Semua berkas ada di halaman [Releases](https://github.com/mihdan15/bftx-musik/re
 
 Untuk Windows 10 dan 11 64-bit ada dua pilihan:
 
-- `bftx-musik-0.2.0-windows-x64.zip`: berisi satu berkas, `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
-- `bftx-musik-0.2.0-windows-x64-portabel.zip`: folder `BFTX Musik` berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
+- `bftx-musik-0.3.0-windows-x64.zip`: berisi satu berkas, `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
+- `bftx-musik-0.3.0-windows-x64-portabel.zip`: folder `BFTX Musik` berisi exe yang sama dan berkas `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi folder itu bisa dibawa di flashdisk.
 
 Untuk Android 8.0 ke atas, pilih satu APK sesuai prosesor HP:
 
-- `bftx-musik-0.2.0-android-arm64.apk` (5,3 MB): hampir semua HP keluaran beberapa tahun terakhir.
-- `bftx-musik-0.2.0-android-armv7.apk` (4,4 MB): HP lama atau HP murah dengan Android 32 bit, misalnya sebagian Android Go. Kalau APK arm64 ditolak saat dipasang, pakai yang ini.
-- `bftx-musik-0.2.0-android-x86_64.apk` (5,7 MB): emulator Android di komputer dan sebagian Chromebook.
+- `bftx-musik-0.3.0-android-arm64.apk` (5,4 MB): hampir semua HP keluaran beberapa tahun terakhir.
+- `bftx-musik-0.3.0-android-armv7.apk` (4,4 MB): HP lama atau HP murah dengan Android 32 bit, misalnya sebagian Android Go. Kalau APK arm64 ditolak saat dipasang, pakai yang ini.
+- `bftx-musik-0.3.0-android-x86_64.apk` (5,8 MB): emulator Android di komputer dan sebagian Chromebook.
 
 APK dipasang dari luar Play Store, jadi Android meminta izin memasang aplikasi dari sumber itu. Ketiganya ditandatangani dengan kunci yang sama. Pembaruan berikutnya bisa dipasang di atasnya tanpa kehilangan koleksi.
 
@@ -186,7 +186,7 @@ Cara kerjanya:
 1. Mesin. `crates/android` dibangun dengan cargo-ndk untuk arm64-v8a, armeabi-v7a, dan x86_64 menjadi `libbftx_musik_android.so`. Bagian pemutar desktop (unduh, dekode, rodio) tidak ikut, karena fitur `playback` di `crates/core` dimatikan. Kotlin memanggil satu fungsi, `Native.call(perintah, argumen)`, dengan argumen dan jawaban berupa JSON. Bentuk datanya ada di `crates/android/src/dto.rs`.
 2. Pemutaran. Media3 memutar daftar audio HLS (itag 234) dari jawaban klien visionOS, bukan berkas utuhnya, jadi potongan 1 MB di bagian Batasan tidak berlaku di Android. Lagu di antrean memakai alamat `bftx://hls/<id>`, dan alamat sebenarnya baru diminta ke mesin saat lagunya dimuat. Alamat yang ditolak server (403) diminta ulang sekali. Lagu tanpa daftar HLS diputar dari berkas utuhnya.
 3. Jaringan. Alamat audio YouTube terikat ke alamat IP yang memintanya. Mesin meminta lewat ureq di Rust, sedangkan audionya diunduh Media3 lewat OkHttp. Supaya keduanya selalu memakai alamat yang sama, keduanya dibatasi ke IPv4. Sertifikat diperiksa dengan daftar Mozilla yang ikut di pustaka Rust (webpki-roots), karena pemeriksa sertifikat sistem butuh bagian Java tersendiri.
-4. Ukuran. APK arm64 5,3 MB, armeabi-v7a 4,4 MB, dan x86_64 5,7 MB. Pustaka Rust di dalamnya sekitar 2,6 MB untuk arm64.
+4. Ukuran. APK arm64 5,4 MB, armeabi-v7a 4,4 MB, dan x86_64 5,8 MB (versi 0.3.0). Pustaka Rust di dalamnya sekitar 2,6 MB untuk arm64.
 
 Alat bangunnya ada di `..\..\.tools`: JDK 17, Android SDK 36, NDK r29, Gradle 8.14.3, dan Rust dengan target Android dan cargo-ndk. APK rilis:
 
