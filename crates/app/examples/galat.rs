@@ -236,7 +236,7 @@ mod windows_check {
         let mut first = start(STUCK, folder)?;
         thread::sleep(2 * BEFORE);
         let second = start("jalan", folder).and_then(code_of);
-        let _ = first.kill();
+        let _ = first.kill().and_then(|()| first.wait());
         let message = fs::read_to_string(folder.join("pesan.txt")).unwrap_or_default();
         match second? {
             0 if message.contains("tidak menanggapi") => Ok(format!("--- pesan yang kedua\n{message}")),

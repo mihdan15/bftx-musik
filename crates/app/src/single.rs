@@ -689,6 +689,7 @@ mod tests {
         for one in late {
             assert!(one.join().unwrap(), "aplikasi yang dibuka belakangan menutup diri");
         }
+        drop(held);
         let _ = fs::remove_dir_all(&folder);
     }
 
