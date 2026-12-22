@@ -8,6 +8,9 @@
 //! ```text
 //! BFTX_MUSIK_POTRET=/folder/tujuan cargo test -p bftx-musik-app --test tampilan -- --ignored
 //! ```
+//!
+//! Dengan `BFTX_MUSIK_POTRET_SKALA=2` gambarnya dua kali lebih rapat, seperti
+//! di layar beresolusi tinggi.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
@@ -35,6 +38,9 @@ const SMALLEST: Vec2 = vec2(900.0, 600.0);
 /// Jendela yang cukup tinggi supaya semua isi halaman terlihat. Klik di uji
 /// ini klik tetikus sungguhan, jadi yang diklik harus ada di layar.
 const TALL: Vec2 = vec2(1180.0, 1600.0);
+/// Jendela untuk gambar di situs (`web/`). Lebih kecil dari biasanya, jadi
+/// tulisannya masih terbaca saat gambarnya dikecilkan.
+const SITE: Vec2 = vec2(1040.0, 680.0);
 
 const OFFLINE: &str = "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.";
 
@@ -1722,28 +1728,191 @@ fn with_covers(mut setup: Setup) -> Setup {
     setup
 }
 
-/// Berkas PNG kecil yang warnanya ditentukan alamatnya: dua warna yang
-/// berbaur dari atas ke bawah, dengan lingkaran di tengahnya.
+/// Sampul buatan: warna datar dari palet yang dipilih nama gambarnya, dengan
+/// bentuk sederhana bertepi halus. Ukurannya mengikuti yang diminta alamat
+/// (`=w256-...`), jadi sampul besar tetap tajam.
 fn painted(url: &str) -> Vec<u8> {
-    let name = url.split('=').next().unwrap_or(url);
+    let (name, size) = url.split_once('=').unwrap_or((url, ""));
+    let side = size
+        .strip_prefix('w')
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .unwrap_or(96)
+        .clamp(64, 1024);
     let mut hasher = DefaultHasher::new();
     name.hash(&mut hasher);
-    let seed = hasher.finish().to_le_bytes();
-    let color = |at: usize| [80 + seed[at] / 2, 60 + seed[at + 1] / 2, 90 + seed[at + 2] / 2];
-    let (top, bottom, dot) = (color(0), color(3), color(5));
-    let picture = image::RgbaImage::from_fn(96, 96, |x, y| {
-        let (dx, dy) = (x as f32 - 48.0, y as f32 - 48.0);
-        let rgb = if dx * dx + dy * dy < 22.0 * 22.0 {
-            dot
-        } else {
-            let t = y as f32 / 95.0;
-            [0, 1, 2].map(|part| (top[part] as f32 * (1.0 - t) + bottom[part] as f32 * t) as u8)
-        };
-        image::Rgba([rgb[0], rgb[1], rgb[2], 255])
+    let seed = hasher.finish();
+    let (background, shapes) = artwork(seed);
+    let mirrored = seed >> 63 == 1;
+    let pixel = 1.0 / side as f32;
+    let picture = image::RgbImage::from_fn(side, side, |x, y| {
+        let across = (x as f32 + 0.5) * pixel;
+        let point = [if mirrored { 1.0 - across } else { across }, (y as f32 + 0.5) * pixel];
+        let mut rgb = background.map(f32::from);
+        for (shape, color) in &shapes {
+            // Bagian piksel yang tertutup bentuk, dari jarak ke tepinya.
+            let cover = (0.5 - shape.distance(point) / pixel).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                rgb = [0, 1, 2].map(|part| rgb[part] + (f32::from(color[part]) - rgb[part]) * cover);
+            }
+        }
+        image::Rgb(rgb.map(|value| value.round() as u8))
     });
     let mut bytes = Vec::new();
     picture.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).expect("PNG bisa ditulis");
     bytes
+}
+
+/// Palet sampul buatan: latar, lalu tiga warna bentuk.
+const PALETTES: [[u32; 4]; 12] = [
+    [0x0E3B43, 0xF2A541, 0xE4572E, 0xF3EFE0],
+    [0xF1E9DA, 0x2E294E, 0xD7263D, 0xF4A259],
+    [0x1B1B3A, 0xF49CBB, 0x7A5980, 0xF7D6E0],
+    [0x1F3A32, 0x8FC0A9, 0xE9D8A6, 0xC8553D],
+    [0xEE6C4D, 0x293241, 0xE0FBFC, 0x98C1D9],
+    [0xE9C46A, 0x264653, 0x2A9D8F, 0xF4F1DE],
+    [0x3D1E3F, 0xF4845F, 0xF7B267, 0xF25C54],
+    [0xA8DADC, 0x1D3557, 0xE63946, 0xF1FAEE],
+    [0x606C38, 0xFEFAE0, 0xBC6C25, 0xDDA15E],
+    [0x22223B, 0xC9ADA7, 0x9A8C98, 0xF2E9E4],
+    [0xF5CAC3, 0x84A59D, 0xF28482, 0x2F3E46],
+    [0x0B132B, 0x5BC0BE, 0x3A506B, 0xFFD166],
+];
+
+/// Bentuk di sampul buatan, dalam ukuran 0..1 dari sisi gambar.
+enum Shape {
+    Circle([f32; 2], f32),
+    /// Pusat, jari-jari tengah, dan tebal cincin.
+    Ring([f32; 2], f32, f32),
+    Rect([f32; 2], [f32; 2]),
+    /// Bidang di bawah gelombang `y = base + height * sin(2π(x * count + shift))`.
+    Wave {
+        base: f32,
+        height: f32,
+        count: f32,
+        shift: f32,
+    },
+    /// Pita miring 45 derajat, dari jarak `.0` sampai `.1` diukur dari sudut kiri atas.
+    Band(f32, f32),
+    /// Bagian yang ada di kedua bentuk.
+    Both(Box<Shape>, Box<Shape>),
+}
+
+impl Shape {
+    /// Jarak dari `point` ke tepi bentuk; negatif di dalam bentuk.
+    fn distance(&self, point: [f32; 2]) -> f32 {
+        let [x, y] = point;
+        match self {
+            Shape::Circle([cx, cy], radius) => (x - cx).hypot(y - cy) - radius,
+            Shape::Ring([cx, cy], radius, width) => ((x - cx).hypot(y - cy) - radius).abs() - width / 2.0,
+            Shape::Rect([left, top], [right, bottom]) => {
+                let out_x = (left - x).max(x - right);
+                let out_y = (top - y).max(y - bottom);
+                out_x.max(0.0).hypot(out_y.max(0.0)) + out_x.max(out_y).min(0.0)
+            }
+            Shape::Wave { base, height, count, shift } => {
+                let turn = std::f32::consts::TAU * (x * count + shift);
+                let slope = height * std::f32::consts::TAU * count * turn.cos();
+                (base + height * turn.sin() - y) / (1.0 + slope * slope).sqrt()
+            }
+            Shape::Band(from, to) => {
+                let along = (x + y) * std::f32::consts::FRAC_1_SQRT_2;
+                (along - (from + to) / 2.0).abs() - (to - from) / 2.0
+            }
+            Shape::Both(first, second) => first.distance(point).max(second.distance(point)),
+        }
+    }
+}
+
+/// Latar dan bentuk sampul buatan untuk `seed`, digambar berurutan.
+fn artwork(seed: u64) -> ([u8; 3], Vec<(Shape, [u8; 3])>) {
+    let bits = |from: u32, count: u32| ((seed >> from) & ((1 << count) - 1)) as usize;
+    let colors = PALETTES[bits(0, 8) % PALETTES.len()].map(|hex| {
+        let [_, red, green, blue] = hex.to_be_bytes();
+        [red, green, blue]
+    });
+    let [ground, first, second, third] = colors;
+    // Geseran kecil supaya sampul dengan pola yang sama tidak kembar.
+    let nudge = |from: u32| (bits(from, 4) as f32 / 15.0 - 0.5) * 0.12;
+    let (dx, dy) = (nudge(12), nudge(16));
+    let shapes = match bits(8, 4) % 8 {
+        // Matahari di atas cakrawala.
+        0 => vec![
+            (Shape::Circle([0.5 + dx, 0.56 + dy], 0.25), first),
+            (Shape::Rect([0.0, 0.68 + dy], [1.0, 1.0]), second),
+            (Shape::Rect([0.0, 0.68 + dy], [1.0, 0.7 + dy]), third),
+        ],
+        // Cincin bersusun dari dekat sudut.
+        1 => {
+            let center = [0.28 + dx, 0.72 + dy];
+            let mut shapes: Vec<_> = [(0.66, first), (0.5, second), (0.34, third)]
+                .into_iter()
+                .map(|(radius, color)| (Shape::Ring(center, radius, 0.1), color))
+                .collect();
+            shapes.push((Shape::Circle(center, 0.12), first));
+            shapes
+        }
+        // Empat ubin, masing-masing dengan seperempat lingkaran.
+        2 => (0..4u32)
+            .flat_map(|tile| {
+                let [left, top] = [(tile % 2) as f32 * 0.5, (tile / 2) as f32 * 0.5];
+                let fill = bits(20 + tile * 2, 2);
+                let mark = (fill + 1 + bits(28 + tile * 2, 1)) % 4;
+                let corner = bits(36 + tile * 2, 2);
+                let center = [left + 0.5 * (corner % 2) as f32, top + 0.5 * (corner / 2) as f32];
+                let cell = || Shape::Rect([left, top], [left + 0.5, top + 0.5]);
+                [
+                    (cell(), colors[fill]),
+                    (Shape::Both(Box::new(cell()), Box::new(Shape::Circle(center, 0.5))), colors[mark]),
+                ]
+            })
+            .collect(),
+        // Pita miring dan satu bulatan kecil.
+        3 => vec![
+            (Shape::Band(0.3 + dx, 0.52 + dx), first),
+            (Shape::Band(0.66 + dx, 0.8 + dx), second),
+            (Shape::Band(0.92 + dx, 0.99 + dx), third),
+            (Shape::Circle([0.76, 0.24 + dy], 0.09), third),
+        ],
+        // Gerbang di atas lantai.
+        4 => {
+            let (left, right, top, bottom) = (0.27 + dx, 0.73 + dx, 0.48 + dy, 0.86);
+            let middle = (left + right) / 2.0;
+            let radius = (right - left) / 2.0;
+            vec![
+                (Shape::Rect([left, top], [right, bottom]), first),
+                (Shape::Circle([middle, top], radius), first),
+                (Shape::Circle([middle, top + 0.1], radius * 0.45), second),
+                (Shape::Rect([0.0, bottom], [1.0, 1.0]), third),
+            ]
+        }
+        // Setengah lingkaran dari bawah dan bulan kecil.
+        5 => vec![
+            (Shape::Circle([0.5 + dx, 1.02], 0.46), first),
+            (Shape::Circle([0.5 + dx, 1.02], 0.3), second),
+            (Shape::Circle([0.76, 0.26 + dy], 0.1), third),
+        ],
+        // Titik tiga kali tiga, satu kosong.
+        6 => {
+            let missing = bits(24, 4) % 9;
+            (0..9usize)
+                .filter(|dot| *dot != missing)
+                .map(|dot| {
+                    let center = [0.2 + 0.3 * (dot % 3) as f32, 0.2 + 0.3 * (dot / 3) as f32];
+                    (Shape::Circle(center, 0.115), [first, second, third][(dot + bits(28, 2)) % 3])
+                })
+                .collect()
+        }
+        // Tiga gelombang.
+        _ => {
+            let shift = bits(24, 4) as f32 / 16.0;
+            [(0.42, first), (0.6, second), (0.78, third)]
+                .into_iter()
+                .map(|(base, color)| (Shape::Wave { base: base + dy, height: 0.045, count: 1.25, shift }, color))
+                .collect()
+        }
+    };
+    (ground, shapes)
 }
 
 /// Menjalankan bingkai sampai tidak ada lagi sampul yang baru selesai dimuat.
@@ -1953,9 +2122,23 @@ fn potret() {
                 ..base()
             },
         ),
+        (
+            "situs-lirik",
+            // Sedikit lebih lebar, supaya satu baris lirik muat di satu baris.
+            vec2(1140.0, 745.0),
+            Setup {
+                route: Route::Playing,
+                player: playing(4),
+                lyrics: Some(Load::Ready(Some(made_up_lyrics()))),
+                ..base()
+            },
+        ),
+        ("situs-antrean", SITE, Setup { route: Route::Playing, player: playing(0), ..base() }),
+        ("situs-koleksi", SITE, Setup { route: Route::Library, library, player: playing(5), ..base() }),
     ];
+    let scale = std::env::var("BFTX_MUSIK_POTRET_SKALA").ok().and_then(|text| text.parse().ok()).unwrap_or(1.0);
     for (name, size, setup) in scenes {
-        let mut harness = build(builder(size).wgpu(), with_covers(setup));
+        let mut harness = build(builder(size).with_pixels_per_point(scale).wgpu(), with_covers(setup));
         harness.state_mut().state.query = if name.contains("cari") { "senja".to_owned() } else { String::new() };
         // Spanduk yang ditunjuk tidak berganti selama sampulnya dimuat.
         harness.hover_at(pos2(size.x * 0.55, 200.0));
@@ -1988,9 +2171,15 @@ fn potret() {
                 hover(&mut harness, "Titik Temu, Dua Arah");
                 press(&mut harness, "Menu Titik Temu");
             }
+            "situs-antrean" => {
+                press(&mut harness, "Antrean");
+                hover(&mut harness, "Sebentar, Rana");
+                press(&mut harness, "Menu Sebentar");
+            }
             _ => harness.remove_cursor(),
         }
-        harness.run_steps(3);
+        // Sampul yang baru terlihat sesudah klik dimuat dulu.
+        settle(&mut harness);
         let image = harness.render().expect("bingkai bisa digambar");
         image.save(folder.join(format!("{name}.png"))).expect("PNG bisa disimpan");
     }

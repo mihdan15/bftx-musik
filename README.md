@@ -66,6 +66,7 @@ cd android; .\bangun.ps1 ":app:testDebugUnitTest"
 - `crates/app` adalah jendela Windows, digambar dengan egui.
 - `android/` adalah aplikasi Android dengan Jetpack Compose dan Media3. Ia memakai mesin yang sama lewat `crates/android`, dan Media3 memutar daftar audio HLS-nya.
 - `crates/cli` adalah alat baris perintah.
+- `web/` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret` dengan lagu contoh.
 
 ## Lisensi
 
