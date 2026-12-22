@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +31,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -36,10 +40,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import site.bftx.musik.data.Card
 import site.bftx.musik.data.Kind
+import site.bftx.musik.data.Repo
 import site.bftx.musik.data.Shelf
 import site.bftx.musik.data.Song
 
@@ -54,41 +60,70 @@ private fun featured(shelves: List<Shelf>): List<Feature> = shelves
 
 @Composable
 fun HomeScreen(vm: AppVm, actions: Actions) {
-    when (val home = vm.home) {
-        Load.Loading -> Busy("Memuat beranda")
-        is Load.Failed -> Failure("Beranda tidak bisa dimuat.", home, onRetry = { vm.loadHome() })
-        is Load.Ready -> {
-            if (home.value.isEmpty()) {
-                Note("YouTube tidak mengirim isi beranda.", action = "Coba lagi", onAction = { vm.loadHome() })
-                return
-            }
-            val features = remember(home.value) { featured(home.value) }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                item(key = "kepala") { AppTitle() }
-                if (features.isNotEmpty()) item(key = "spanduk") { Banner(features, actions) }
-                home.value.forEachIndexed { index, shelf -> shelf(shelf, actions, "rak$index") }
+    val home = vm.home
+    val shelves = (home as? Load.Ready)?.value.orEmpty()
+    if (shelves.isEmpty()) {
+        Column(Modifier.fillMaxSize()) {
+            AppTitle(vm)
+            when (home) {
+                Load.Loading -> Busy("Memuat beranda")
+                is Load.Failed -> Failure("Beranda tidak bisa dimuat.", home, onRetry = { vm.loadHome() })
+                is Load.Ready -> Note("YouTube tidak mengirim isi beranda.", action = "Coba lagi", onAction = { vm.loadHome() })
             }
         }
+        return
+    }
+    val features = remember(shelves) { featured(shelves) }
+    val list = rememberLazyListState()
+    TopOnTap(vm, list)
+    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 16.dp)) {
+        item(key = "kepala") { AppTitle(vm) }
+        if (features.isNotEmpty()) item(key = "spanduk") { Banner(features, actions) }
+        shelves.forEachIndexed { index, shelf -> shelf(shelf, actions, "rak$index") }
     }
 }
 
+/** Nama aplikasi dan tombol Pengaturan, lalu pemberitahuan kalau ada versi baru. */
 @Composable
-private fun AppTitle() {
-    Row(Modifier.padding(start = 16.dp, top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(Warna.Pink),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Ikon.Putar, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+private fun AppTitle(vm: AppVm) {
+    val settings by vm.store.settings.collectAsStateWithLifecycle()
+    val update = vm.update
+    Column(Modifier.padding(bottom = 10.dp)) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Logo(30.dp)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                buildAnnotatedString {
+                    append("BFTX ")
+                    withStyle(SpanStyle(color = Warna.AksenTeks)) { append("Musik") }
+                },
+                style = gaya(22.sp, FontWeight.Bold),
+                modifier = Modifier.weight(1f),
+            )
+            SettingsButton(vm)
         }
-        Spacer(Modifier.width(10.dp))
-        Text(
-            buildAnnotatedString {
-                append("BFTX ")
-                withStyle(SpanStyle(color = Warna.Aksen)) { append("Musik") }
-            },
-            style = gaya(22.sp, FontWeight.Bold),
-        )
+        if (update is UpdateUi.Newer && settings.checkUpdates) UpdateRow(update.version)
+    }
+}
+
+/** Pemberitahuan versi baru. Mengetuknya membuka halaman unduhan. */
+@Composable
+private fun UpdateRow(version: String) {
+    val context = LocalContext.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Warna.Aksen.copy(alpha = 0.18f))
+            .clickable(onClickLabel = "Buka halaman unduhan", role = Role.Button) { openUrl(context, Repo.catalog.website) }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Ikon.Unduh, contentDescription = null, tint = Warna.AksenTeks, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Text("Versi $version tersedia", style = gaya(14.sp, FontWeight.SemiBold), modifier = Modifier.weight(1f))
+        Icon(Ikon.Kanan, contentDescription = null, tint = Warna.Redup, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -143,35 +178,37 @@ private fun Banner(features: List<Feature>, actions: Actions) {
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.4f to Warna.Latar.copy(alpha = 0.2f),
-                        1f to Warna.Latar.copy(alpha = 0.94f),
+            DiAtasGambar {
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.4f to Warna.Bayang.copy(alpha = 0.2f),
+                            1f to Warna.Bayang.copy(alpha = 0.94f),
+                        ),
                     ),
-                ),
-            )
-            Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
-                Text(
-                    title,
-                    style = gaya(24.sp, FontWeight.Bold),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
-                if (subtitle.isNotEmpty()) {
-                    Text(subtitle, style = Gaya.Biasa.copy(color = Warna.Teks.copy(alpha = 0.8f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Pill("Putar", icon = Ikon.Putar, description = "Putar $title", onClick = play)
-                    if (card is Card.OfLink) {
-                        val label = when (card.link.kind) {
-                            Kind.ALBUM -> "Lihat album"
-                            Kind.PLAYLIST -> "Lihat playlist"
-                            Kind.ARTIST -> "Lihat penyanyi"
+                Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
+                    Text(
+                        title,
+                        style = gaya(24.sp, FontWeight.Bold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle.isNotEmpty()) {
+                        Text(subtitle, style = Gaya.Biasa.copy(color = Warna.Teks.copy(alpha = 0.8f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Pill("Putar", icon = Ikon.Putar, description = "Putar $title", onClick = play)
+                        if (card is Card.OfLink) {
+                            val label = when (card.link.kind) {
+                                Kind.ALBUM -> "Lihat album"
+                                Kind.PLAYLIST -> "Lihat playlist"
+                                Kind.ARTIST -> "Lihat penyanyi"
+                            }
+                            Pill(label, look = PillLook.Outline, description = "Lihat $title", onClick = open)
                         }
-                        Pill(label, look = PillLook.Outline, description = "Lihat $title", onClick = open)
                     }
                 }
             }
@@ -188,7 +225,7 @@ private fun Banner(features: List<Feature>, actions: Actions) {
                     .padding(horizontal = 3.dp)
                     .size(width = if (active) 18.dp else 6.dp, height = 6.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(if (active) Warna.Pink else Warna.Samar),
+                    .background(if (active) Warna.Aksen else Warna.Samar),
             )
         }
     }

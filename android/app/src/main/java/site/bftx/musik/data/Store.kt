@@ -2,6 +2,8 @@ package site.bftx.musik.data
 
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -39,12 +41,51 @@ data class LastSession(val queue: List<Song>, val index: Int, val positionMs: Lo
     }
 }
 
+/** Ukuran tulisan lirik. [key] nama yang disimpan, [points] ukuran huruf barisnya. */
+enum class LyricsSize(val key: String, val label: String, val points: Float) {
+    SMALL("kecil", "Kecil", 16.5f),
+    MEDIUM("sedang", "Sedang", 20f),
+    LARGE("besar", "Besar", 25f),
+    ;
+
+    companion object {
+        fun of(key: String): LyricsSize = entries.firstOrNull { it.key == key } ?: MEDIUM
+    }
+}
+
 data class Settings(
     /** Setelah antrean habis, lagu serupa diputar. */
     val autoplay: Boolean = true,
     /** Lagu yang lebih nyaring dari acuan YouTube dipelankan. */
     val normalize: Boolean = true,
-)
+    /** Pengenal tema di mesin. */
+    val theme: String = "malam",
+    /** Pengenal warna aksen. Kosong berarti aksen bawaan temanya. */
+    val accent: String? = null,
+    /** Latar halaman Sedang diputar berupa sampul kabur. Kalau mati, latarnya warna tema. */
+    val blurredBackdrop: Boolean = true,
+    /** Equalizer menyala. */
+    val equalizer: Boolean = false,
+    /** Penguatan tiap pita equalizer dalam dB. Kosong berarti semuanya nol. */
+    val gains: List<Float> = emptyList(),
+    /** Terjemahan tampil di bawah tiap baris lirik. */
+    val translate: Boolean = false,
+    /** Kode bahasa tujuan terjemahan lirik. */
+    val translateTo: String = "id",
+    /** Bacaan Latin tampil di bawah lirik beraksara lain. */
+    val latin: Boolean = false,
+    val lyricsSize: LyricsSize = LyricsSize.MEDIUM,
+    /** Sekali sehari aplikasi memeriksa apakah ada versi baru. */
+    val checkUpdates: Boolean = true,
+    /** Saat versi baru terakhir diperiksa, dalam detik sejak 1970. */
+    val updateChecked: Long = 0,
+    /** Versi terbaru yang terakhir ditemukan. */
+    val updateFound: String? = null,
+) {
+    /** Penguatan [bands] pita yang dikirim ke pemutar: nol semua kalau equalizernya mati. */
+    fun appliedGains(bands: Int): FloatArray =
+        FloatArray(bands) { if (equalizer) gains.getOrElse(it) { 0f } else 0f }
+}
 
 /**
  * Pengaturan dan koleksi di folder aplikasi, sebagai `pengaturan.json` dan `koleksi.json`.
@@ -52,7 +93,10 @@ data class Settings(
  * diganti namanya, supaya berkas lama tidak rusak kalau penulisan terputus.
  */
 class Store(private val folder: File) {
-    private val writer = Executors.newSingleThreadExecutor { Thread(it, "musik-simpan") }
+    private val writer = Executors.newSingleThreadScheduledExecutor { Thread(it, "musik-simpan") }
+
+    /** Penulisan pengaturan yang masih menunggu. */
+    private var settingsWrite: ScheduledFuture<*>? = null
 
     private val _library = MutableStateFlow(readLibrary())
     val library: StateFlow<LocalLibrary> = _library
@@ -113,20 +157,26 @@ class Store(private val folder: File) {
     /** Sesi terakhir, kalau ada. Membaca berkas, jadi sebaiknya tidak sering dipanggil. */
     fun loadSession(): LastSession? = read(SESSION)?.let(::session)
 
-    fun setAutoplay(on: Boolean) = updateSettings(_settings.value.copy(autoplay = on))
-
-    fun setNormalize(on: Boolean) = updateSettings(_settings.value.copy(normalize = on))
+    /**
+     * Mengubah pengaturan. Berlaku saat itu juga, dan berkasnya ditulis setelah tidak ada perubahan
+     * lagi sebentar, karena menggeser pita equalizer mengubahnya puluhan kali per detik.
+     */
+    fun update(change: (Settings) -> Settings) {
+        val next = change(_settings.value)
+        if (next == _settings.value) return
+        _settings.value = next
+        settingsWrite?.cancel(false)
+        settingsWrite = writer.schedule(
+            { write(SETTINGS, settingsJson(next).toString()) },
+            SETTINGS_SETTLE_MS,
+            TimeUnit.MILLISECONDS,
+        )
+    }
 
     private fun updateLibrary(next: LocalLibrary) {
         _library.value = next
         val text = libraryJson(next).toString()
         writer.execute { write(LIBRARY, text) }
-    }
-
-    private fun updateSettings(next: Settings) {
-        _settings.value = next
-        val text = JSONObject().put("autoplay", next.autoplay).put("normalize", next.normalize).toString()
-        writer.execute { write(SETTINGS, text) }
     }
 
     private fun write(name: String, text: String) {
@@ -164,10 +214,7 @@ class Store(private val folder: File) {
         )
     }
 
-    private fun readSettings(): Settings {
-        val o = read(SETTINGS) ?: return Settings()
-        return Settings(autoplay = o.optBoolean("autoplay", true), normalize = o.optBoolean("normalize", true))
-    }
+    private fun readSettings(): Settings = read(SETTINGS)?.let(::settings) ?: Settings()
 
     companion object {
         const val LIBRARY = "koleksi.json"
@@ -177,6 +224,46 @@ class Store(private val folder: File) {
         const val SESSION_SONGS = 500
         const val HISTORY_KEPT = 200
         const val RECENT_KEPT = 12
+
+        /** Pengaturan ditulis setelah tidak berubah selama ini. */
+        private const val SETTINGS_SETTLE_MS = 400L
+
+        fun settingsJson(s: Settings): JSONObject = JSONObject()
+            .put("autoplay", s.autoplay)
+            .put("normalize", s.normalize)
+            .put("theme", s.theme)
+            .put("accent", s.accent ?: JSONObject.NULL)
+            .put("blurredBackdrop", s.blurredBackdrop)
+            .put("equalizer", s.equalizer)
+            .put("gains", JSONArray(s.gains.map { it.toDouble() }))
+            .put("translate", s.translate)
+            .put("translateTo", s.translateTo)
+            .put("latin", s.latin)
+            .put("lyricsSize", s.lyricsSize.key)
+            .put("checkUpdates", s.checkUpdates)
+            .put("updateChecked", s.updateChecked)
+            .put("updateFound", s.updateFound ?: JSONObject.NULL)
+
+        /** Isian yang tidak ada, misalnya dari versi lama, memakai nilai bawaan. */
+        fun settings(o: JSONObject): Settings {
+            val usual = Settings()
+            return Settings(
+                autoplay = o.optBoolean("autoplay", usual.autoplay),
+                normalize = o.optBoolean("normalize", usual.normalize),
+                theme = Json.str(o, "theme") ?: usual.theme,
+                accent = Json.str(o, "accent"),
+                blurredBackdrop = o.optBoolean("blurredBackdrop", usual.blurredBackdrop),
+                equalizer = o.optBoolean("equalizer", usual.equalizer),
+                gains = o.optJSONArray("gains")?.let(Json::floats) ?: usual.gains,
+                translate = o.optBoolean("translate", usual.translate),
+                translateTo = Json.str(o, "translateTo") ?: usual.translateTo,
+                latin = o.optBoolean("latin", usual.latin),
+                lyricsSize = LyricsSize.of(o.optString("lyricsSize")),
+                checkUpdates = o.optBoolean("checkUpdates", usual.checkUpdates),
+                updateChecked = o.optLong("updateChecked", usual.updateChecked),
+                updateFound = Json.str(o, "updateFound"),
+            )
+        }
 
         fun libraryJson(library: LocalLibrary): JSONObject = JSONObject()
             .put("liked", JSONArray(library.liked.map(Json::songJson)))

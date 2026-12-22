@@ -20,7 +20,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -59,7 +58,7 @@ fun LoginScreen(onCookies: (List<Pair<String, String>>) -> Unit, onClose: () -> 
     Column(Modifier.fillMaxSize().background(Warna.Latar).systemBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) {
-                Icon(Ikon.Tutup, contentDescription = "Tutup halaman masuk", tint = Color.White)
+                Icon(Ikon.Tutup, contentDescription = "Tutup halaman masuk", tint = Warna.Kuat)
             }
             Text("Masuk dengan Google", style = Gaya.Utama)
         }

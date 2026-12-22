@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,14 +39,22 @@ private const val LIBRARY_SONGS = 8
 fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary) {
     val account = vm.account
     if (library.isEmpty && account == AccountUi.SignedOut) {
-        Note("$EMPTY_LIBRARY\n\n$EMPTY_LIBRARY_ACCOUNT")
+        Column(Modifier.fillMaxSize()) {
+            RootTitle(vm, "Koleksi")
+            Note("$EMPTY_LIBRARY\n\n$EMPTY_LIBRARY_ACCOUNT", action = "Buka pengaturan akun") { vm.openSection(Section.ACCOUNT) }
+        }
         return
     }
     var allLiked by rememberSaveable { mutableStateOf(false) }
     var allHistory by rememberSaveable { mutableStateOf(false) }
     var allYoutube by rememberSaveable { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item(key = "kepala") { Header(library, onPlayLiked = { vm.play(library.liked, 0) }) }
+    val list = rememberLazyListState()
+    TopOnTap(vm, list)
+    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 16.dp)) {
+        item(key = "kepala") {
+            RootTitle(vm, "Koleksi")
+            Header(library, onPlayLiked = { vm.play(library.liked, 0) })
+        }
 
         if (account is AccountUi.SignedIn) {
             youtube(account.library, actions, allYoutube, onShowAll = { allYoutube = true }, onRetry = { vm.loadAccount() })
@@ -87,8 +96,7 @@ private fun Header(library: LocalLibrary, onPlayLiked: () -> Unit) {
         library.saved.size - artists to "album dan playlist",
         artists to "penyanyi",
     ).filter { it.first > 0 }.joinToString(", ") { "${it.first} ${it.second}" }
-    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
-        Text("Koleksi", style = Gaya.Judul)
+    Column(Modifier.padding(horizontal = 16.dp)) {
         if (counts.isNotEmpty()) Text(counts, style = Gaya.Biasa)
         if (library.liked.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))

@@ -450,6 +450,80 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|part| (f32::from(a[part]) + (f32::from(b[part]) - f32::from(a[part])) * t).round() as u8)
 }
 
+/// Sisi gambar kecil yang cukup untuk [`main_color`], dalam piksel.
+pub const SAMPLE_SIDE: u32 = 24;
+
+/// Warna yang paling menonjol dari piksel RGBA sebuah gambar, dibuat cukup
+/// terang dan cukup pekat untuk dipakai sebagai cahaya di atas latar gelap.
+/// Gambar yang hampir tanpa warna memberi abu-abu kebiruan. Gambarnya cukup
+/// berukuran [`SAMPLE_SIDE`] kali [`SAMPLE_SIDE`].
+pub fn main_color(pixels: impl IntoIterator<Item = [u8; 4]>) -> Rgb {
+    let (mut vivid, mut vivid_weight) = ([0.0_f32; 3], 0.0_f32);
+    let (mut plain, mut count) = ([0.0_f32; 3], 0.0_f32);
+    for [red, green, blue, alpha] in pixels {
+        if alpha < 128 {
+            continue;
+        }
+        let rgb = [red, green, blue].map(|part| f32::from(part) / 255.0);
+        let (value, saturation, _) = hsv(rgb);
+        // Piksel yang pekat dan tidak gelap paling berpengaruh.
+        let weight = saturation * saturation * value;
+        for part in 0..3 {
+            vivid[part] += rgb[part] * weight;
+            plain[part] += rgb[part];
+        }
+        vivid_weight += weight;
+        count += 1.0;
+    }
+    if count == 0.0 {
+        return hex(0x6B74A8);
+    }
+    let base = if vivid_weight > 0.02 * count {
+        vivid.map(|part| part / vivid_weight)
+    } else {
+        plain.map(|part| part / count)
+    };
+    let (value, saturation, hue) = hsv(base);
+    let saturation = if saturation > 0.12 { saturation.clamp(0.45, 0.85) } else { 0.18 };
+    let hue = if saturation <= 0.18 { 0.64 } else { hue };
+    rgb_of(hue, saturation, value.clamp(0.55, 0.92)).map(|part| (part * 255.0).round() as u8)
+}
+
+/// Kecerahan, kepekatan, dan rona (0 sampai 1) dari warna RGB 0 sampai 1.
+fn hsv([red, green, blue]: [f32; 3]) -> (f32, f32, f32) {
+    let max = red.max(green).max(blue);
+    let min = red.min(green).min(blue);
+    let range = max - min;
+    let saturation = if max > 0.0 { range / max } else { 0.0 };
+    let hue = if range <= f32::EPSILON {
+        0.0
+    } else if max == red {
+        ((green - blue) / range).rem_euclid(6.0) / 6.0
+    } else if max == green {
+        ((blue - red) / range + 2.0) / 6.0
+    } else {
+        ((red - green) / range + 4.0) / 6.0
+    };
+    (max, saturation, hue)
+}
+
+/// Kebalikan [`hsv`].
+fn rgb_of(hue: f32, saturation: f32, value: f32) -> [f32; 3] {
+    let sector = (hue.rem_euclid(1.0) * 6.0).min(5.999);
+    let chroma = value * saturation;
+    let second = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
+    let low = value - chroma;
+    let [red, green, blue] = match sector as u8 {
+        0 => [chroma, second, 0.0],
+        1 => [second, chroma, 0.0],
+        2 => [0.0, chroma, second],
+        3 => [0.0, second, chroma],
+        4 => [second, 0.0, chroma],
+        _ => [chroma, 0.0, second],
+    };
+    [red + low, green + low, blue + low]
+}
+
 /// Satu bagian warna sRGB menjadi terang linear, 0 sampai 1.
 fn linear(part: u8) -> f32 {
     let value = f32::from(part) / 255.0;
@@ -661,6 +735,24 @@ mod tests {
         assert_eq!(from.mix(to, 1.0), to);
         assert_eq!(from.mix(to, 0.5).accent, mix(from.accent, to.accent, 0.5));
         assert_eq!(mix([0; 3], [200; 3], 0.5), [100; 3]);
+    }
+
+    #[test]
+    fn the_main_color_is_vivid_and_bright() {
+        assert_eq!(main_color([]), hex(0x6B74A8), "gambar tanpa piksel");
+        assert_eq!(main_color([[255, 0, 0, 0]; 9]), hex(0x6B74A8), "gambar tembus pandang");
+        let dark_red = main_color([[90, 10, 20, 255]; 9]);
+        assert!(dark_red[0] >= 140 && dark_red[0] > dark_red[1] + 60, "{dark_red:?}");
+        let gray = main_color([[30, 30, 30, 255]; 9]);
+        assert!(gray[2] > gray[0] && gray[2] >= 120, "{gray:?}");
+        // Sedikit warna pekat di antara abu-abu tetap terlihat.
+        let mixed = main_color((0..24).map(|index| if index < 6 { [20, 200, 60, 255] } else { [90, 90, 90, 255] }));
+        assert!(mixed[1] > mixed[0] + 60 && mixed[1] > mixed[2] + 60, "{mixed:?}");
+
+        for hue in [0.0, 0.2, 0.5, 0.8] {
+            let (value, saturation, again) = hsv(rgb_of(hue, 0.7, 0.8));
+            assert!((value - 0.8).abs() < 1e-4 && (saturation - 0.7).abs() < 1e-4 && (again - hue).abs() < 1e-4);
+        }
     }
 
     #[test]

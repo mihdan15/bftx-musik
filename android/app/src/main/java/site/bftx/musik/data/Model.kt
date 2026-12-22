@@ -65,10 +65,54 @@ fun songLink(id: String): String = "https://music.youtube.com/watch?v=$id"
 /** Satu baris lirik. [ms] waktu mulai baris, kosong untuk lirik tanpa waktu. */
 data class LyricLine(val ms: Long?, val text: String)
 
-/** Lirik: [kind] `synced`, `plain`, atau `instrumental`. [source] `lrclib` atau `youtube`. */
-data class Lyrics(val kind: String, val lines: List<LyricLine>, val source: String, val credit: String?) {
+/**
+ * Lirik: [kind] `synced`, `plain`, atau `instrumental`. [source] `lrclib` atau `youtube`. [foreign]
+ * benar kalau ada baris yang bisa diberi bacaan Latin.
+ */
+data class Lyrics(
+    val kind: String,
+    val lines: List<LyricLine>,
+    val source: String,
+    val credit: String?,
+    val foreign: Boolean = false,
+) {
     val synced: Boolean get() = kind == "synced"
 }
+
+/** Terjemahan tiap baris lirik. Baris yang tidak perlu diterjemahkan null. [from] nama bahasa aslinya, kalau dikenal. */
+data class Translation(val from: String?, val lines: List<String?>) {
+    /** Tidak ada baris yang perlu diterjemahkan. */
+    val isEmpty: Boolean get() = lines.all { it == null }
+}
+
+/** Satu suasana atau jenis musik di halaman Jelajahi. [params] penanda halamannya, [color] warna `0xAARRGGBB`. */
+data class Mood(val title: String, val params: String, val color: Long)
+
+data class Explore(val moods: List<Mood>, val shelves: List<Shelf>)
+
+data class Language(val code: String, val name: String)
+
+/** Setelan equalizer siap pakai. [gains] dalam dB, satu per pita. */
+data class Preset(val name: String, val gains: List<Float>)
+
+/** Pilihan dan angka tetap dari mesin. */
+data class Catalog(
+    val languages: List<Language>,
+    /** Frekuensi tiap pita equalizer dalam Hz. */
+    val bands: List<Float>,
+    val presets: List<Preset>,
+    /** Penguatan terbesar tiap pita dalam dB. */
+    val maxGain: Float,
+    val version: String,
+    /** Halaman unduhan. */
+    val website: String,
+) {
+    /** Nama bahasa untuk [code], atau bahasa pertama kalau kodenya tidak dikenal. */
+    fun language(code: String): String = (languages.firstOrNull { it.code == code } ?: languages.first()).name
+}
+
+/** Versi terbaru di GitHub. [newer] benar kalau lebih baru daripada aplikasi ini. */
+data class Latest(val version: String, val newer: Boolean)
 
 data class Account(val name: String, val handle: String?, val photo: String?)
 
@@ -188,7 +232,46 @@ object Json {
             val line = list.optJSONObject(index) ?: return@mapNotNull null
             LyricLine(if (line.isNull("ms")) null else line.optLong("ms"), line.optString("text"))
         }
-        return Lyrics(o.optString("kind"), lines, o.optString("source"), str(o, "credit"))
+        return Lyrics(o.optString("kind"), lines, o.optString("source"), str(o, "credit"), o.optBoolean("foreign"))
+    }
+
+    /** Daftar teks yang sebagian barisnya bisa null. */
+    fun texts(a: JSONArray): List<String?> = (0 until a.length()).map { if (a.isNull(it)) null else a.optString(it) }
+
+    fun translation(o: JSONObject): Translation =
+        Translation(str(o, "from"), texts(o.optJSONArray("lines") ?: JSONArray()))
+
+    fun moodJson(m: Mood): JSONObject =
+        JSONObject().put("title", m.title).put("params", m.params).put("color", m.color)
+
+    fun explore(o: JSONObject): Explore {
+        val moods = o.optJSONArray("moods") ?: JSONArray()
+        return Explore(
+            moods = (0 until moods.length()).mapNotNull { index ->
+                val mood = moods.optJSONObject(index) ?: return@mapNotNull null
+                Mood(str(mood, "title") ?: return@mapNotNull null, str(mood, "params") ?: return@mapNotNull null, mood.optLong("color"))
+            },
+            shelves = shelves(o.optJSONArray("shelves")),
+        )
+    }
+
+    fun floats(a: JSONArray): List<Float> = (0 until a.length()).map { a.optDouble(it, 0.0).toFloat() }
+
+    fun catalog(o: JSONObject): Catalog {
+        val languages = o.getJSONArray("languages")
+        val presets = o.getJSONArray("presets")
+        return Catalog(
+            languages = (0 until languages.length()).map { index ->
+                languages.getJSONObject(index).let { Language(it.getString("code"), it.getString("name")) }
+            },
+            bands = floats(o.getJSONArray("bands")),
+            presets = (0 until presets.length()).map { index ->
+                presets.getJSONObject(index).let { Preset(it.getString("name"), floats(it.getJSONArray("gains"))) }
+            },
+            maxGain = o.getDouble("maxGain").toFloat(),
+            version = o.getString("version"),
+            website = o.getString("website"),
+        )
     }
 
     fun account(o: JSONObject): Account = Account(str(o, "name") ?: "", str(o, "handle"), str(o, "photo"))

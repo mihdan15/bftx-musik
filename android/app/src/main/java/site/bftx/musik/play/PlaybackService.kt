@@ -1,6 +1,7 @@
 package site.bftx.musik.play
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -16,7 +17,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -32,6 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -55,6 +62,14 @@ class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store get() = MusikApp.instance.store
 
+    private val equalizer = Penyama(Repo.catalog.bands.toFloatArray())
+
+    /** Pengali suara lagu yang sedang diputar supaya sama kerasnya dengan lagu lain. */
+    private var damping = 1f
+
+    /** Penguatan terbesar equalizer yang sedang terdengar. */
+    private var peak = 1f
+
     /** Lagu terakhir yang lagu serupanya sudah diminta. */
     private var radioFor: String? = null
 
@@ -71,7 +86,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val upstream = OkHttpDataSource.Factory(Net.media).setUserAgent(MusikApp.instance.userAgent)
         val data = ResolvingDataSource.Factory(upstream, SongResolver())
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this, EqualizedRenderers(this, equalizer))
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(data))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
@@ -82,6 +97,8 @@ class PlaybackService : MediaSessionService() {
             .build()
         player.addListener(listener)
         restoreSession()
+        equalizer.set(store.settings.value.appliedGains(Repo.catalog.bands.size))
+        peak = equalizer.peak
         Streams.onResolved = { stream -> main.post { applyLoudness(stream.id) } }
 
         val open = PendingIntent.getActivity(
@@ -94,7 +111,12 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(R.drawable.ic_notif) },
         )
-        scope.launch { store.settings.collect { applyLoudness(player.currentMediaItem?.mediaId) } }
+        scope.launch { store.settings.map { it.normalize }.distinctUntilChanged().collect { applyLoudness(player.currentMediaItem?.mediaId) } }
+        scope.launch {
+            store.settings.map { it.appliedGains(Repo.catalog.bands.size).toList() }.distinctUntilChanged().drop(1).collect {
+                applyGains(it.toFloatArray())
+            }
+        }
         // Selama lagu berjalan, posisinya di sesi terakhir diperbarui tiap beberapa detik.
         scope.launch {
             while (isActive) {
@@ -118,7 +140,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         saveSession()
-        main.removeCallbacks(sleepCheck)
+        main.removeCallbacksAndMessages(null)
         SleepTimer.current.value = null
         Streams.onResolved = null
         scope.cancel()
@@ -234,7 +256,26 @@ class PlaybackService : MediaSessionService() {
     private fun applyLoudness(id: String?) {
         if (id == null || id != player.currentMediaItem?.mediaId) return
         val db = Streams.known(id)?.loudness ?: return
-        player.volume = if (store.settings.value.normalize && db > 0) 10.0.pow(-db / 20).toFloat() else 1f
+        damping = if (store.settings.value.normalize && db > 0) 10.0.pow(-db / 20).toFloat() else 1f
+        applyVolume()
+    }
+
+    /**
+     * Equalizer sudah memelankan suara sebesar puncaknya supaya tidak pecah. Peredaman lagu yang
+     * nyaring hanya menambah kekurangannya, jadi lagunya tidak dipelankan dua kali.
+     */
+    private fun applyVolume() {
+        player.volume = (damping * peak).coerceAtMost(1f)
+    }
+
+    /** Suara yang sudah diolah masih menunggu di penyangga, jadi volumenya menyusul sesaat kemudian. */
+    private fun applyGains(gains: FloatArray) {
+        equalizer.set(gains)
+        val next = equalizer.peak
+        main.postDelayed({
+            peak = next
+            applyVolume()
+        }, BUFFERED_MS)
     }
 
     /** Begitu lagu terakhir di antrean mulai, lagu serupa dari radio YouTube Music ditambahkan. */
@@ -394,6 +435,9 @@ class PlaybackService : MediaSessionService() {
     companion object {
         /** Selama lagu berjalan, posisinya di sesi terakhir diperbarui sesering ini. */
         private const val SESSION_EVERY_MS = 20_000L
+
+        /** Kira-kira lamanya suara menunggu di penyangga sebelum terdengar. */
+        private const val BUFFERED_MS = 300L
     }
 
     private fun handleError(error: PlaybackException) {
@@ -443,4 +487,18 @@ class PlaybackService : MediaSessionService() {
             else -> "Lagu berhenti sebelum selesai."
         }
     }
+}
+
+/** Pemutar Media3 biasa, dengan [equalizer] di jalur suaranya. */
+@UnstableApi
+private class EqualizedRenderers(context: Context, private val equalizer: Penyama) : DefaultRenderersFactory(context) {
+    override fun buildAudioSink(
+        context: Context,
+        enableFloatOutput: Boolean,
+        enableAudioOutputPlaybackParams: Boolean,
+    ): AudioSink = DefaultAudioSink.Builder(context)
+        .setEnableFloatOutput(enableFloatOutput)
+        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+        .setAudioProcessors(arrayOf(equalizer))
+        .build()
 }

@@ -32,6 +32,12 @@ object Gerak {
 
     /** Warna atau sorotan yang berpindah. */
     const val WARNA = 180
+
+    /** Lembar Pengaturan yang naik dari bawah. */
+    const val LEMBAR = 280
+
+    /** Warna seluruh aplikasi yang berganti tema. */
+    const val TEMA = 350
 }
 
 /** Tanda hati yang membesar sesaat setiap kali disukai atau batal disukai. */

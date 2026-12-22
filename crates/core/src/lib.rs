@@ -5,7 +5,6 @@
 pub mod account;
 #[cfg(feature = "playback")]
 pub mod decode;
-#[cfg(feature = "playback")]
 pub mod equalizer;
 pub mod error;
 pub mod hls;

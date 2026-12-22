@@ -1,5 +1,8 @@
 package site.bftx.musik.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,12 +23,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,7 +42,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -104,7 +113,7 @@ fun Busy(text: String, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        CircularProgressIndicator(color = Warna.Pink, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+        CircularProgressIndicator(color = Warna.Aksen, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
         Spacer(Modifier.height(12.dp))
         Text(text, style = Gaya.Biasa, textAlign = TextAlign.Center)
     }
@@ -147,7 +156,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 fun SectionNote(text: String, busy: Boolean = false) {
     Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (busy) {
-            CircularProgressIndicator(color = Warna.Pink, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+            CircularProgressIndicator(color = Warna.Aksen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(10.dp))
         }
         Text(text, style = Gaya.Biasa)
@@ -168,20 +177,114 @@ fun Pill(
     val shape = RoundedCornerShape(50)
     val base = modifier.height(40.dp).clip(shape)
     val styled = when (look) {
-        PillLook.Primary -> base.background(Warna.Pink)
+        PillLook.Primary -> base.background(Warna.Aksen)
         PillLook.Outline -> base.border(1.dp, Warna.Samar, shape)
         PillLook.Quiet -> base.background(Warna.Permukaan)
     }
+    val ink = if (look == PillLook.Primary) Warna.DiAksen else Warna.Teks
     Row(
         styled.clickable(onClick = onClick).semantics { contentDescription = description }.padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
         }
-        Text(label, style = gaya(14.sp, FontWeight.SemiBold, if (look == PillLook.Primary) Color.White else Warna.Teks))
+        Text(label, style = gaya(14.sp, FontWeight.SemiBold, ink), maxLines = 1)
     }
+}
+
+enum class ChipState {
+    OFF,
+
+    /** Menyala, tetapi isinya masih dimuat. */
+    BUSY,
+    ON,
+
+    /** Menyala, tetapi isinya gagal dimuat. */
+    FAILED,
+}
+
+/**
+ * Sakelar kecil berbentuk lonjong. [single] untuk salah satu dari beberapa pilihan, yang tidak bisa
+ * dimatikan dengan mengetuknya lagi.
+ */
+@Composable
+fun Chip(label: String, state: ChipState, description: String = label, single: Boolean = false, onClick: () -> Unit) {
+    val on = state == ChipState.ON || state == ChipState.BUSY
+    val shape = RoundedCornerShape(50)
+    val back by animateColorAsState(if (on) Warna.Aksen else Warna.Kuat.copy(alpha = 0.09f), tween(Gerak.WARNA), label = "latar chip")
+    val ink = when (state) {
+        ChipState.OFF -> Warna.Kuat.copy(alpha = 0.82f)
+        ChipState.FAILED -> Warna.Peringatan
+        else -> Warna.DiAksen
+    }
+    val touch = if (single) {
+        Modifier.selectable(selected = on, role = Role.RadioButton, onClick = onClick)
+    } else {
+        Modifier.toggleable(value = state != ChipState.OFF, role = Role.Switch) { onClick() }
+    }
+    Box(
+        Modifier
+            .height(34.dp)
+            .clip(shape)
+            .background(back)
+            .then(if (state == ChipState.FAILED) Modifier.border(1.dp, ink.copy(alpha = 0.7f), shape) else Modifier)
+            .then(touch)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 15.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Selagi memuat tulisannya tetap di tempat, jadi lebar chipnya tidak berubah.
+        val busy = state == ChipState.BUSY
+        Text(label, style = gaya(13.5.sp, FontWeight.SemiBold, if (busy) ink.copy(alpha = 0.4f) else ink), maxLines = 1)
+        if (busy) CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+    }
+}
+
+/** Logo BFTX Musik dengan warna aksen. */
+@Composable
+fun Logo(side: Dp) {
+    Box(
+        Modifier.size(side).clip(RoundedCornerShape(side * 0.3f)).background(Warna.Aksen),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Ikon.Putar, contentDescription = null, tint = Warna.DiAksen, modifier = Modifier.size(side * 0.66f))
+    }
+}
+
+/** Tombol gerigi di kanan atas halaman utama. */
+@Composable
+fun SettingsButton(vm: AppVm, modifier: Modifier = Modifier) {
+    IconButton(onClick = { vm.openSettings() }, modifier = modifier) {
+        Icon(Ikon.Pengaturan, contentDescription = "Pengaturan", tint = Warna.Redup)
+    }
+}
+
+/** Judul halaman utama dengan tombol Pengaturan di kanannya. */
+@Composable
+fun RootTitle(vm: AppVm, title: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = Gaya.Judul, modifier = Modifier.weight(1f))
+        SettingsButton(vm)
+    }
+}
+
+/** Menggulung [list] ke atas setiap kali tab yang sedang terbuka diketuk lagi. */
+@Composable
+fun TopOnTap(vm: AppVm, list: LazyListState) {
+    var seen by remember { mutableIntStateOf(vm.tapped) }
+    LaunchedEffect(vm.tapped) {
+        if (seen != vm.tapped) {
+            seen = vm.tapped
+            list.animateScrollToItem(0)
+        }
+    }
+}
+
+/** Membuka [url] di peramban. */
+fun openUrl(context: Context, url: String) {
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
 }
 
 /**
@@ -204,7 +307,7 @@ fun SongRow(
     var menu by remember { mutableStateOf(false) }
     // Sorotan lagu yang diputar berpindah perlahan dari baris ke baris.
     val back by animateColorAsState(
-        if (current) Warna.Pink.copy(alpha = 0.12f) else Color.Transparent,
+        if (current) Warna.Aksen.copy(alpha = 0.12f) else Color.Transparent,
         tween(Gerak.WARNA),
         label = "sorotan baris",
     )
@@ -223,7 +326,7 @@ fun SongRow(
         if (number != null) {
             Text(
                 "$number",
-                style = Gaya.Waktu.copy(color = if (current) Warna.Aksen else Warna.Samar),
+                style = Gaya.Waktu.copy(color = if (current) Warna.AksenTeks else Warna.Samar),
                 textAlign = TextAlign.Center,
                 modifier = Modifier.width(32.dp),
             )
@@ -234,7 +337,7 @@ fun SongRow(
         Column(Modifier.weight(1f)) {
             Text(
                 song.title,
-                style = Gaya.Utama.copy(color = if (current) Warna.Aksen else Warna.Teks),
+                style = Gaya.Utama.copy(color = if (current) Warna.AksenTeks else Warna.Teks),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -245,7 +348,7 @@ fun SongRow(
             HeartIcon(
                 liked = liked,
                 description = if (liked) "Batal menyukai ${song.title}" else "Sukai ${song.title}",
-                tint = if (liked) Warna.Pink else Warna.Samar,
+                tint = if (liked) Warna.Aksen else Warna.Samar,
                 size = 20.dp,
             )
         }
@@ -347,12 +450,12 @@ fun CoverCard(
                         .padding(8.dp)
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Warna.Pink)
+                        .background(Warna.Aksen)
                         .clickable(onClick = onPlay)
                         .semantics { contentDescription = "Putar $title" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Ikon.Putar, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Ikon.Putar, contentDescription = null, tint = Warna.DiAksen, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -388,7 +491,7 @@ fun VideoCard(song: Song, current: Boolean, onClick: () -> Unit, onLongClick: ((
         Spacer(Modifier.height(8.dp))
         Text(
             song.title,
-            style = gaya(14.sp, FontWeight.SemiBold, if (current) Warna.Aksen else Warna.Teks),
+            style = gaya(14.sp, FontWeight.SemiBold, if (current) Warna.AksenTeks else Warna.Teks),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )

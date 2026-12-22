@@ -130,7 +130,7 @@ class ModelTest {
 
     @Test
     fun iconsParse() {
-        assertEquals(29, Ikon.all.size)
+        assertEquals(38, Ikon.all.size)
         assert(Ikon.all.all { it.root.size > 0 })
     }
 

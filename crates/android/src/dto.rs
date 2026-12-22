@@ -9,12 +9,24 @@
 //! - Rak: `{"title", "cards"}`
 //! - Halaman: `{"kind", "id", "title", "subtitle", "thumb", "songs", "shelves"}`
 //! - Lirik: `{"kind": "synced" | "plain" | "instrumental", "lines": [{"ms", "text"}],
-//!   "source": "lrclib" | "youtube", "credit"}`
+//!   "source": "lrclib" | "youtube", "credit", "foreign"}`. `foreign` benar
+//!   kalau ada baris yang bisa diberi bacaan Latin.
+//! - Terjemahan: `{"from": bahasa asalnya | null, "lines": [teks | null]}`.
+//!   Bacaan Latin hanya daftar barisnya.
+//! - Suasana: `{"title", "params", "color"}`
+//! - Jelajahi: `{"moods": [suasana], "shelves": [rak]}`
+//! - Warna: satu bilangan `0xAARRGGBB`.
+//! - Tema: semua warna [`Palette`], ditambah `picture` untuk isi di atas
+//!   gambar, atau null kalau warnanya sama saja.
 
+use bftx_musik_core::equalizer::{BANDS, MAX_GAIN, PRESETS};
 use bftx_musik_core::lyrics::{Found, Lyrics, Source};
 use bftx_musik_core::model::{
-    Account, AccountLibrary, Card, Link, Named, Page, Resolved, Shelf, Song, Target, is_video_id,
+    Account, AccountLibrary, Card, Explore, Link, Mood, Named, Page, Resolved, Shelf, Song, Target, is_video_id,
 };
+use bftx_musik_core::palette::{self, ACCENTS, Palette, Rgb, THEMES};
+use bftx_musik_core::translate::{self, LANGUAGES, Translation};
+use bftx_musik_core::update;
 use serde_json::{Value, json};
 
 pub fn song(song: &Song) -> Value {
@@ -67,6 +79,25 @@ pub fn shelf(shelf: &Shelf) -> Value {
     json!({ "title": shelf.title, "cards": cards })
 }
 
+pub fn shelves(list: &[Shelf]) -> Value {
+    json!(list.iter().map(shelf).collect::<Vec<_>>())
+}
+
+pub fn explore(explore: &Explore) -> Value {
+    let moods: Vec<Value> = explore
+        .moods
+        .iter()
+        .map(|mood| json!({ "title": mood.title, "params": mood.params, "color": color(mood.color) }))
+        .collect();
+    json!({ "moods": moods, "shelves": shelves(&explore.shelves) })
+}
+
+/// Suasana dari JSON Kotlin.
+pub fn mood_from(value: &Value) -> Option<Mood> {
+    let text = |name: &str| value.get(name)?.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+    Some(Mood { title: text("title")?, params: text("params")?, color: value.get("color").and_then(rgb_from)? })
+}
+
 pub fn page(page: &Page) -> Value {
     let (kind, id) = target(&page.target);
     json!({
@@ -76,7 +107,7 @@ pub fn page(page: &Page) -> Value {
         "subtitle": page.subtitle,
         "thumb": page.thumbnail,
         "songs": songs(&page.songs),
-        "shelves": page.shelves.iter().map(shelf).collect::<Vec<_>>(),
+        "shelves": shelves(&page.shelves),
     })
 }
 
@@ -95,7 +126,105 @@ pub fn lyrics(found: &Found) -> Value {
         Source::Lrclib => ("lrclib", None),
         Source::YouTube { credit } => ("youtube", credit.as_deref()),
     };
-    json!({ "kind": kind, "lines": lines, "source": source, "credit": credit })
+    let foreign = found.lyrics.texts().iter().any(|line| translate::needs_latin(line));
+    json!({ "kind": kind, "lines": lines, "source": source, "credit": credit, "foreign": foreign })
+}
+
+/// Bahasa asalnya dikirim sebagai nama yang bisa ditampilkan. Kosong kalau
+/// bahasanya tidak ada di daftar.
+pub fn translation(found: &Translation) -> Value {
+    json!({ "from": translate::language_name(&found.from), "lines": found.lines })
+}
+
+/// Pilihan yang tetap selama aplikasi berjalan.
+pub fn catalog() -> Value {
+    json!({
+        "languages": LANGUAGES.map(|(code, name)| json!({ "code": code, "name": name })),
+        "bands": BANDS,
+        "presets": PRESETS.map(|(name, gains)| json!({ "name": name, "gains": gains })),
+        "maxGain": MAX_GAIN,
+        "version": update::RUNNING,
+        "website": update::WEBSITE,
+    })
+}
+
+/// Warna sebagai satu bilangan `0xAARRGGBB`, tanpa tembus pandang.
+pub fn color([red, green, blue]: Rgb) -> u32 {
+    u32::from_be_bytes([0xFF, red, green, blue])
+}
+
+fn rgb_from(value: &Value) -> Option<Rgb> {
+    let [_, red, green, blue] = u32::try_from(value.as_u64()?).ok()?.to_be_bytes();
+    Some([red, green, blue])
+}
+
+/// Piksel gambar dari daftar bilangan `0xAARRGGBB`, jadi RGBA.
+pub fn pixels_from(value: &Value) -> Option<Vec<[u8; 4]>> {
+    let pixel = |value: &Value| {
+        let [alpha, red, green, blue] = u32::try_from(value.as_u64()?).ok()?.to_be_bytes();
+        Some([red, green, blue, alpha])
+    };
+    value.get("pixels")?.as_array()?.iter().map(pixel).collect()
+}
+
+/// Tema, aksen, dan warna sampul yang sedang dipakai.
+pub struct Look {
+    pub theme: String,
+    pub accent: Option<String>,
+    pub cover: Option<Rgb>,
+}
+
+/// Isian yang tidak ada atau tidak dikenal memberi pilihan bawaan.
+pub fn look_from(value: &Value) -> Look {
+    let text = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
+    Look {
+        theme: text("theme").unwrap_or_else(|| palette::DEFAULT.to_owned()),
+        accent: text("accent"),
+        cover: value.get("cover").and_then(rgb_from),
+    }
+}
+
+pub fn palette(palette: &Palette) -> Value {
+    let mut value = colors(palette);
+    let over = palette.over_picture();
+    value["picture"] = if over == *palette { Value::Null } else { colors(&over) };
+    value
+}
+
+fn colors(palette: &Palette) -> Value {
+    json!({
+        "dark": palette.dark,
+        "accent": color(palette.accent),
+        "onAccent": color(palette.on_accent),
+        "accentText": color(palette.accent_text),
+        "bg": color(palette.bg),
+        "panel": color(palette.panel),
+        "surface": color(palette.surface),
+        "surfaceHigh": color(palette.surface_high),
+        "line": color(palette.line),
+        "strong": color(palette.strong),
+        "text": color(palette.text),
+        "muted": color(palette.muted),
+        "faint": color(palette.faint),
+        "warn": color(palette.warn),
+        "shade": color(palette.shade),
+    })
+}
+
+/// Semua tema dengan warnanya untuk aksen dan sampul sekarang, dan pilihan
+/// aksen untuk tema yang dipakai. Aksen pertama bawaan temanya, tanpa `id`.
+pub fn themes(look: &Look) -> Value {
+    let accent = look.accent.as_deref();
+    let themes = THEMES.map(|theme| {
+        let colors = palette::resolve(theme.id, accent, look.cover);
+        json!({ "id": theme.id, "name": theme.name, "palette": palette(&colors) })
+    });
+    let own = palette::resolve(&look.theme, None, look.cover);
+    let mut accents = vec![json!({ "id": null, "name": "Bawaan tema", "color": color(own.accent) })];
+    accents.extend(ACCENTS.map(
+        |accent| json!({ "id": accent.id, "name": accent.name, "color": color(own.with_accent(accent.color).accent) }),
+    ));
+    json!({ "themes": themes, "accents": accents })
 }
 
 pub fn account(account: &Account) -> Value {
@@ -236,6 +365,35 @@ mod tests {
         let plain = lyrics(&Found { lyrics: Lyrics::Plain(vec!["a".to_owned()]), source: Source::Lrclib });
         assert!(plain["lines"][0]["ms"].is_null());
         assert!(plain["credit"].is_null());
+        assert_eq!(plain["foreign"], false);
+        let kana = lyrics(&Found { lyrics: Lyrics::Plain(vec!["あ".to_owned()]), source: Source::Lrclib });
+        assert_eq!(kana["foreign"], true);
+    }
+
+    #[test]
+    fn translations_name_their_language() {
+        let found = Translation { from: "ja".to_owned(), lines: vec![None, Some("satu".to_owned())] };
+        assert_eq!(translation(&found), json!({ "from": "Jepang", "lines": [null, "satu"] }));
+        let odd = Translation { from: "tlh".to_owned(), lines: Vec::new() };
+        assert!(translation(&odd)["from"].is_null());
+    }
+
+    #[test]
+    fn moods_round_trip() {
+        let mood = Mood { title: "Santai".to_owned(), params: "abc%3D".to_owned(), color: [18, 52, 86] };
+        let value = explore(&Explore { moods: vec![mood.clone()], shelves: Vec::new() });
+        assert_eq!(value["moods"][0]["color"], 0xFF12_3456_u32);
+        assert_eq!(mood_from(&value["moods"][0]), Some(mood));
+        assert_eq!(mood_from(&json!({ "title": "Santai", "params": "", "color": 0 })), None);
+    }
+
+    #[test]
+    fn colours_are_single_numbers() {
+        assert_eq!(rgb_from(&json!(color([1, 2, 3]))), Some([1, 2, 3]));
+        assert_eq!(rgb_from(&json!(-1)), None);
+        let pixels = pixels_from(&json!({ "pixels": [0xFF01_0203_u32, 0x0004_0506_u32] }));
+        assert_eq!(pixels, Some(vec![[1, 2, 3, 0xFF], [4, 5, 6, 0]]));
+        assert_eq!(pixels_from(&json!({ "pixels": [1, "x"] })), None);
     }
 
     #[test]

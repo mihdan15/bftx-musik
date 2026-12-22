@@ -334,7 +334,7 @@ fn failed<T>(detail: &str) -> Load<T> {
 /// ditampilkan di atas lirik.
 fn translated<T>(outcome: Result<T, Error>) -> Load<T> {
     let detail = match &outcome {
-        Err(Error::Status { code: 429, .. }) => {
+        Err(Error::Status { code: 403 | 429 | 503, .. }) => {
             "Google Terjemahan sedang menolak permintaan. Coba lagi beberapa menit lagi."
         }
         Err(Error::Network(_)) | Ok(_) => return loaded(outcome),

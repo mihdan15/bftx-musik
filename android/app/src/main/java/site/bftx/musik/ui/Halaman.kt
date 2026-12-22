@@ -17,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,7 +34,7 @@ fun PageScreen(vm: AppVm, screen: Screen.OfPage, actions: Actions, library: Loca
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { vm.back() }) {
-                Icon(Ikon.Kembali, contentDescription = "Kembali", tint = Color.White)
+                Icon(Ikon.Kembali, contentDescription = "Kembali", tint = Warna.Kuat)
             }
             Text(screen.title, style = Gaya.Utama, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

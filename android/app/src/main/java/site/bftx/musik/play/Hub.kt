@@ -131,6 +131,9 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
 
     fun seekTo(positionMs: Long) = withController { c -> c.seekTo(positionMs.coerceAtLeast(0)) }
 
+    /** Posisi lagu saat ini juga. Posisi di [state] hanya diperbarui dua kali sedetik. */
+    fun positionMs(): Long = controller?.currentPosition?.coerceAtLeast(0) ?: _state.value.positionMs
+
     /** Memutar lagu ke-[position] dalam urutan putar antrean sekarang. */
     fun jumpTo(position: Int) {
         val item = _state.value.items.getOrNull(position) ?: return

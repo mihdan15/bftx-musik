@@ -48,6 +48,56 @@ object Repo {
         if (value == JSONObject.NULL) null else Json.lyrics(obj(value))
     }
 
+    /** Suasana, rilis baru, dan tangga lagu dari halaman jelajah YouTube Music. */
+    suspend fun explore(): Explore = io { Json.explore(obj(engineCall("explore"))) }
+
+    /** Rak-rak satu suasana atau jenis musik. */
+    suspend fun mood(mood: Mood): List<Shelf> = io { Json.shelves(array(engineCall("mood", Json.moodJson(mood)))) }
+
+    /** Terjemahan baris-baris lirik ke bahasa [to], dari Google Terjemahan. */
+    suspend fun translate(lines: List<String>, to: String): Translation = io {
+        Json.translation(obj(engineCall("translate", JSONObject().put("lines", JSONArray(lines)).put("to", to))))
+    }
+
+    /** Bacaan Latin baris-baris lirik. Null untuk baris yang sudah berhuruf Latin. */
+    suspend fun latin(lines: List<String>): List<String?> = io {
+        Json.texts(array(engineCall("latin", JSONObject().put("lines", JSONArray(lines)))))
+    }
+
+    /** Versi terbaru di GitHub. */
+    suspend fun latest(): Latest = io {
+        val found = obj(engineCall("latest"))
+        Latest(found.getString("version"), found.getBoolean("newer"))
+    }
+
+    // Yang di bawah ini hanya menghitung di mesin, jadi boleh dipanggil di utas tampilan.
+
+    /** Benar kalau [version] lebih baru daripada aplikasi ini. */
+    fun isNewer(version: String): Boolean = engineCall("newer", JSONObject().put("version", version)) == true
+
+    /** Pilihan dan angka tetap dari mesin. */
+    val catalog: Catalog by lazy { Json.catalog(obj(engineCall("catalog"))) }
+
+    private fun look(theme: String, accent: String?, cover: Long?): JSONObject = JSONObject()
+        .put("theme", theme)
+        .put("accent", accent ?: JSONObject.NULL)
+        .put("cover", cover ?: JSONObject.NULL)
+
+    /** Warna tema [theme] dengan aksen [accent]. [cover] warna utama sampul lagu yang diputar. */
+    fun palet(theme: String, accent: String?, cover: Long?): Palet =
+        PaletJson.palet(obj(engineCall("palette", look(theme, accent, cover))))
+
+    /** Semua tema dan aksen yang bisa dipilih, dengan warnanya. */
+    fun looks(theme: String, accent: String?, cover: Long?): Looks =
+        PaletJson.looks(obj(engineCall("themes", look(theme, accent, cover))))
+
+    /** Warna yang paling menonjol di antara [pixels], piksel `0xAARRGGBB` sebuah sampul kecil. */
+    fun coverColor(pixels: IntArray): Long {
+        val list = JSONArray()
+        for (pixel in pixels) list.put(pixel.toLong() and 0xFFFFFFFFL)
+        return (engineCall("cover_color", JSONObject().put("pixels", list)) as Number).toLong()
+    }
+
     /** Alamat audio sebuah lagu. Menunggu jaringan di utas pemanggil. */
     fun streamBlocking(id: String): Stream = Json.stream(obj(engineCall("resolve", JSONObject().put("id", id))))
 

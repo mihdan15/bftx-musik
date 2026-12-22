@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.bftx.musik.data.Link
 
-const val EMPTY_SEARCH = "Ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu tekan Enter."
+const val EMPTY_SEARCH = "Ketik judul lagu, album, atau nama penyanyi di kolom cari, lalu ketuk tombol cari di papan ketik."
 
 /** Lagu yang tampil di hasil cari sebelum diminta tampil semua. */
 private const val SONGS_SHOWN = 5
@@ -76,38 +76,45 @@ fun SearchScreen(vm: AppVm, actions: Actions) {
     val library by vm.store.library.collectAsStateWithLifecycle()
     var focused by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = vm.query,
-            onValueChange = { vm.typed(it) },
-            placeholder = { Text("Cari lagu, album, atau penyanyi", style = Gaya.Biasa.copy(color = Warna.Samar)) },
-            singleLine = true,
-            leadingIcon = { Icon(Ikon.Cari, contentDescription = null, tint = Warna.Redup) },
-            trailingIcon = {
-                if (vm.query.isNotEmpty()) {
-                    IconButton(onClick = { vm.typed("") }) {
-                        Icon(Ikon.Tutup, contentDescription = "Kosongkan kolom cari", tint = Warna.Redup)
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = vm.query,
+                onValueChange = { vm.typed(it) },
+                placeholder = {
+                    Text(
+                        "Cari lagu, album, atau penyanyi",
+                        style = Gaya.Biasa.copy(color = Warna.Samar),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                singleLine = true,
+                leadingIcon = { Icon(Ikon.Cari, contentDescription = null, tint = Warna.Redup) },
+                trailingIcon = {
+                    if (vm.query.isNotEmpty()) {
+                        IconButton(onClick = { vm.typed("") }) {
+                            Icon(Ikon.Tutup, contentDescription = "Kosongkan kolom cari", tint = Warna.Redup)
+                        }
                     }
-                }
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = {
-                vm.runSearch(vm.query)
-                focus.clearFocus()
-            }),
-            textStyle = Gaya.Utama.copy(color = Warna.Teks),
-            shape = RoundedCornerShape(50),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Warna.Aksen,
-                unfocusedBorderColor = Warna.Garis,
-                cursorColor = Warna.Pink,
-                focusedContainerColor = Warna.Permukaan,
-                unfocusedContainerColor = Warna.Permukaan,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
-                .onFocusChanged { focused = it.isFocused },
-        )
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    vm.runSearch(vm.query)
+                    focus.clearFocus()
+                }),
+                textStyle = Gaya.Utama.copy(color = Warna.Teks),
+                shape = RoundedCornerShape(50),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Warna.AksenTeks,
+                    unfocusedBorderColor = Warna.Garis,
+                    cursorColor = Warna.Aksen,
+                    focusedContainerColor = Warna.Permukaan,
+                    unfocusedContainerColor = Warna.Permukaan,
+                ),
+                modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
+            )
+            SettingsButton(vm)
+        }
         val typed = vm.query.trim()
         val options = suggestionList(typed, library.searches, vm.suggestions)
         val search = vm.search
@@ -155,7 +162,7 @@ private fun Suggestions(options: List<Pair<String, Boolean>>, canClear: Boolean,
             item(key = "hapus-riwayat") {
                 Text(
                     "Hapus riwayat cari",
-                    style = gaya(13.5.sp, FontWeight.SemiBold, Warna.Aksen),
+                    style = gaya(13.5.sp, FontWeight.SemiBold, Warna.AksenTeks),
                     modifier = Modifier
                         .clickable(role = Role.Button, onClick = onClear)
                         .padding(horizontal = 20.dp, vertical = 14.dp),

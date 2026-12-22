@@ -1,5 +1,6 @@
 package site.bftx.musik.ui
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
@@ -38,23 +39,28 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.bftx.musik.play.PlayNotes
 import site.bftx.musik.play.PlayState
@@ -64,6 +70,7 @@ fun AppRoot(vm: AppVm) {
     val play by vm.hub.state.collectAsStateWithLifecycle()
     val error by PlayNotes.error.collectAsStateWithLifecycle()
     val library by vm.store.library.collectAsStateWithLifecycle()
+    val settings by vm.store.settings.collectAsStateWithLifecycle()
     val actions = Actions(
         playing = play.song?.id,
         isLiked = { library.isLiked(it) },
@@ -82,16 +89,39 @@ fun AppRoot(vm: AppVm) {
 
     // Halaman utama yang terakhir terbuka: tetap digambar selama halaman Sedang diputar atau
     // halaman masuk menutupinya, juga saat keduanya bergeser masuk atau keluar.
-    val main = vm.stack.lastOrNull { it is Screen.Root || it is Screen.OfPage } ?: Screen.Root(Tab.BERANDA)
-    val layer = when (vm.screen) {
+    val main = vm.stack.lastOrNull { it is Screen.Root || it is Screen.OfPage || it is Screen.OfMood } ?: Screen.Root(Tab.BERANDA)
+    val layer = when (vm.stack.lastOrNull { it !is Screen.Settings }) {
         Screen.Playing -> Layer.PLAYING
         Screen.Login -> Layer.LOGIN
         else -> Layer.MAIN
     }
+    val settingsOpen = vm.screen is Screen.Settings
+
+    // Letak gulungan tiap halaman diingat sampai halamannya keluar dari tumpukan.
+    val kept = rememberSaveableStateHolder()
+    val opened = remember { mutableSetOf<Screen>() }
+    LaunchedEffect(vm.stack) {
+        val gone = opened.filter { it !in vm.stack }
+        gone.forEach { kept.removeState(it.toString()) }
+        opened.removeAll(gone.toSet())
+        opened.addAll(vm.stack.filter { it is Screen.OfPage || it is Screen.OfMood })
+    }
+
+    // Di atas sampul yang kabur dan di atas tirai Pengaturan ikon bilah sistemnya selalu terang.
+    // Di HP lembar Pengaturan sampai ke tepi bawah, jadi ikon bilah navigasinya mengikuti tema.
+    val light = !LocalPalet.current.dark
+    val overCover = layer == Layer.PLAYING && overCover(settings, play)
+    val sheet = settingsOpen && LocalConfiguration.current.screenWidthDp.dp < WIDE
+    SystemBarIcons(
+        darkStatus = light && !overCover && !settingsOpen,
+        darkNavigation = light && (if (settingsOpen) sheet else !overCover),
+    )
 
     Box(Modifier.fillMaxSize().background(Warna.Latar)) {
         AnimatedContent(
             targetState = layer,
+            // Selama Pengaturan terbuka, pembaca layar hanya membaca Pengaturan.
+            modifier = if (settingsOpen) Modifier.clearAndSetSemantics {} else Modifier,
             transitionSpec = {
                 // Sedang diputar naik dari bawah dan turun lagi saat ditutup.
                 when {
@@ -120,15 +150,18 @@ fun AppRoot(vm: AppVm) {
                             },
                             label = "halaman",
                         ) { screen ->
-                            when (screen) {
-                                is Screen.Root -> when (screen.tab) {
-                                    Tab.BERANDA -> HomeScreen(vm, actions)
-                                    Tab.CARI -> SearchScreen(vm, actions)
-                                    Tab.KOLEKSI -> LibraryScreen(vm, actions, library)
-                                    Tab.PENGATURAN -> SettingsScreen(vm)
+                            kept.SaveableStateProvider(screen.toString()) {
+                                when (screen) {
+                                    is Screen.Root -> when (screen.tab) {
+                                        Tab.BERANDA -> HomeScreen(vm, actions)
+                                        Tab.JELAJAHI -> ExploreScreen(vm, actions)
+                                        Tab.CARI -> SearchScreen(vm, actions)
+                                        Tab.KOLEKSI -> LibraryScreen(vm, actions, library)
+                                    }
+                                    is Screen.OfPage -> PageScreen(vm, screen, actions, library)
+                                    is Screen.OfMood -> MoodScreen(vm, screen.mood, actions)
+                                    else -> {}
                                 }
-                                is Screen.OfPage -> PageScreen(vm, screen, actions, library)
-                                else -> {}
                             }
                         }
                     }
@@ -143,6 +176,8 @@ fun AppRoot(vm: AppVm) {
                 }
             }
         }
+        SettingsLayer(vm)
+
         // Keterangan singkat: di atas pemutar kecil, atau di bawah bilah atas halaman Sedang diputar.
         // Teks terakhirnya diingat supaya keterangan bisa memudar keluar.
         var lastNotice by remember { mutableStateOf("") }
@@ -167,6 +202,19 @@ fun AppRoot(vm: AppVm) {
 /** Lapisan layar: halaman utama dengan menu bawah, Sedang diputar, atau halaman masuk. */
 private enum class Layer { MAIN, PLAYING, LOGIN }
 
+/** Warna ikon bilah status dan bilah navigasi HP. */
+@Composable
+private fun SystemBarIcons(darkStatus: Boolean, darkNavigation: Boolean) {
+    val view = LocalView.current
+    LaunchedEffect(view, darkStatus, darkNavigation) {
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = darkStatus
+            isAppearanceLightNavigationBars = darkNavigation
+        }
+    }
+}
+
 @Composable
 private fun NoticePill(text: String, modifier: Modifier) {
     val shape = RoundedCornerShape(50)
@@ -190,7 +238,7 @@ private fun MiniPlayer(play: PlayState, error: String?, vm: AppVm) {
     Column(Modifier.fillMaxWidth().background(Warna.Panel).clickable { vm.openPlaying() }) {
         val fraction = if (play.durationMs > 0) (play.positionMs.toFloat() / play.durationMs).coerceIn(0f, 1f) else 0f
         Box(Modifier.fillMaxWidth().height(2.dp).background(Warna.Garis)) {
-            Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Warna.Pink))
+            Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Warna.Aksen))
         }
         Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(song.thumb, 44.dp, corner = 8.dp)
@@ -206,7 +254,7 @@ private fun MiniPlayer(play: PlayState, error: String?, vm: AppVm) {
             }
             if (play.loading) {
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Warna.Pink, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    CircularProgressIndicator(color = Warna.Aksen, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                 }
             } else {
                 IconButton(onClick = { vm.hub.togglePause() }) {
@@ -214,13 +262,13 @@ private fun MiniPlayer(play: PlayState, error: String?, vm: AppVm) {
                         Icon(
                             if (playing) Ikon.Jeda else Ikon.Putar,
                             contentDescription = if (playing) "Jeda" else "Putar",
-                            tint = Color.White,
+                            tint = Warna.Kuat,
                         )
                     }
                 }
             }
             IconButton(onClick = { vm.hub.next() }, enabled = play.hasNext) {
-                Icon(Ikon.Berikutnya, contentDescription = "Lagu berikutnya", tint = if (play.hasNext) Color.White else Warna.Samar)
+                Icon(Ikon.Berikutnya, contentDescription = "Lagu berikutnya", tint = if (play.hasNext) Warna.Kuat else Warna.Samar)
             }
         }
     }
@@ -230,15 +278,15 @@ private fun MiniPlayer(play: PlayState, error: String?, vm: AppVm) {
 private fun BottomBar(tab: Tab, onSelect: (Tab) -> Unit) {
     val items = listOf(
         Triple(Tab.BERANDA, "Beranda", Ikon.Beranda),
+        Triple(Tab.JELAJAHI, "Jelajahi", Ikon.Jelajahi),
         Triple(Tab.CARI, "Cari", Ikon.Cari),
         Triple(Tab.KOLEKSI, "Koleksi", Ikon.Koleksi),
-        Triple(Tab.PENGATURAN, "Pengaturan", Ikon.Pengaturan),
     )
     Row(Modifier.fillMaxWidth().background(Warna.Latar).navigationBarsPadding().height(62.dp)) {
         for ((item, label, icon) in items) {
             val active = item == tab
-            val tint by animateColorAsState(if (active) Warna.Pink else Warna.Samar, tween(Gerak.WARNA), label = "ikon tab")
-            val ink by animateColorAsState(if (active) Warna.Aksen else Warna.Samar, tween(Gerak.WARNA), label = "teks tab")
+            val tint by animateColorAsState(if (active) Warna.Aksen else Warna.Samar, tween(Gerak.WARNA), label = "ikon tab")
+            val ink by animateColorAsState(if (active) Warna.AksenTeks else Warna.Samar, tween(Gerak.WARNA), label = "teks tab")
             Column(
                 Modifier
                     .weight(1f)

@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use bftx_musik_core::account::Session;
 use bftx_musik_core::model::SearchKind;
-use bftx_musik_core::{Engine, Error};
+use bftx_musik_core::{Engine, Error, palette, translate, update};
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
@@ -109,6 +109,40 @@ fn dispatch(method: &str, args: &str) -> Answer {
         "account" => engine.account().map(|account| dto::account(&account)).map_err(error),
         "library" => engine.youtube_library().map(|library| dto::library(&library)).map_err(error),
         "session_rejected" => Ok(json!(engine.take_session_rejected())),
+        "explore" => engine.explore().map(|explore| dto::explore(&explore)).map_err(error),
+        "mood" => {
+            let mood = dto::mood_from(&args).ok_or_else(|| failure("args", "suasana tidak dikenal".to_owned()))?;
+            engine.mood(&mood).map(|shelves| dto::shelves(&shelves)).map_err(error)
+        }
+        "translate" => {
+            let to = text(&args, "to")?;
+            if translate::language_name(&to).is_none() {
+                return Err(failure("args", format!("bahasa tidak dikenal: {to}")));
+            }
+            let lines = lines(&args)?;
+            engine.translate_lyrics(&lines, &to).map(|found| dto::translation(&found)).map_err(translation_error)
+        }
+        "latin" => {
+            let lines = lines(&args)?;
+            engine.romanize_lyrics(&lines).map(|found| json!(found)).map_err(translation_error)
+        }
+        "latest" => engine
+            .latest_version()
+            .map(|version| json!({ "newer": update::is_newer(&version, update::RUNNING), "version": version }))
+            .map_err(error),
+        "newer" => Ok(json!(update::is_newer(&text(&args, "version")?, update::RUNNING))),
+        // Perintah di bawah ini hanya menghitung, tidak menunggu jaringan.
+        "catalog" => Ok(dto::catalog()),
+        "palette" => {
+            let look = dto::look_from(&args);
+            Ok(dto::palette(&palette::resolve(&look.theme, look.accent.as_deref(), look.cover)))
+        }
+        "themes" => Ok(dto::themes(&dto::look_from(&args))),
+        "cover_color" => {
+            let pixels =
+                dto::pixels_from(&args).ok_or_else(|| failure("args", "piksel sampul tidak dikenal".to_owned()))?;
+            Ok(json!(dto::color(palette::main_color(pixels))))
+        }
         other => Err(failure("args", format!("perintah tidak dikenal: {other}"))),
     }
 }
@@ -121,6 +155,14 @@ fn text(args: &Value, name: &str) -> Result<String, Value> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| failure("args", format!("isian {name} kosong")))
+}
+
+/// Baris-baris lirik dari isian `lines`.
+fn lines(args: &Value) -> Result<Vec<String>, Value> {
+    args.get("lines")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().map(|line| line.as_str().map(str::to_owned)).collect())
+        .ok_or_else(|| failure("args", "isian lines bukan daftar teks".to_owned()))
 }
 
 fn failure(kind: &str, message: String) -> Value {
@@ -140,6 +182,15 @@ fn error(err: Error) -> Value {
         _ => "other",
     };
     failure(kind, err.to_string())
+}
+
+/// Galat Google Terjemahan. `refused` berarti Google sedang menolak
+/// permintaan, jadi mesin beristirahat dulu beberapa menit.
+fn translation_error(err: Error) -> Value {
+    match err {
+        Error::Status { code: 403 | 429 | 503, .. } => failure("refused", err.to_string()),
+        other => error(other),
+    }
 }
 
 /// `site.bftx.musik.Native.call(String, String): String?` di Kotlin.
@@ -173,6 +224,83 @@ mod tests {
         assert_eq!(answer("open", r#"{"kind": "album", "id": "UCbukanalbum"}"#)["error"]["kind"], "args");
         assert_eq!(answer("lyrics", r#"{"song": {"id": "x"}}"#)["error"]["kind"], "args");
         assert_eq!(answer("resolve", r#"{"id": "bukan id"}"#)["error"]["kind"], "unplayable");
+        assert_eq!(answer("mood", r#"{"title": "Santai"}"#)["error"]["kind"], "args");
+        assert_eq!(answer("translate", r#"{"lines": ["satu"], "to": "xx"}"#)["error"]["kind"], "args");
+        assert_eq!(answer("translate", r#"{"lines": [1], "to": "id"}"#)["error"]["kind"], "args");
+        assert_eq!(answer("latin", "{}")["error"]["kind"], "args");
+        assert_eq!(answer("cover_color", r#"{"pixels": "merah"}"#)["error"]["kind"], "args");
+        assert_eq!(answer("newer", "{}")["error"]["kind"], "args");
+    }
+
+    #[test]
+    fn texts_without_foreign_words_never_leave_the_phone() {
+        // Baris tanpa huruf tidak diterjemahkan, dan baris Latin tidak perlu
+        // bacaan, jadi keduanya selesai tanpa jaringan.
+        let answer = |method, args| answer(method, args)["ok"].clone();
+        assert_eq!(answer("translate", r#"{"lines": ["", "..."], "to": "id"}"#)["lines"], json!([null, null]));
+        assert_eq!(answer("latin", r#"{"lines": ["satu", ""]}"#), json!([null, null]));
+    }
+
+    #[test]
+    fn refusals_are_told_apart() {
+        for code in [403, 429, 503] {
+            assert_eq!(translation_error(Error::Status { code, what: "terjemahan" })["kind"], "refused");
+        }
+        assert_eq!(translation_error(Error::Status { code: 500, what: "terjemahan" })["kind"], "status");
+        assert_eq!(translation_error(Error::Network("putus".to_owned()))["kind"], "network");
+        assert_eq!(error(Error::Status { code: 429, what: "beranda" })["kind"], "status");
+    }
+
+    #[test]
+    fn themes_follow_the_chosen_accent_and_cover() {
+        let night = answer("palette", r#"{"theme": "malam"}"#)["ok"].clone();
+        assert_eq!(night["dark"], true);
+        assert_eq!(night["accent"], 0xFFEC_4899_u32);
+        assert!(night["picture"].is_null(), "tema gelap memakai warna yang sama di atas gambar");
+        let day = answer("palette", r#"{"theme": "terang", "accent": "biru", "cover": null}"#)["ok"].clone();
+        assert_eq!(day["dark"], false);
+        assert_eq!(day["picture"]["dark"], true);
+        assert_eq!(answer("palette", "{}")["ok"], night, "tanpa pilihan, tema bawaan");
+
+        let plain = answer("palette", r#"{"theme": "sampul"}"#)["ok"].clone();
+        let green = answer("palette", r#"{"theme": "sampul", "cover": 4281558681}"#)["ok"].clone();
+        assert_eq!(plain, night, "belum ada sampul");
+        assert_ne!(green, night);
+
+        let looks = answer("themes", r#"{"theme": "laut", "accent": "hijau", "cover": 4281558681}"#)["ok"].clone();
+        assert_eq!(looks["themes"].as_array().unwrap().len(), palette::THEMES.len());
+        assert_eq!(looks["themes"][0]["id"], "malam");
+        assert_eq!(looks["themes"][1]["palette"]["dark"], true);
+        assert_eq!(looks["accents"].as_array().unwrap().len(), palette::ACCENTS.len() + 1);
+        assert!(looks["accents"][0]["id"].is_null());
+        assert_eq!(looks["accents"][0]["color"], 0xFF38_BDF8_u32, "aksen bawaan tema Laut");
+    }
+
+    #[test]
+    fn covers_give_one_colour() {
+        let red = answer("cover_color", r#"{"pixels": [4290912020, 4290912020, 0]}"#)["ok"].as_u64().unwrap();
+        assert_eq!(red >> 24, 0xFF);
+        assert!((red >> 16) & 0xFF > (red & 0xFF) + 60, "{red:x}");
+    }
+
+    #[test]
+    fn the_catalog_lists_every_choice() {
+        let catalog = answer("catalog", "")["ok"].clone();
+        assert_eq!(catalog["languages"][0], json!({ "code": "id", "name": "Indonesia" }));
+        assert_eq!(catalog["bands"].as_array().unwrap().len(), 10);
+        assert_eq!(catalog["presets"][0]["name"], "Datar");
+        assert!(
+            catalog["presets"].as_array().unwrap().iter().all(|preset| preset["gains"].as_array().unwrap().len() == 10)
+        );
+        assert_eq!(catalog["maxGain"], 12.0);
+        assert_eq!(catalog["version"], update::RUNNING);
+        assert_eq!(catalog["website"], update::WEBSITE);
+    }
+
+    #[test]
+    fn newer_versions_are_noticed() {
+        assert_eq!(answer("newer", r#"{"version": "99.0.0"}"#)["ok"], true);
+        assert_eq!(answer("newer", r#"{"version": "0.0.1"}"#)["ok"], false);
     }
 
     #[test]

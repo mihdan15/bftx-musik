@@ -26,6 +26,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_core::images::covering;
+use bftx_musik_core::palette;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
 use image::RgbaImage;
 use image::imageops::{self, FilterType};
@@ -511,77 +512,11 @@ fn fit(picture: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     imageops::resize(picture, width, height, filter)
 }
 
-/// Warna yang paling menonjol di gambar, dibuat cukup terang dan cukup pekat
-/// untuk dipakai sebagai cahaya di atas latar gelap. Gambar yang hampir tanpa
-/// warna memberi abu-abu kebiruan.
+/// Warna utama gambar, lihat [`palette::main_color`].
 fn main_color(picture: &RgbaImage) -> Color32 {
-    let small = imageops::thumbnail(picture, 24, 24);
-    let (mut vivid, mut vivid_weight) = ([0.0_f32; 3], 0.0_f32);
-    let (mut plain, mut count) = ([0.0_f32; 3], 0.0_f32);
-    for pixel in small.pixels() {
-        let [red, green, blue, alpha] = pixel.0;
-        if alpha < 128 {
-            continue;
-        }
-        let rgb = [red, green, blue].map(|part| f32::from(part) / 255.0);
-        let (value, saturation, _) = hsv(rgb);
-        // Piksel yang pekat dan tidak gelap paling berpengaruh.
-        let weight = saturation * saturation * value;
-        for part in 0..3 {
-            vivid[part] += rgb[part] * weight;
-            plain[part] += rgb[part];
-        }
-        vivid_weight += weight;
-        count += 1.0;
-    }
-    if count == 0.0 {
-        return Color32::from_rgb(0x6B, 0x74, 0xA8);
-    }
-    let base = if vivid_weight > 0.02 * count {
-        vivid.map(|part| part / vivid_weight)
-    } else {
-        plain.map(|part| part / count)
-    };
-    let (value, saturation, hue) = hsv(base);
-    let saturation = if saturation > 0.12 { saturation.clamp(0.45, 0.85) } else { 0.18 };
-    let hue = if saturation <= 0.18 { 0.64 } else { hue };
-    let [red, green, blue] = rgb_of(hue, saturation, value.clamp(0.55, 0.92)).map(|part| (part * 255.0).round() as u8);
+    let small = imageops::thumbnail(picture, palette::SAMPLE_SIDE, palette::SAMPLE_SIDE);
+    let [red, green, blue] = palette::main_color(small.pixels().map(|pixel| pixel.0));
     Color32::from_rgb(red, green, blue)
-}
-
-/// Kecerahan, kepekatan, dan rona (0 sampai 1) dari warna RGB 0 sampai 1.
-fn hsv([red, green, blue]: [f32; 3]) -> (f32, f32, f32) {
-    let max = red.max(green).max(blue);
-    let min = red.min(green).min(blue);
-    let range = max - min;
-    let saturation = if max > 0.0 { range / max } else { 0.0 };
-    let hue = if range <= f32::EPSILON {
-        0.0
-    } else if max == red {
-        ((green - blue) / range).rem_euclid(6.0) / 6.0
-    } else if max == green {
-        ((blue - red) / range + 2.0) / 6.0
-    } else {
-        ((red - green) / range + 4.0) / 6.0
-    };
-    (max, saturation, hue)
-}
-
-/// Kebalikan [`hsv`].
-fn rgb_of(hue: f32, saturation: f32, value: f32) -> [f32; 3] {
-    let sector = (hue.rem_euclid(1.0) * 6.0).min(5.999);
-    let chroma = value * saturation;
-    let second = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
-    let low = value - chroma;
-    let [red, green, blue] = match sector as u8 {
-        0 => [chroma, second, 0.0],
-        1 => [second, chroma, 0.0],
-        2 => [0.0, chroma, second],
-        3 => [0.0, second, chroma],
-        4 => [second, 0.0, chroma],
-        _ => [chroma, 0.0, second],
-    };
-    [red + low, green + low, blue + low]
 }
 
 #[cfg(test)]
@@ -701,12 +636,6 @@ mod tests {
         }
         let color = main_color(&picture);
         assert!(color.g() > color.r() + 60 && color.g() > color.b() + 60, "{color:?}");
-
-        for hue in [0.0, 0.2, 0.5, 0.8] {
-            let back = rgb_of(hue, 0.7, 0.8);
-            let (value, saturation, again) = hsv(back);
-            assert!((value - 0.8).abs() < 1e-4 && (saturation - 0.7).abs() < 1e-4 && (again - hue).abs() < 1e-4);
-        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,15 +14,22 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import site.bftx.musik.EngineError
 import site.bftx.musik.MusikApp
 import site.bftx.musik.data.Account
 import site.bftx.musik.data.AccountLibrary
+import site.bftx.musik.data.COVER_THEME
+import site.bftx.musik.data.Explore
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Link
 import site.bftx.musik.data.Lyrics
+import site.bftx.musik.data.Mood
 import site.bftx.musik.data.Named
 import site.bftx.musik.data.Page
 import site.bftx.musik.data.Repo
@@ -29,6 +37,7 @@ import site.bftx.musik.data.SavedAccount
 import site.bftx.musik.data.Shelf
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Store
+import site.bftx.musik.data.Translation
 import site.bftx.musik.data.radioQueue
 import site.bftx.musik.data.songLink
 import site.bftx.musik.play.Hub
@@ -47,12 +56,42 @@ sealed interface Load<out T> {
 private fun failed(error: Throwable): Load.Failed =
     Load.Failed(offline = (error as? EngineError)?.offline == true, message = error.message ?: "")
 
-enum class Tab { BERANDA, CARI, KOLEKSI, PENGATURAN }
+/** Galat Google Terjemahan, dengan keterangan yang bisa ditampilkan di atas lirik. */
+private fun untranslated(error: Throwable): Load.Failed {
+    val offline = (error as? EngineError)?.offline == true
+    val text = when {
+        offline -> "Tidak bisa terhubung ke Google Terjemahan. Periksa sambungan internet, lalu coba lagi."
+        (error as? EngineError)?.kind == "refused" ->
+            "Google Terjemahan sedang menolak permintaan. Coba lagi beberapa menit lagi."
+        else -> "Google Terjemahan tidak memberi jawaban yang bisa dibaca."
+    }
+    return Load.Failed(offline, text)
+}
+
+/** Versi baru yang bisa diunduh, atau keadaan pemeriksaannya. */
+sealed interface UpdateUi {
+    data object Unknown : UpdateUi
+
+    data object Checking : UpdateUi
+
+    data object Latest : UpdateUi
+
+    data object Failed : UpdateUi
+
+    data class Newer(val version: String) : UpdateUi
+}
+
+enum class Tab { BERANDA, JELAJAHI, CARI, KOLEKSI }
 
 sealed interface Screen {
     data class Root(val tab: Tab) : Screen
 
     data class OfPage(val kind: Kind, val id: String, val title: String) : Screen
+
+    data class OfMood(val mood: Mood) : Screen
+
+    /** Pengaturan di atas halaman yang sedang dibuka. [section] kosong untuk daftar bagiannya. */
+    data class Settings(val section: Section?) : Screen
 
     data object Playing : Screen
 
@@ -93,6 +132,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val screen: Screen get() = stack.last()
     val tab: Tab get() = stack.filterIsInstance<Screen.Root>().lastOrNull()?.tab ?: Tab.BERANDA
 
+    /** Bertambah setiap kali tab yang halamannya sedang tampil diketuk lagi. */
+    var tapped by mutableIntStateOf(0)
+        private set
+
     var home by mutableStateOf<Load<List<Shelf>>>(Load.Loading)
         private set
     var query by mutableStateOf("")
@@ -103,6 +146,26 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     /** Geseran lirik per lagu, dalam sepersepuluh detik. Positif berarti lebih cepat. */
     val lyricShift = mutableStateMapOf<String, Int>()
+
+    /** Terjemahan lirik per ID lagu dan bahasa tujuan, dan bacaan Latinnya per ID lagu. */
+    val translations = mutableStateMapOf<Pair<String, String>, Load<Translation>>()
+    val latin = mutableStateMapOf<String, Load<List<String?>>>()
+
+    /** Halaman Jelajahi. Kosong sebelum pertama kali dibuka. */
+    var explore by mutableStateOf<Load<Explore>?>(null)
+        private set
+    val moods = mutableStateMapOf<Mood, Load<List<Shelf>>>()
+
+    var update by mutableStateOf<UpdateUi>(UpdateUi.Unknown)
+        private set
+
+    /** Warna utama sampul lagu yang diputar, untuk tema yang mengikutinya. */
+    var coverColor by mutableStateOf<Long?>(null)
+        private set
+    private val coverColors = CoverColors(app)
+
+    /** Halaman pilihan tema sedang terbuka, jadi warna sampulnya perlu diketahui. */
+    val choosingTheme = MutableStateFlow(false)
 
     var account by mutableStateOf<AccountUi>(AccountUi.SignedOut)
         private set
@@ -130,6 +193,22 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             restoreAccount()
             loadHome()
         }
+        viewModelScope.launch {
+            combine(store.settings, choosingTheme, hub.state) { settings, choosing, play ->
+                play.song?.thumb.takeIf { choosing || settings.theme == COVER_THEME }
+            }.distinctUntilChanged().collectLatest { thumb ->
+                if (thumb != null) coverColors.of(thumb)?.let { coverColor = it }
+            }
+        }
+        // Versi baru yang sudah pernah ditemukan langsung diberitahukan lagi.
+        val settings = store.settings.value
+        val found = settings.updateFound
+        if (settings.checkUpdates && found != null) {
+            viewModelScope.launch {
+                val newer = withContext(Dispatchers.IO) { runCatching { Repo.isNewer(found) }.getOrDefault(false) }
+                if (newer && update == UpdateUi.Unknown) update = UpdateUi.Newer(found)
+            }
+        }
     }
 
     override fun onCleared() {
@@ -147,7 +226,9 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     // Perpindahan halaman.
 
     fun selectTab(tab: Tab) {
+        if (stack == listOf(Screen.Root(tab))) tapped++
         stack = listOf(Screen.Root(tab))
+        if (tab == Tab.JELAJAHI && (explore == null || explore is Load.Failed)) loadExplore()
     }
 
     fun openLink(link: Link) {
@@ -157,6 +238,30 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun openPlaying() {
         if (screen != Screen.Playing) push(Screen.Playing)
+    }
+
+    fun openMood(mood: Mood) {
+        push(Screen.OfMood(mood))
+        ensureMood(mood)
+    }
+
+    fun openSettings() {
+        if (screen !is Screen.Settings) push(Screen.Settings(null))
+    }
+
+    /** Membuka sebuah bagian Pengaturan. Dari bagian lain, bagian itu menggantikannya. */
+    fun openSection(section: Section) {
+        val below = stack.dropLastWhile { it is Screen.Settings && it.section != null }
+        stack = if (below.lastOrNull() is Screen.Settings) {
+            below + Screen.Settings(section)
+        } else {
+            below + Screen.Settings(null) + Screen.Settings(section)
+        }
+    }
+
+    /** Menutup Pengaturan, dari bagian mana pun. */
+    fun closeSettings() {
+        stack = stack.dropLastWhile { it is Screen.Settings }.ifEmpty { listOf(Screen.Root(Tab.BERANDA)) }
     }
 
     /** Tombol kembali. Salah kalau sudah di beranda dan aplikasi boleh ditutup. */
@@ -182,6 +287,36 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         home = Load.Loading
         viewModelScope.launch {
             home = attempt { Repo.home() }
+            checkRejected()
+        }
+    }
+
+    fun loadExplore() {
+        explore = Load.Loading
+        val asked = generation
+        viewModelScope.launch {
+            val found = attempt { Repo.explore() }
+            if (asked == generation) explore = found
+            checkRejected()
+        }
+    }
+
+    /** Memuat halaman sebuah suasana kalau belum ada atau tadi gagal. */
+    fun ensureMood(mood: Mood) {
+        val now = moods[mood]
+        if (now == null || now is Load.Failed) loadMood(mood)
+    }
+
+    fun loadMood(mood: Mood) {
+        if (moods.size >= MOODS_KEPT) {
+            val open = stack.filterIsInstance<Screen.OfMood>().map { it.mood }
+            moods.keys.filter { it !in open }.forEach { moods.remove(it) }
+        }
+        moods[mood] = Load.Loading
+        val asked = generation
+        viewModelScope.launch {
+            val found = attempt { Repo.mood(mood) }
+            if (asked == generation) moods[mood] = found
             checkRejected()
         }
     }
@@ -385,9 +520,69 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         lyrics.remove(song.id)
     }
 
+    /** Terjemahan lirik [song] ke bahasa yang dipilih, kalau sudah pernah diminta. */
+    fun translation(song: Song, to: String): Load<Translation>? = translations[song.id to to]
+
+    fun needTranslation(song: Song, words: Lyrics, to: String) {
+        val key = song.id to to
+        if (translations.containsKey(key)) return
+        if (translations.size >= 40) translations.clear()
+        translations[key] = Load.Loading
+        viewModelScope.launch {
+            translations[key] = translated { Repo.translate(words.lines.map { it.text }, to) }
+        }
+    }
+
+    fun needLatin(song: Song, words: Lyrics) {
+        if (latin.containsKey(song.id)) return
+        if (latin.size >= 40) latin.clear()
+        latin[song.id] = Load.Loading
+        viewModelScope.launch { latin[song.id] = translated { Repo.latin(words.lines.map { it.text }) } }
+    }
+
+    private suspend fun <T> translated(block: suspend () -> T): Load<T> = try {
+        Load.Ready(block())
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        untranslated(error)
+    }
+
+    /** Terjemahan dan bacaan yang tadi gagal diminta lagi saat liriknya tampil. */
+    fun retryTranslation() {
+        translations.keys.filter { translations[it] is Load.Failed }.forEach { translations.remove(it) }
+        latin.keys.filter { latin[it] is Load.Failed }.forEach { latin.remove(it) }
+    }
+
     fun shiftLyrics(song: Song, change: Int) {
         val next = if (change == 0) 0 else (lyricShift[song.id] ?: 0) + change
         lyricShift[song.id] = next
+    }
+
+    // Versi baru.
+
+    /** Mencari versi baru di GitHub kalau terakhir dicari lebih dari sehari yang lalu. */
+    fun checkUpdateIfDue() {
+        val settings = store.settings.value
+        val since = System.currentTimeMillis() / 1000 - settings.updateChecked
+        if (settings.checkUpdates && since !in 0 until UPDATE_EVERY_SECONDS) checkUpdate()
+    }
+
+    fun checkUpdate() {
+        if (update == UpdateUi.Checking) return
+        // Versi baru yang sudah diketahui tetap ditampilkan selagi dicek.
+        val known = update as? UpdateUi.Newer
+        if (known == null) update = UpdateUi.Checking
+        viewModelScope.launch {
+            when (val found = attempt { Repo.latest() }) {
+                is Load.Ready -> {
+                    update = if (found.value.newer) UpdateUi.Newer(found.value.version) else UpdateUi.Latest
+                    val now = System.currentTimeMillis() / 1000
+                    store.update { it.copy(updateChecked = now, updateFound = found.value.version) }
+                }
+                else -> if (known == null) update = UpdateUi.Failed
+            }
+        }
     }
 
     // Koleksi dan pengaturan.
@@ -448,7 +643,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     /** Kuki dari halaman masuk Google. Sesinya diperiksa ke YouTube sebelum disimpan. */
     fun signedIn(cookies: List<Pair<String, String>>) {
-        stack = stack.filter { it != Screen.Login }.ifEmpty { listOf(Screen.Root(Tab.PENGATURAN)) }
+        stack = stack.filter { it != Screen.Login }.ifEmpty { listOf(Screen.Root(Tab.KOLEKSI)) }
         if (account == AccountUi.Checking) return
         account = AccountUi.Checking
         viewModelScope.launch {
@@ -498,8 +693,15 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     /** Sesi berganti: beranda dan halaman dimuat ulang, karena isinya bergantung pada akun. */
     private fun accountChanged() {
         pages.clear()
+        moods.clear()
+        explore = null
         loadHome()
-        (screen as? Screen.OfPage)?.let { loadPage(it.kind, it.id) }
+        if (tab == Tab.JELAJAHI) loadExplore()
+        when (val now = stack.lastOrNull { it !is Screen.Settings }) {
+            is Screen.OfPage -> loadPage(now.kind, now.id)
+            is Screen.OfMood -> loadMood(now.mood)
+            else -> {}
+        }
     }
 
     private suspend fun checkRejected() {
@@ -512,5 +714,11 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
         /** Lama keterangan singkat tampil. */
         private const val NOTICE_SHOWN_MS = 2600L
+
+        /** Halaman suasana yang disimpan. */
+        private const val MOODS_KEPT = 12
+
+        /** Versi baru dicari sesering ini. */
+        private const val UPDATE_EVERY_SECONDS = 24 * 60 * 60L
     }
 }
