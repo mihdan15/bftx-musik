@@ -5,6 +5,8 @@
 pub mod account;
 #[cfg(feature = "playback")]
 pub mod decode;
+#[cfg(feature = "playback")]
+pub mod equalizer;
 pub mod error;
 pub mod hls;
 pub mod http;
@@ -19,14 +21,17 @@ pub mod player;
 pub mod queue;
 #[cfg(feature = "playback")]
 pub mod stream;
+pub mod translate;
+pub mod update;
 pub mod ytdlp;
 
 use std::path::{Path, PathBuf};
 #[cfg(feature = "playback")]
 use std::sync::Arc;
+use std::sync::Mutex;
 #[cfg(feature = "playback")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ureq::Agent;
 
@@ -35,7 +40,7 @@ pub use crate::error::{Error, Result};
 use crate::account::Session;
 #[cfg(feature = "playback")]
 use crate::decode::AudioSource;
-use crate::model::{Account, AccountLibrary, Link, Page, Resolved, SearchKind, Shelf, Song, Target};
+use crate::model::{Account, AccountLibrary, Explore, Link, Mood, Page, Resolved, SearchKind, Shelf, Song, Target};
 #[cfg(feature = "playback")]
 use crate::stream::{Progress, RangeReader};
 
@@ -44,12 +49,17 @@ use crate::stream::{Progress, RangeReader};
 /// (sekitar 1 MiB). Lihat bagian Batasan di README.
 #[cfg(feature = "playback")]
 const CUT_PROBE_AT: u64 = 1_200_000;
+/// Setelah Google Terjemahan menolak, terjemahan tidak diminta lagi selama
+/// ini. Bertanya terus hanya memperpanjang penolakannya.
+const TRANSLATE_REST: Duration = Duration::from_secs(10 * 60);
 
 /// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
 pub struct Engine {
     agent: Agent,
     innertube: innertube::Client,
     ytdlp: Option<PathBuf>,
+    /// Saat Google Terjemahan terakhir menolak.
+    translate_refused: Mutex<Option<Instant>>,
     /// Server memotong berkas utuh di sesi ini: ketahuan dari pemeriksaan,
     /// atau dari unduhan yang ditolak dengan 403. Sesudahnya lagu diputar
     /// lewat HLS.
@@ -68,6 +78,7 @@ impl Engine {
             innertube: innertube::Client::new(agent.clone()),
             agent,
             ytdlp: ytdlp::find(),
+            translate_refused: Mutex::new(None),
             #[cfg(feature = "playback")]
             cut: Arc::new(AtomicBool::new(false)),
             #[cfg(feature = "playback")]
@@ -175,6 +186,47 @@ impl Engine {
             (Ok(None), _) => Ok(None),
             (Err(err), _) => Err(err),
         }
+    }
+
+    /// Halaman jelajah YouTube Music: suasana dan jenis musik, rilis baru,
+    /// lagu yang sedang ramai, dan tangga lagu.
+    pub fn explore(&self) -> Result<Explore> {
+        self.innertube.explore()
+    }
+
+    /// Rak-rak satu suasana atau jenis musik dari halaman jelajah.
+    pub fn mood(&self, mood: &Mood) -> Result<Vec<Shelf>> {
+        self.innertube.mood(mood)
+    }
+
+    /// Menerjemahkan baris-baris lirik ke bahasa `to`, salah satu kode di
+    /// [`translate::LANGUAGES`].
+    pub fn translate_lyrics(&self, lines: &[String], to: &str) -> Result<translate::Translation> {
+        self.unless_refused(|| translate::translate(&self.agent, lines, to))
+    }
+
+    /// Bacaan Latin baris-baris lirik. `None` untuk baris yang sudah berhuruf
+    /// Latin.
+    pub fn romanize_lyrics(&self, lines: &[String]) -> Result<Vec<Option<String>>> {
+        self.unless_refused(|| translate::romanize(&self.agent, lines))
+    }
+
+    /// Menjalankan `ask` kecuali Google Terjemahan baru saja menolak.
+    fn unless_refused<T>(&self, ask: impl FnOnce() -> Result<T>) -> Result<T> {
+        let refused = || self.translate_refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if refused().is_some_and(|at| at.elapsed() < TRANSLATE_REST) {
+            return Err(Error::Status { code: 429, what: "terjemahan" });
+        }
+        let answer = ask();
+        if matches!(answer, Err(Error::Status { code: 403 | 429 | 503, .. })) {
+            *refused() = Some(Instant::now());
+        }
+        answer
+    }
+
+    /// Versi rilis terbaru di GitHub, misalnya "0.4.0".
+    pub fn latest_version(&self) -> Result<String> {
+        update::latest(&self.agent)
     }
 
     /// Mencari alamat audio sebuah lagu.

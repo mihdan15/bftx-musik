@@ -11,13 +11,13 @@
 //! punya lirik bertimer, mesin memakai lirik YouTube Music sebagai cadangan
 //! (lihat [`crate::Engine::lyrics`]).
 
-use std::io::Read;
 use std::time::Duration;
 
 use serde_json::Value;
 use ureq::Agent;
 
 use crate::error::{Error, Result};
+use crate::http;
 use crate::model::Song;
 
 const API: &str = "https://lrclib.net/api";
@@ -133,16 +133,7 @@ fn get(agent: &Agent, path: &str, query: &[(&str, &str)]) -> Result<Option<Value
     if !json {
         return Err(Error::Parse("LRCLIB tidak menjawab dengan JSON".to_owned()));
     }
-    let mut bytes = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|err| Error::Network(err.to_string()))?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(Error::Parse("jawaban LRCLIB terlalu besar".to_owned()));
-    }
+    let bytes = http::read_body(&mut response, MAX_BYTES, "LRCLIB")?;
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 

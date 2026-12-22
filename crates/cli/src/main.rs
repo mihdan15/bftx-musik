@@ -12,6 +12,8 @@ use bftx_musik_core::decode::{AudioSource, DecodeReport};
 use bftx_musik_core::lyrics::{Found, Lyrics, Source};
 use bftx_musik_core::model::{Card, Link, Page, ResolveSource, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
 use bftx_musik_core::output::Output;
+use bftx_musik_core::translate::{self, language_name};
+use bftx_musik_core::update;
 use bftx_musik_core::{Engine, Error};
 
 const HELP: &str = "\
@@ -20,6 +22,7 @@ Pemakaian: bftx-musik-cli <perintah> [pilihan] <lagu>
 Perintah:
   cari <kata kunci>           Cari lagu, album, penyanyi, atau playlist di YouTube Music
   beranda                     Tampilkan rak-rak beranda
+  jelajah [suasana]           Tampilkan halaman jelajah, atau satu suasana atau jenis musiknya
   buka <ID halaman>           Buka halaman album, playlist, atau penyanyi
   alamat <lagu>               Tampilkan format audio yang dipilih untuk sebuah lagu
   periksa <lagu atau berkas>  Dekode seluruh lagu tanpa suara dan tampilkan hasil ukurnya
@@ -27,7 +30,9 @@ Perintah:
   lirik <kata kunci>          Cari lirik lagu di LRCLIB, lalu di YouTube Music
   serupa <lagu>               Tampilkan lagu-lagu serupa dari radio lagu itu
   saran <teks>                Tampilkan saran kata kunci YouTube Music untuk teks itu
+  terjemah <teks>             Terjemahkan teks seperti lirik. Baris dipisah tanda /
   hls <lagu>                  Periksa potongan berkas utuh dan dekode versi HLS tanpa suara
+  versi                       Tampilkan versi ini dan versi terbaru di GitHub
 
 <lagu> adalah ID video 11 karakter atau kata kunci. Kata kunci memakai hasil
 pencarian pertama.
@@ -43,6 +48,7 @@ Pilihan:
   --mulai <detik>   Mulai memutar dari detik ini
   --teks            Tampilkan isi lirik (lirik). Tanpa ini hanya ringkasannya
   --ytm             Lirik dari YouTube Music saja, tanpa LRCLIB (lirik)
+  --ke <kode>       Bahasa tujuan (terjemah), misalnya id, en, atau ja. Bawaan id
 
 Saat memutar, ketik lalu tekan Enter:
   j           jeda atau lanjut
@@ -108,6 +114,8 @@ struct Options {
     text: bool,
     /// `lirik` hanya bertanya ke YouTube Music.
     youtube_only: bool,
+    /// Kode bahasa tujuan `terjemah`.
+    language: String,
     /// Kata-kata setelah perintah: kata kunci, ID lagu, ID halaman, atau
     /// letak berkas.
     words: Vec<String>,
@@ -128,6 +136,7 @@ fn run() -> Outcome {
     match command.as_str() {
         "cari" => search(&options),
         "beranda" => home(&options),
+        "jelajah" => explore(&options),
         "buka" => open_page(&options),
         "alamat" => address(&options),
         "periksa" => check(&options),
@@ -135,6 +144,8 @@ fn run() -> Outcome {
         "lirik" => lyrics(&options),
         "serupa" => similar(&options),
         "saran" => suggestions(&options),
+        "terjemah" => translation(&options),
+        "versi" => version(),
         "hls" => hls_check(&options),
         "bantuan" => {
             print!("{HELP}");
@@ -154,6 +165,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Outcome<(String, Option
         start: None,
         text: false,
         youtube_only: false,
+        language: "id".to_owned(),
         words: Vec::new(),
     };
 
@@ -164,6 +176,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Outcome<(String, Option
                 "ytdlp" => options.ytdlp = true,
                 "teks" => options.text = true,
                 "ytm" => options.youtube_only = true,
+                "ke" => {
+                    let value = args.next().unwrap_or_default();
+                    if language_name(&value).is_none() {
+                        let known: Vec<&str> = translate::LANGUAGES.iter().map(|(code, _)| *code).collect();
+                        return Err(format!("--ke butuh salah satu dari: {}", known.join(", ")).into());
+                    }
+                    options.language = value;
+                }
                 "help" => command = Some("bantuan".to_owned()),
                 "jenis" => {
                     let value = args.next().unwrap_or_default();
@@ -309,6 +329,60 @@ fn home(options: &Options) -> Outcome {
         print_shelf(shelf);
     }
     println!("\n{} rak dalam {} ms.", shelves.len(), took.as_millis());
+    Ok(())
+}
+
+fn explore(options: &Options) -> Outcome {
+    let engine = Engine::new();
+    let started = Instant::now();
+    let page = engine.explore()?;
+    let wanted = options.words.join(" ").to_lowercase();
+    let shelves = if wanted.is_empty() {
+        let moods: Vec<&str> = page.moods.iter().map(|mood| mood.title.as_str()).collect();
+        println!("{} suasana dan jenis musik: {}\n", moods.len(), moods.join(", "));
+        page.shelves
+    } else {
+        let mood = page.moods.iter().find(|mood| mood.title.to_lowercase() == wanted).ok_or_else(|| {
+            format!("tidak ada suasana bernama \"{wanted}\". Jalankan jelajah untuk melihat daftarnya")
+        })?;
+        engine.mood(mood)?
+    };
+    for shelf in &shelves {
+        print_shelf(shelf);
+    }
+    println!("\n{} rak dalam {} ms.", shelves.len(), started.elapsed().as_millis());
+    Ok(())
+}
+
+fn translation(options: &Options) -> Outcome {
+    let lines: Vec<String> = query(options)?.split('/').map(|line| line.trim().to_owned()).collect();
+    let engine = Engine::new();
+    let started = Instant::now();
+    let found = engine.translate_lyrics(&lines, &options.language)?;
+    let took = started.elapsed();
+    let readings = if lines.iter().any(|line| translate::needs_latin(line)) {
+        engine.romanize_lyrics(&lines)?
+    } else {
+        Vec::new()
+    };
+    let from = language_name(&found.from).unwrap_or(&found.from);
+    println!("Bahasa asal: {from}. Diterjemahkan dalam {} ms.", took.as_millis());
+    for (index, line) in lines.iter().enumerate() {
+        println!("\n{line}");
+        if let Some(Some(reading)) = readings.get(index) {
+            println!("  latin  {reading}");
+        }
+        if let Some(text) = &found.lines[index] {
+            println!("  arti   {text}");
+        }
+    }
+    Ok(())
+}
+
+fn version() -> Outcome {
+    let latest = Engine::new().latest_version()?;
+    let state = if update::is_newer(&latest, update::RUNNING) { "ada yang baru" } else { "sudah terbaru" };
+    println!("Versi ini {}, di GitHub {latest}: {state}.", update::RUNNING);
     Ok(())
 }
 

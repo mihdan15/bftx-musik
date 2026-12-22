@@ -1,11 +1,14 @@
 //! Klien HTTP bersama untuk seluruh mesin.
 
+use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ureq::Agent;
 use ureq::config::IpFamily;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::{Agent, Body};
+
+use crate::error::{Error, Result};
 
 /// User-Agent peramban desktop, dipakai untuk music.youtube.com.
 pub const UA_WEB: &str =
@@ -40,6 +43,22 @@ pub fn new_agent() -> Agent {
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .build()
         .new_agent()
+}
+
+/// Isi jawaban, paling besar `max` byte. `who` nama servernya, untuk pesan
+/// galat.
+pub fn read_body(response: &mut ureq::http::Response<Body>, max: u64, who: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| Error::Network(err.to_string()))?;
+    if bytes.len() as u64 > max {
+        return Err(Error::Parse(format!("jawaban {who} terlalu besar")));
+    }
+    Ok(bytes)
 }
 
 /// Pemeriksa sertifikat: milik sistem operasi, kecuali di Android.

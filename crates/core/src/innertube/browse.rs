@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::model::{Card, Link, Named, Page, Shelf, Song, Target};
+use crate::model::{Card, Link, Mood, Named, Page, Shelf, Song, Target};
 
 use super::search::{
     artists_from, has_explicit_badge, largest_thumbnail, link_target, parse_link, parse_song, run_text,
@@ -34,6 +34,36 @@ const THUMBNAILS: &str = "/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails
 pub fn parse_feed(answer: &Value) -> Vec<Shelf> {
     let sections = section_list(answer).map(|list| array_at(list, "/contents")).unwrap_or(&[]);
     sections.iter().filter_map(parse_shelf).collect()
+}
+
+/// Tombol suasana dan jenis musik dari halaman jelajah, dalam urutan dari
+/// YouTube Music dan tanpa kembar.
+pub fn parse_moods(answer: &Value) -> Vec<Mood> {
+    let sections = section_list(answer).map(|list| array_at(list, "/contents")).unwrap_or(&[]);
+    let mut seen = HashSet::new();
+    sections
+        .iter()
+        .flat_map(|section| {
+            let carousel = array_at(section, "/musicCarouselShelfRenderer/contents");
+            carousel.iter().chain(array_at(section, "/gridRenderer/items"))
+        })
+        .filter_map(parse_mood)
+        .filter(|mood| seen.insert(mood.params.clone()))
+        .collect()
+}
+
+fn parse_mood(item: &Value) -> Option<Mood> {
+    let button = item.get("musicNavigationButtonRenderer")?;
+    let page = button.pointer("/clickCommand/browseEndpoint")?;
+    if page.get("browseId").and_then(Value::as_str) != Some(super::BROWSE_MOOD) {
+        return None;
+    }
+    let title = text_at(button, "/buttonText/runs");
+    let params = page.get("params").and_then(Value::as_str)?.to_owned();
+    // Warnanya dikirim sebagai satu angka: alfa, merah, hijau, biru.
+    let color = button.pointer("/solid/leftStripeColor").and_then(Value::as_u64).unwrap_or(0xff8c_8c8c);
+    let [.., red, green, blue] = color.to_be_bytes();
+    (!title.is_empty()).then_some(Mood { title, params, color: [red, green, blue] })
 }
 
 /// Token untuk meminta lanjutan sebuah umpan, kalau masih ada.
@@ -438,6 +468,38 @@ mod tests {
         assert_eq!((clip.album.as_ref(), clip.duration_secs), (None, None));
         assert!(clip.thumbnail.as_deref().unwrap().starts_with("https://i.ytimg.com/vi/3nl2UN2iuLY/"));
         assert_eq!(song(&shelves[2].cards[1]).artist_line(), "MC Jacaré, Mc Lele JP, DJ Japa NK, Mc Negão Original");
+    }
+
+    #[test]
+    fn mood_buttons_keep_their_color_and_page() {
+        let button = |title: &str, page: &str, params: Value, color: Value| {
+            json!({"musicNavigationButtonRenderer": {
+                "buttonText": runs(title),
+                "solid": {"leftStripeColor": color},
+                "clickCommand": {"browseEndpoint": {"browseId": page, "params": params}},
+            }})
+        };
+        let mood = "FEmusic_moods_and_genres_category";
+        let answer = feed(vec![
+            json!({"gridRenderer": {"items": [button("Rilis baru", "FEmusic_new_releases", json!(null), json!(null))]}}),
+            carousel(
+                "Jenis musik & suasana",
+                vec![
+                    button("Santai", mood, json!("satu"), json!(4_288_988_671u32)),
+                    button("Santai", mood, json!("satu"), json!(4_288_988_671u32)),
+                    button("Tanpa penanda", mood, json!(null), json!(4_288_988_671u32)),
+                    button("Dangdut", mood, json!("dua"), json!(null)),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            parse_moods(&answer),
+            [
+                Mood { title: "Santai".to_owned(), params: "satu".to_owned(), color: [0xa4, 0xc5, 0xff] },
+                Mood { title: "Dangdut".to_owned(), params: "dua".to_owned(), color: [0x8c, 0x8c, 0x8c] },
+            ]
+        );
+        assert_eq!(parse_moods(&json!({})), []);
     }
 
     #[test]

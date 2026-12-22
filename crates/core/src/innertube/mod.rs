@@ -28,9 +28,11 @@ use ureq::Agent;
 use crate::account::{ORIGIN, Session};
 use crate::error::{Error, Result};
 use crate::http::UA_WEB;
-use crate::model::{Account, AccountLibrary, Link, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
+use crate::model::{
+    Account, AccountLibrary, Explore, Link, Mood, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id,
+};
 
-pub use browse::{parse_feed, parse_page};
+pub use browse::{parse_feed, parse_moods, parse_page};
 pub use library::{library_continuation, parse_account, parse_library_links, parse_library_songs};
 pub use next::{parse_lyrics_id, parse_lyrics_page, parse_radio};
 pub use player::{parse_formats, parse_player};
@@ -54,6 +56,8 @@ const FILTER_COMMUNITY_PLAYLISTS: &str = "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU=";
 const BROWSE_HOME: &str = "FEmusic_home";
 const BROWSE_EXPLORE: &str = "FEmusic_explore";
 const BROWSE_CHARTS: &str = "FEmusic_charts";
+/// Halaman satu suasana atau jenis musik.
+const BROWSE_MOOD: &str = "FEmusic_moods_and_genres_category";
 
 /// Halaman pustaka akun: playlist, album yang disimpan, penyanyi yang
 /// diikuti, dan riwayat putar.
@@ -261,6 +265,35 @@ impl Client {
         let shelves = browse::arrange(found, MAX_HOME_SHELVES);
         if shelves.is_empty() {
             return Err(failure.unwrap_or_else(|| Error::Parse("beranda tidak memuat rak yang dikenal".to_owned())));
+        }
+        Ok(shelves)
+    }
+
+    /// Halaman jelajah: suasana dan jenis musik, rilis baru, lagu yang sedang
+    /// ramai, dan tangga lagu. Tangga lagu yang gagal dimuat dilewati.
+    pub fn explore(&self) -> Result<Explore> {
+        let (explore, charts) = thread::scope(|scope| {
+            let charts = scope.spawn(|| self.feed(BROWSE_CHARTS));
+            let explore = self.browse(BROWSE_EXPLORE, "jelajah");
+            (explore, joined(charts))
+        });
+        let explore = explore?;
+        let found = Explore {
+            moods: parse_moods(&explore),
+            shelves: browse::arrange(vec![parse_feed(&explore), charts.unwrap_or_default()], MAX_HOME_SHELVES),
+        };
+        if found.moods.is_empty() && found.shelves.is_empty() {
+            return Err(Error::Parse("halaman jelajah tidak memuat rak yang dikenal".to_owned()));
+        }
+        Ok(found)
+    }
+
+    /// Rak-rak satu suasana atau jenis musik.
+    pub fn mood(&self, mood: &Mood) -> Result<Vec<Shelf>> {
+        let fields = json!({ "browseId": BROWSE_MOOD, "params": mood.params });
+        let shelves = parse_feed(&self.music("browse", None, fields, "jelajah")?);
+        if shelves.is_empty() {
+            return Err(Error::Parse(format!("halaman {} tidak memuat rak yang dikenal", mood.title)));
         }
         Ok(shelves)
     }

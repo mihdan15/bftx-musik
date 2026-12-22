@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Engine;
 use crate::decode::AudioSource;
+use crate::equalizer::{self, FLAT, Gains};
 use crate::error::Result;
 use crate::model::Song;
 use crate::output::{Output, PendingSeek};
@@ -145,6 +146,7 @@ enum Command {
     SetRepeat(Repeat),
     SetAutoplay(bool),
     SetNormalize(bool),
+    SetEqualizer(Gains),
     PlayNext(Song),
     Enqueue(Song),
     Remove(usize),
@@ -222,6 +224,7 @@ impl Player {
                 repeat: Repeat::Off,
                 autoplay: false,
                 normalize: false,
+                equalizer: FLAT,
                 loudness_db: None,
                 extending: None,
                 extended_for: None,
@@ -308,6 +311,12 @@ impl Player {
         self.send(Command::SetNormalize(on));
     }
 
+    /// Mengatur equalizer: penguatan tiap pita dalam dB. [`FLAT`] berarti
+    /// suara tidak diubah.
+    pub fn set_equalizer(&self, gains: Gains) {
+        self.send(Command::SetEqualizer(gains));
+    }
+
     /// Memutar `song` sesudah lagu yang sedang diputar. Kalau antrean masih
     /// kosong, lagu itu langsung diputar.
     pub fn play_next(&self, song: Song) {
@@ -389,6 +398,7 @@ struct Controller {
     repeat: Repeat,
     autoplay: bool,
     normalize: bool,
+    equalizer: Gains,
     /// Kenyaringan lagu yang sedang diputar menurut YouTube.
     loudness_db: Option<f32>,
     /// Lagu yang lagu serupanya sedang dicari.
@@ -535,6 +545,13 @@ impl Controller {
                 self.normalize = on;
                 self.apply_volume();
             }
+            Command::SetEqualizer(gains) => {
+                self.equalizer = equalizer::clamped(gains);
+                if let Some(output) = &self.output {
+                    output.set_equalizer(self.equalizer);
+                }
+                self.apply_volume();
+            }
             Command::PlayNext(song) | Command::Enqueue(song) if self.queue.is_empty() => {
                 self.resume = None;
                 if self.queue.replace(vec![song], 0) {
@@ -626,7 +643,10 @@ impl Controller {
         };
         if self.output.is_none() {
             match Output::open() {
-                Ok(output) => self.output = Some(output),
+                Ok(output) => {
+                    output.set_equalizer(self.equalizer);
+                    self.output = Some(output);
+                }
                 Err(err) => return self.fail(TroubleKind::Device, err.to_string()),
             }
         }
@@ -711,12 +731,15 @@ impl Controller {
     /// Kekuatan sinyal untuk volume sekarang, dipelankan sebanyak selisih
     /// kenyaringan lagu kalau penyamaan kekerasan menyala. Lagu yang lebih
     /// pelan dari acuan tidak dikeraskan, sama seperti di YouTube.
+    ///
+    /// Pita equalizer yang dinaikkan bisa membuat suara melewati batas dan
+    /// pecah. Kekuatannya dibatasi supaya itu tidak terjadi.
     fn level(&self) -> f32 {
         let damping = match self.loudness_db {
             Some(db) if self.normalize && db > 0.0 => 10f32.powf(-db / 20.0),
             _ => 1.0,
         };
-        gain(self.volume) * damping
+        (gain(self.volume) * damping).min(1.0 / equalizer::peak(&self.equalizer))
     }
 
     fn apply_volume(&mut self) {

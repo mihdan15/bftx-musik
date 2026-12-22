@@ -121,6 +121,25 @@ pub struct Shelf {
     pub cards: Vec<Card>,
 }
 
+/// Satu suasana atau jenis musik di halaman jelajah, misalnya "Santai" atau
+/// "Dangdut".
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Mood {
+    pub title: String,
+    /// Penanda halamannya di YouTube Music.
+    pub params: String,
+    /// Warna dari YouTube Music: merah, hijau, biru.
+    pub color: [u8; 3],
+}
+
+/// Isi halaman jelajah.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Explore {
+    pub moods: Vec<Mood>,
+    /// Rilis baru, lagu yang sedang ramai, tangga lagu, dan video baru.
+    pub shelves: Vec<Shelf>,
+}
+
 /// Isi halaman album, playlist, atau penyanyi.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Page {

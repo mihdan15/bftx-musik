@@ -6,9 +6,10 @@ use std::thread;
 use std::time::Duration;
 
 use rodio::source::SeekError;
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 
 use crate::decode::{AudioSource, FailureSlot};
+use crate::equalizer::{Control, Equalizer, Gains};
 use crate::error::{Error, Result};
 
 /// Batas lompatan kalau panjang lagu tidak diketahui. rodio panik pada posisi
@@ -28,7 +29,55 @@ pub struct Output {
     player: Arc<Player>,
     track: Track,
     volume: f32,
+    equalizer: Control,
     device: MixerDeviceSink,
+}
+
+/// Lagu yang lewat equalizer dulu sebelum sampai ke perangkat suara.
+struct Equalized {
+    source: AudioSource,
+    equalizer: Equalizer,
+}
+
+impl Equalized {
+    fn new(source: AudioSource, control: Control) -> Equalized {
+        let equalizer = Equalizer::new(control, source.sample_rate().get(), source.channels().get());
+        Equalized { source, equalizer }
+    }
+}
+
+impl Iterator for Equalized {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        self.source.next().map(|sample| self.equalizer.process(sample))
+    }
+}
+
+impl Source for Equalized {
+    fn current_span_len(&self) -> Option<usize> {
+        self.source.current_span_len()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.source.channels()
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.source.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
+    }
+
+    /// Setelah lompatan, sampel pertama tetap milik kanal yang sedang giliran
+    /// (lihat `AudioSource::try_seek`), jadi urutan kanal equalizer juga tetap.
+    fn try_seek(&mut self, position: Duration) -> std::result::Result<(), SeekError> {
+        self.source.try_seek(position)?;
+        self.equalizer.reset();
+        Ok(())
+    }
 }
 
 impl Output {
@@ -40,7 +89,13 @@ impl Output {
         // Pemutar awal tidak disambung ke perangkat. Ia hanya mengisi tempat
         // sampai lagu pertama diputar.
         let (idle, _) = Player::new();
-        Ok(Output { player: Arc::new(idle), track: Track::default(), volume: 1.0, device })
+        Ok(Output {
+            player: Arc::new(idle),
+            track: Track::default(),
+            volume: 1.0,
+            equalizer: Control::default(),
+            device,
+        })
     }
 
     /// Memutar `source` dari awal. Lagu yang sedang berjalan dihentikan, dan
@@ -58,7 +113,7 @@ impl Output {
         self.track = Track { total: source.duration(), failure: source.failure_slot() };
         // Lagu dimasukkan sebelum pemutarnya disambung ke perangkat. Dengan
         // urutan ini rodio membaca bentuk lagunya sejak sampel pertama.
-        player.append(source);
+        player.append(Equalized::new(source, self.equalizer.clone()));
         self.device.mixer().add(queue);
         self.player = Arc::new(player);
     }
@@ -72,6 +127,12 @@ impl Output {
 
     pub fn volume(&self) -> f32 {
         self.volume
+    }
+
+    /// Mengatur penguatan tiap pita equalizer. Berlaku untuk lagu yang sedang
+    /// berjalan dan lagu-lagu berikutnya.
+    pub fn set_equalizer(&self, gains: Gains) {
+        self.equalizer.set(gains);
     }
 
     pub fn pause(&self) {
