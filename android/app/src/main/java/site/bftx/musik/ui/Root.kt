@@ -1,6 +1,18 @@
 package site.bftx.musik.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,7 +38,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,37 +80,92 @@ fun AppRoot(vm: AppVm) {
     )
     BackHandler(enabled = vm.stack.size > 1 || vm.tab != Tab.BERANDA) { vm.back() }
 
+    // Halaman utama yang terakhir terbuka: tetap digambar selama halaman Sedang diputar atau
+    // halaman masuk menutupinya, juga saat keduanya bergeser masuk atau keluar.
+    val main = vm.stack.lastOrNull { it is Screen.Root || it is Screen.OfPage } ?: Screen.Root(Tab.BERANDA)
+    val layer = when (vm.screen) {
+        Screen.Playing -> Layer.PLAYING
+        Screen.Login -> Layer.LOGIN
+        else -> Layer.MAIN
+    }
+
     Box(Modifier.fillMaxSize().background(Warna.Latar)) {
-        when (val screen = vm.screen) {
-            Screen.Playing -> NowPlaying(vm, play, error, actions)
-            Screen.Login -> LoginScreen(onCookies = { vm.signedIn(it) }, onClose = { vm.back() })
-            else -> Column(Modifier.fillMaxSize().imePadding()) {
-                Box(Modifier.weight(1f).fillMaxWidth().statusBarsPadding()) {
-                    when (screen) {
-                        is Screen.Root -> when (screen.tab) {
-                            Tab.BERANDA -> HomeScreen(vm, actions)
-                            Tab.CARI -> SearchScreen(vm, actions)
-                            Tab.KOLEKSI -> LibraryScreen(vm, actions, library)
-                            Tab.PENGATURAN -> SettingsScreen(vm)
-                        }
-                        is Screen.OfPage -> PageScreen(vm, screen, actions, library)
-                    }
+        AnimatedContent(
+            targetState = layer,
+            transitionSpec = {
+                // Sedang diputar naik dari bawah dan turun lagi saat ditutup.
+                when {
+                    targetState == Layer.PLAYING ->
+                        (slideInVertically(tween(Gerak.HALAMAN)) { it / 8 } + fadeIn(tween(Gerak.HALAMAN))) togetherWith
+                            fadeOut(tween(Gerak.HILANG))
+                    initialState == Layer.PLAYING ->
+                        fadeIn(tween(Gerak.HALAMAN)) togetherWith
+                            (slideOutVertically(tween(Gerak.HILANG)) { it / 8 } + fadeOut(tween(Gerak.HILANG)))
+                    else -> fadeIn(tween(Gerak.HALAMAN)) togetherWith fadeOut(tween(Gerak.HILANG))
                 }
-                if (play.song != null) MiniPlayer(play, error, vm)
-                BottomBar(vm.tab) { vm.selectTab(it) }
+            },
+            label = "lapisan",
+        ) { shown ->
+            when (shown) {
+                Layer.PLAYING -> NowPlaying(vm, play, error, actions)
+                Layer.LOGIN -> LoginScreen(onCookies = { vm.signedIn(it) }, onClose = { vm.back() })
+                Layer.MAIN -> Column(Modifier.fillMaxSize().imePadding()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().statusBarsPadding()) {
+                        // Tab dan halaman yang berganti memudar masuk sambil naik sedikit.
+                        AnimatedContent(
+                            targetState = main,
+                            transitionSpec = {
+                                (fadeIn(tween(Gerak.HALAMAN)) + slideInVertically(tween(Gerak.HALAMAN)) { it / 40 }) togetherWith
+                                    fadeOut(tween(Gerak.HILANG))
+                            },
+                            label = "halaman",
+                        ) { screen ->
+                            when (screen) {
+                                is Screen.Root -> when (screen.tab) {
+                                    Tab.BERANDA -> HomeScreen(vm, actions)
+                                    Tab.CARI -> SearchScreen(vm, actions)
+                                    Tab.KOLEKSI -> LibraryScreen(vm, actions, library)
+                                    Tab.PENGATURAN -> SettingsScreen(vm)
+                                }
+                                is Screen.OfPage -> PageScreen(vm, screen, actions, library)
+                                else -> {}
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = play.song != null,
+                        enter = expandVertically(tween(Gerak.HALAMAN)) + fadeIn(tween(Gerak.HALAMAN)),
+                        exit = shrinkVertically(tween(Gerak.HILANG)) + fadeOut(tween(Gerak.HILANG)),
+                    ) {
+                        MiniPlayer(play, error, vm)
+                    }
+                    BottomBar(vm.tab) { vm.selectTab(it) }
+                }
             }
         }
         // Keterangan singkat: di atas pemutar kecil, atau di bawah bilah atas halaman Sedang diputar.
-        vm.notice?.let { text ->
-            val place = if (vm.screen == Screen.Playing) {
-                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp)
-            } else {
-                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (play.song != null) 140.dp else 78.dp)
-            }
-            NoticePill(text, place)
+        // Teks terakhirnya diingat supaya keterangan bisa memudar keluar.
+        var lastNotice by remember { mutableStateOf("") }
+        val notice = vm.notice
+        SideEffect { if (notice != null) lastNotice = notice }
+        val place = if (vm.screen == Screen.Playing) {
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp)
+        } else {
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (play.song != null) 140.dp else 78.dp)
+        }
+        AnimatedVisibility(
+            visible = notice != null,
+            modifier = place,
+            enter = fadeIn(tween(Gerak.WARNA)) + slideInVertically(tween(Gerak.HALAMAN)) { it / 2 },
+            exit = fadeOut(tween(Gerak.HILANG)) + slideOutVertically(tween(Gerak.HILANG)) { it / 2 },
+        ) {
+            NoticePill(notice ?: lastNotice, Modifier)
         }
     }
 }
+
+/** Lapisan layar: halaman utama dengan menu bawah, Sedang diputar, atau halaman masuk. */
+private enum class Layer { MAIN, PLAYING, LOGIN }
 
 @Composable
 private fun NoticePill(text: String, modifier: Modifier) {
@@ -139,11 +210,13 @@ private fun MiniPlayer(play: PlayState, error: String?, vm: AppVm) {
                 }
             } else {
                 IconButton(onClick = { vm.hub.togglePause() }) {
-                    Icon(
-                        if (play.playing) Ikon.Jeda else Ikon.Putar,
-                        contentDescription = if (play.playing) "Jeda" else "Putar",
-                        tint = Color.White,
-                    )
+                    Crossfade(targetState = play.playing, animationSpec = tween(Gerak.WARNA), label = "putar") { playing ->
+                        Icon(
+                            if (playing) Ikon.Jeda else Ikon.Putar,
+                            contentDescription = if (playing) "Jeda" else "Putar",
+                            tint = Color.White,
+                        )
+                    }
                 }
             }
             IconButton(onClick = { vm.hub.next() }, enabled = play.hasNext) {
@@ -164,6 +237,8 @@ private fun BottomBar(tab: Tab, onSelect: (Tab) -> Unit) {
     Row(Modifier.fillMaxWidth().background(Warna.Latar).navigationBarsPadding().height(62.dp)) {
         for ((item, label, icon) in items) {
             val active = item == tab
+            val tint by animateColorAsState(if (active) Warna.Pink else Warna.Samar, tween(Gerak.WARNA), label = "ikon tab")
+            val ink by animateColorAsState(if (active) Warna.Aksen else Warna.Samar, tween(Gerak.WARNA), label = "teks tab")
             Column(
                 Modifier
                     .weight(1f)
@@ -172,9 +247,9 @@ private fun BottomBar(tab: Tab, onSelect: (Tab) -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = if (active) Warna.Pink else Warna.Samar, modifier = Modifier.size(24.dp))
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
                 Spacer(Modifier.height(3.dp))
-                Text(label, style = gaya(11.sp, FontWeight.SemiBold, if (active) Warna.Aksen else Warna.Samar))
+                Text(label, style = gaya(11.sp, FontWeight.SemiBold, ink))
             }
         }
     }

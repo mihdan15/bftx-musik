@@ -424,6 +424,14 @@ fn heart_outline(painter: &Painter, points: &[Pos2], stroke: Stroke) {
 pub fn heart_button(ui: &mut Ui, rect: Rect, id: Id, liked: bool, on_accent: bool, label: &str) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    // Hati yang diklik membesar sesaat lalu kembali.
+    let now = ui.input(|input| input.time);
+    if response.clicked() {
+        ui.ctx().data_mut(|data| data.insert_temp(id.with("klik"), now));
+    }
+    let clicked_at = ui.ctx().data(|data| data.get_temp::<f64>(id.with("klik")));
+    let pop = clicked_at.map_or(1.0, |at| crate::gerak::linear(ui.ctx(), at, crate::gerak::POP));
+    let swell = 1.0 + 0.32 * (pop * PI).sin();
     let painter = ui.painter();
     let lit = response.hovered() || response.has_focus();
     if lit {
@@ -436,7 +444,7 @@ pub fn heart_button(ui: &mut Ui, rect: Rect, id: Id, liked: bool, on_accent: boo
             Stroke::new(1.5, theme::WHITE),
         );
     }
-    let area = Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height()) * 0.52));
+    let area = Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height()) * 0.52 * swell));
     let (icon, color) = match (liked, lit) {
         (true, _) if on_accent => (Icon::HeartFilled, theme::WHITE),
         (true, _) => (Icon::HeartFilled, theme::PINK),
@@ -563,13 +571,11 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
 
     let painter = ui.painter();
     let lit = response.hovered() || response.has_focus();
-    if active {
-        // Bidang pink samar, dengan garis pink di tepi kirinya.
-        paint::accent(painter, rect, 12, 0.2);
-        let mark = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 20.0));
-        painter.rect_filled(mark, 1.5, theme::PINK);
-    } else if lit {
-        painter.rect_filled(rect, 12, Color32::from_white_alpha(12));
+    // Sorotan halaman yang terbuka digambar pemanggil, supaya bisa bergeser
+    // antar tombol. Di sini hanya latar saat ditunjuk.
+    let lighting = ui.ctx().animate_bool_with_time(response.id.with("sorot"), lit && !active, crate::gerak::SHIFT);
+    if lighting > 0.0 {
+        painter.rect_filled(rect, 12, Color32::from_white_alpha((12.0 * lighting) as u8));
     }
     if response.has_focus() {
         painter.rect_stroke(rect, 12, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);

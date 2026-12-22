@@ -80,6 +80,10 @@ pub fn install(ctx: &egui::Context) {
     // untuk kedua tema egui supaya tidak ada jalur yang memakai gaya bawaan.
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.all_styles_mut(style);
+    // Animasi bawaan egui ikut dimatikan kalau Windows mematikan animasi.
+    if !crate::gerak::enabled() {
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    }
 }
 
 /// Ikon jendela dan bilah tugas: persegi pink bersudut bulat dengan tanda

@@ -1,5 +1,7 @@
 package site.bftx.musik.ui
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -109,18 +111,26 @@ fun SearchScreen(vm: AppVm, actions: Actions) {
         val typed = vm.query.trim()
         val options = suggestionList(typed, library.searches, vm.suggestions)
         val search = vm.search
-        when {
-            focused && options.isNotEmpty() -> Suggestions(
-                options,
-                canClear = typed.isEmpty(),
-                onPick = {
-                    vm.runSearch(it)
-                    focus.clearFocus()
-                },
-                onClear = { vm.clearSearches() },
-            )
-            search == null -> Note(EMPTY_SEARCH)
-            else -> Results(search, actions, onRetry = { vm.runSearch(search.query) })
+        // Daftar saran dan hasil cari saling memudar saat berganti.
+        val showing = when {
+            focused && options.isNotEmpty() -> 0
+            search == null -> 1
+            else -> 2
+        }
+        Crossfade(targetState = showing, animationSpec = tween(Gerak.WARNA), label = "isi cari") { shown ->
+            when {
+                shown == 0 -> Suggestions(
+                    options,
+                    canClear = typed.isEmpty(),
+                    onPick = {
+                        vm.runSearch(it)
+                        focus.clearFocus()
+                    },
+                    onClear = { vm.clearSearches() },
+                )
+                shown == 2 && search != null -> Results(search, actions, onRetry = { vm.runSearch(search.query) })
+                else -> Note(EMPTY_SEARCH)
+            }
         }
     }
 }

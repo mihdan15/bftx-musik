@@ -25,7 +25,7 @@ use crate::paint;
 use crate::parts::{self, Cx};
 use crate::store::{Library, Settings};
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
-use crate::{pages, theme};
+use crate::{gerak, pages, theme};
 
 /// Halaman yang bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -302,6 +302,22 @@ pub struct ViewState {
     /// atasnya tetap sampai ke daftar walaupun kolom cari sudah kehilangan
     /// fokus.
     suggest_rect: Option<Rect>,
+    /// Halaman yang terakhir digambar dan kapan ia mulai tampil, supaya
+    /// halaman baru memudar masuk.
+    page_shown: Option<(Route, f64)>,
+    /// Keterangan singkat yang sedang tampil: teksnya, kapan ia muncul, dan
+    /// kapan ia mulai hilang.
+    notice_shown: Option<(String, f64, Option<f64>)>,
+    /// Lagu di bilah pemutar dan kapan ia mulai tampil, supaya lagu yang
+    /// berganti memudar masuk.
+    bar_song: Option<(String, f64)>,
+    /// Kapan isi di samping sampul halaman Sedang diputar terakhir berganti.
+    pub(crate) beside_since: f64,
+    /// Kapan daftar saran terakhir dibuka.
+    suggest_since: f64,
+    /// Letak sorotan tombol halaman di sisi kiri, supaya sorotan yang hilang
+    /// memudar di tempat terakhirnya.
+    side_mark: Option<Rect>,
 }
 
 impl Default for ViewState {
@@ -323,6 +339,12 @@ impl Default for ViewState {
             suggest_open: false,
             suggest_pick: None,
             suggest_rect: None,
+            page_shown: None,
+            notice_shown: None,
+            bar_song: None,
+            beside_since: f64::NEG_INFINITY,
+            suggest_since: f64::NEG_INFINITY,
+            side_mark: None,
         }
     }
 }
@@ -382,15 +404,22 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         let painter = ui.painter();
         painter.rect_filled(sheet, SHEET_RADIUS, theme::PANEL);
 
-        let mut page = ui.new_child(UiBuilder::new().max_rect(sheet).layout(Layout::top_down(Align::Min)));
+        // Halaman baru memudar masuk sambil naik sedikit.
+        let now = gerak::now(ui);
+        if state.page_shown.as_ref().is_none_or(|(route, _)| route != content.route) {
+            state.page_shown = Some((content.route.clone(), now));
+        }
+        let since = state.page_shown.as_ref().map_or(now, |(_, since)| *since);
+        let shown = gerak::progress(ui.ctx(), since, gerak::PAGE);
+        let lifted = sheet.translate(vec2(0.0, (1.0 - shown) * 14.0));
+        let mut page = ui.new_child(UiBuilder::new().max_rect(lifted).layout(Layout::top_down(Align::Min)));
         page.set_clip_rect(sheet);
+        page.set_opacity(shown);
         let mut cx = Cx { images, player: content.player, library: content.library, actions: &mut actions };
         pages::show(&mut page, state, &mut cx, content);
     });
 
-    if let Some(notice) = content.notice {
-        notice_pill(ui, window, notice, content.player.song.is_some());
-    }
+    notice_pill(ui, state, window, content.notice, content.player.song.is_some());
     if !maximized {
         resize_edges(ui, window, &mut actions);
     }
@@ -619,10 +648,16 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, content: &Conten
     }
     let mut chosen = None;
     let mut forget = false;
+    // Daftar saran memudar masuk sambil turun sedikit.
+    if state.suggest_rect.is_none() {
+        state.suggest_since = gerak::now(ui);
+    }
+    let appear = gerak::progress(ui.ctx(), state.suggest_since, f64::from(gerak::SHIFT));
     let shown = egui::Area::new(Id::unique("saran-cari"))
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(field.rect.left(), field.rect.bottom() + 6.0))
+        .fixed_pos(pos2(field.rect.left(), field.rect.bottom() + 6.0 - (1.0 - appear) * 6.0))
         .show(ui.ctx(), |ui| {
+            ui.set_opacity(appear);
             Frame::new()
                 .fill(theme::SURFACE)
                 .stroke(Stroke::new(1.0, theme::LINE))
@@ -695,12 +730,32 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
         (Icon::Disc, "Sedang diputar", Route::Playing),
         (Icon::Settings, "Pengaturan", Route::Settings),
     ];
+    // Sorotan halaman yang terbuka digambar di belakang tombolnya, lalu
+    // bergeser ke tombol halaman lain saat halaman berganti.
+    let highlight = ui.painter().add(egui::Shape::Noop);
+    let mut active = None;
     for (icon, label, route) in places {
-        if widgets::nav_item(ui, icon, label, *content.route == route).clicked() {
+        let here = *content.route == route;
+        let response = widgets::nav_item(ui, icon, label, here);
+        if here {
+            active = Some(response.rect);
+        }
+        if response.clicked() {
             // Halaman cari dibuka dengan kolom carinya siap diketik.
             state.focus_search |= route == Route::Search;
             actions.push(Action::Go(route));
         }
+    }
+    let ctx = ui.ctx().clone();
+    let shown = ctx.animate_bool_with_time(Id::unique("sorotan-sisi-tampil"), active.is_some(), gerak::SHIFT);
+    if let Some(rect) = active {
+        let top = ctx.animate_value_with_time(Id::unique("sorotan-sisi"), rect.top(), gerak::SHIFT);
+        state.side_mark = Some(rect.translate(vec2(0.0, top - rect.top())));
+    }
+    // Di halaman yang tidak punya tombol di sini, sorotannya memudar di
+    // tempat terakhirnya.
+    if let Some(rect) = state.side_mark.filter(|_| shown > 0.0) {
+        nav_highlight(ui, highlight, rect, shown);
     }
 
     // Sampul lagu yang sedang diputar menempati dasar sisi kiri, kalau masih
@@ -746,6 +801,17 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
     }
 }
 
+/// Sorotan tombol halaman di sisi kiri: bidang pink samar dengan garis pink
+/// di tepi kirinya. `opacity` 0 sampai 1.
+fn nav_highlight(ui: &Ui, slot: egui::layers::ShapeIdx, rect: Rect, opacity: f32) {
+    let mark = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 20.0));
+    let shapes = vec![
+        egui::Shape::rect_filled(rect, 12, theme::PINK.gamma_multiply(0.2 * opacity)),
+        egui::Shape::rect_filled(mark, 1.5, theme::PINK.gamma_multiply(opacity)),
+    ];
+    ui.painter().set(slot, egui::Shape::Vec(shapes));
+}
+
 const RECENT_ROW: f32 = 50.0;
 
 /// Satu halaman yang baru dibuka di sisi kiri: gambar kecil, judul, dan
@@ -763,8 +829,10 @@ fn recent_row(ui: &mut Ui, images: &mut Images, link: &Link, active: bool) -> Re
         return response;
     }
     let lit = response.hovered() || response.has_focus();
-    if active || lit {
-        ui.painter().rect_filled(rect, 12, Color32::from_white_alpha(if active { 18 } else { 12 }));
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("sorot"), lit, gerak::SHIFT);
+    let fill = if active { 18.0 } else { 12.0 * lit };
+    if fill > 0.0 {
+        ui.painter().rect_filled(rect, 12, Color32::from_white_alpha(fill as u8));
     }
     let picture = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - PICTURE / 2.0), Vec2::splat(PICTURE));
     widgets::cover(ui, images, picture, link.thumbnail.as_deref(), shape);
@@ -817,6 +885,13 @@ fn player_bar(
     let player = content.player;
     let Some(song) = &player.song else { return };
     let outer = ui.max_rect();
+    // Lagu yang berganti memudar masuk di kiri bilah.
+    let now = gerak::now(ui);
+    if state.bar_song.as_ref().is_none_or(|(id, _)| *id != song.video_id) {
+        let first = state.bar_song.is_none();
+        state.bar_song = Some((song.video_id.clone(), if first { f64::NEG_INFINITY } else { now }));
+    }
+    let arrived = state.bar_song.as_ref().map_or(1.0, |(_, since)| gerak::progress(ui.ctx(), *since, gerak::PAGE));
     let url = song.thumbnail.as_deref();
     let color = url.and_then(|url| images.color(url)).unwrap_or(theme::PINK);
 
@@ -837,8 +912,10 @@ fn player_bar(
         actions.push(Action::Go(Route::Playing));
     }
     let radius = widgets::radius_of(cover, CoverShape::Square);
-    paint::glow(ui.painter(), cover, radius, color.gamma_multiply(0.5), 22);
-    widgets::cover(ui, images, cover, url, CoverShape::Square);
+    let mut fading = ui.new_child(UiBuilder::new().max_rect(left));
+    fading.set_opacity(arrived);
+    paint::glow(fading.painter(), cover, radius, color.gamma_multiply(0.5), 22);
+    widgets::cover(&fading, images, cover, url, CoverShape::Square);
 
     // Baris kedua berisi penyanyi, atau keadaan pemutar kalau ada yang perlu
     // diketahui pengguna.
@@ -877,7 +954,10 @@ fn player_bar(
         .align(RectAlign::TOP_START)
         .show(|ui| parts::song_menu(ui, actions, song, None));
     Popup::context_menu(&open).frame(parts::menu_frame()).show(|ui| parts::song_menu(ui, actions, song, None));
-    let mut lines = parts::column(ui, Rect::from_center_size(texts.center(), vec2(texts.width(), 46.0)), Align::Min);
+    let lines_rect =
+        Rect::from_center_size(texts.center() + vec2((1.0 - arrived) * 10.0, 0.0), vec2(texts.width(), 46.0));
+    let mut lines = parts::column(ui, lines_rect, Align::Min);
+    lines.set_opacity(arrived);
     lines.spacing_mut().item_spacing.y = 2.0;
     lines.add(parts::plain_label(RichText::new(&song.title).font(theme::semibold(15.0)).color(theme::WHITE)));
     match second {
@@ -1074,15 +1154,36 @@ fn sleep_button(ui: &mut Ui, speaker: Rect, right: Rect, sleep: Option<SleepShow
 }
 
 /// Keterangan singkat di atas bilah pemutar, misalnya setelah lagu masuk
-/// antrean.
-fn notice_pill(ui: &Ui, window: Rect, text: &str, above_bar: bool) {
-    let bottom = window.bottom() - if above_bar { BAR_HEIGHT + 18.0 } else { 28.0 };
+/// antrean. Ia naik sambil memudar masuk, dan memudar keluar setelah
+/// aplikasi menghapusnya.
+fn notice_pill(ui: &Ui, state: &mut ViewState, window: Rect, notice: Option<&str>, above_bar: bool) {
+    let now = gerak::now(ui);
+    match (notice, &mut state.notice_shown) {
+        (Some(text), Some((shown, since, gone))) if shown.as_str() == text => {
+            // Keterangan yang sama muncul lagi selagi memudar keluar.
+            if gone.take().is_some() {
+                *since = now;
+            }
+        }
+        (Some(text), _) => state.notice_shown = Some((text.to_owned(), now, None)),
+        (None, Some((_, _, gone @ None))) => *gone = Some(now),
+        (None, _) => {}
+    }
+    let Some((text, since, gone)) = state.notice_shown.clone() else { return };
+    let entering = gerak::progress(ui.ctx(), since, gerak::NOTICE);
+    let leaving = gone.map_or(1.0, |gone| 1.0 - gerak::progress(ui.ctx(), gone, gerak::NOTICE));
+    if leaving <= 0.0 {
+        state.notice_shown = None;
+        return;
+    }
+    let bottom = window.bottom() - if above_bar { BAR_HEIGHT + 18.0 } else { 28.0 } + (1.0 - entering) * 12.0;
     egui::Area::new(Id::unique("keterangan"))
         .order(egui::Order::Foreground)
         .interactable(false)
         .pivot(egui::Align2::CENTER_BOTTOM)
         .fixed_pos(pos2(window.center().x, bottom))
         .show(ui.ctx(), |ui| {
+            ui.set_opacity(entering * leaving);
             Frame::new()
                 .fill(theme::SURFACE_HIGH)
                 .stroke(Stroke::new(1.0, theme::LINE))
@@ -1090,7 +1191,7 @@ fn notice_pill(ui: &Ui, window: Rect, text: &str, above_bar: bool) {
                 .inner_margin(Margin::symmetric(18, 10))
                 .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) })
                 .show(ui, |ui| {
-                    ui.add(Label::new(RichText::new(text).font(theme::semibold(13.5)).color(theme::WHITE)).extend());
+                    ui.add(Label::new(RichText::new(&text).font(theme::semibold(13.5)).color(theme::WHITE)).extend());
                 });
         });
 }

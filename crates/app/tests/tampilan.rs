@@ -1400,6 +1400,18 @@ fn notice_shows_above_the_player_bar() {
 }
 
 #[test]
+fn notice_fades_out_after_it_is_gone() {
+    let notice = "Tautan lagu disalin.".to_owned();
+    let mut harness = harness(Setup { notice: Some(notice.clone()), ..with_player(playing(1)) });
+    harness.run();
+    harness.state_mut().setup.notice = None;
+    harness.step();
+    assert!(harness.query_by_label(&notice).is_some(), "keterangan masih memudar keluar");
+    harness.run();
+    assert!(harness.query_by_label(&notice).is_none(), "keterangan sudah hilang");
+}
+
+#[test]
 fn library_page_lists_likes_saves_and_history() {
     let mut empty = harness(Setup { route: Route::Library, ..Setup::default() });
     empty.run();

@@ -9,6 +9,7 @@
 //! media Windows, dan ikon baki, dijalankan di [`eframe::App::logic`]. Bagian
 //! itu tetap jalan selama jendelanya disembunyikan ke baki.
 
+mod gerak;
 pub mod identity;
 pub mod images;
 pub mod login;

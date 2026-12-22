@@ -1,6 +1,9 @@
 package site.bftx.musik.ui
 
 import android.os.SystemClock
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -106,12 +109,17 @@ fun NowPlaying(vm: AppVm, play: PlayState, error: String?, actions: Actions) {
                 return@Column
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (tab) {
-                    1 -> LyricsView(vm, song, play)
-                    2 -> QueueView(vm, play, actions)
-                    else -> BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val side = min(maxWidth - 48.dp, maxHeight - 24.dp).coerceAtMost(440.dp)
-                        Cover(song.thumb, side, corner = 18.dp)
+                Crossfade(targetState = tab, animationSpec = tween(Gerak.HALAMAN), label = "tab") { shown ->
+                    when (shown) {
+                        1 -> LyricsView(vm, song, play)
+                        2 -> QueueView(vm, play, actions)
+                        else -> BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            val side = min(maxWidth - 48.dp, maxHeight - 24.dp).coerceAtMost(440.dp)
+                            // Sampul lagu yang berganti memudar masuk.
+                            Crossfade(targetState = song.thumb, animationSpec = tween(Gerak.HALAMAN), label = "sampul") { thumb ->
+                                Cover(thumb, side, corner = 18.dp)
+                            }
+                        }
                     }
                 }
             }
@@ -122,15 +130,21 @@ fun NowPlaying(vm: AppVm, play: PlayState, error: String?, actions: Actions) {
 
 @Composable
 private fun TabPill(label: String, active: Boolean, onClick: () -> Unit) {
+    val back by animateColorAsState(
+        if (active) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+        tween(Gerak.WARNA),
+        label = "latar tab",
+    )
+    val ink by animateColorAsState(if (active) Warna.Teks else Warna.Redup, tween(Gerak.WARNA), label = "teks tab")
     Box(
         Modifier
             .padding(start = 6.dp)
             .clip(RoundedCornerShape(50))
-            .background(if (active) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+            .background(back)
             .selectable(selected = active, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        Text(label, style = gaya(14.sp, FontWeight.SemiBold, if (active) Warna.Teks else Warna.Redup))
+        Text(label, style = gaya(14.sp, FontWeight.SemiBold, ink))
     }
 }
 
@@ -171,9 +185,9 @@ private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, act
             }
             val liked = actions.isLiked(song.id)
             IconButton(onClick = { actions.like(song) }) {
-                Icon(
-                    if (liked) Ikon.Hati else Ikon.HatiKosong,
-                    contentDescription = if (liked) "Batal menyukai lagu yang sedang diputar" else "Sukai lagu yang sedang diputar",
+                HeartIcon(
+                    liked = liked,
+                    description = if (liked) "Batal menyukai lagu yang sedang diputar" else "Sukai lagu yang sedang diputar",
                     tint = if (liked) Warna.Pink else Warna.Redup,
                 )
             }
@@ -206,10 +220,18 @@ private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, act
                     .semantics { contentDescription = if (play.playing) "Jeda" else "Putar" },
                 contentAlignment = Alignment.Center,
             ) {
-                if (play.loading) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(30.dp))
-                } else {
-                    Icon(if (play.playing) Ikon.Jeda else Ikon.Putar, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+                // Ikon putar, jeda, dan tanda memuat saling memudar.
+                val face = when {
+                    play.loading -> 0
+                    play.playing -> 1
+                    else -> 2
+                }
+                Crossfade(targetState = face, animationSpec = tween(Gerak.WARNA), label = "tombol putar") { shown ->
+                    when (shown) {
+                        0 -> CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(30.dp))
+                        1 -> Icon(Ikon.Jeda, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+                        else -> Icon(Ikon.Putar, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+                    }
                 }
             }
             val hasNext = play.hasNext
@@ -467,14 +489,25 @@ private fun QueueView(vm: AppVm, play: PlayState, actions: Actions) {
                 }
             }
         }
+        // Kunci tiap baris tetap walaupun urutannya berubah, supaya baris yang dipindah, dihapus,
+        // atau ditambah bergerak ke tempatnya. Lagu yang muncul dua kali dibedakan urutan munculnya.
+        val keys = remember(play.queue) {
+            val seen = HashMap<String, Int>()
+            play.queue.map { song ->
+                val count = (seen[song.id] ?: 0) + 1
+                seen[song.id] = count
+                "${song.id}#$count"
+            }
+        }
         LazyColumn(state = state, modifier = Modifier.weight(1f).fillMaxWidth()) {
-            itemsIndexed(play.queue, key = { index, song -> "$index:${song.id}" }) { index, song ->
+            itemsIndexed(play.queue, key = { index, _ -> keys[index] }) { index, song ->
                 SongRow(
                     song = song,
                     current = index == play.index,
                     liked = actions.isLiked(song.id),
                     onClick = { vm.jumpTo(index) },
                     onLike = { actions.like(song) },
+                    modifier = Modifier.animateItem(),
                     actions = actions,
                     queued = index.takeIf { it != play.index },
                 )

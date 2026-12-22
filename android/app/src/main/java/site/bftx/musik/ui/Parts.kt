@@ -1,5 +1,7 @@
 package site.bftx.musik.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -200,6 +202,12 @@ fun SongRow(
     queued: Int? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
+    // Sorotan lagu yang diputar berpindah perlahan dari baris ke baris.
+    val back by animateColorAsState(
+        if (current) Warna.Pink.copy(alpha = 0.12f) else Color.Transparent,
+        tween(Gerak.WARNA),
+        label = "sorotan baris",
+    )
     Row(
         modifier
             .fillMaxWidth()
@@ -208,7 +216,7 @@ fun SongRow(
                 onLongClick = if (actions != null) ({ menu = true }) else null,
                 onLongClickLabel = if (actions != null) "Buka menu lagu" else null,
             )
-            .background(if (current) Warna.Pink.copy(alpha = 0.12f) else Color.Transparent)
+            .background(back)
             .padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -234,11 +242,11 @@ fun SongRow(
             Text(detail.joinToString(" \u00B7 "), style = Gaya.Kecil, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         IconButton(onClick = onLike) {
-            Icon(
-                if (liked) Ikon.Hati else Ikon.HatiKosong,
-                contentDescription = if (liked) "Batal menyukai ${song.title}" else "Sukai ${song.title}",
+            HeartIcon(
+                liked = liked,
+                description = if (liked) "Batal menyukai ${song.title}" else "Sukai ${song.title}",
                 tint = if (liked) Warna.Pink else Warna.Samar,
-                modifier = Modifier.size(20.dp),
+                size = 20.dp,
             )
         }
         if (actions != null) {

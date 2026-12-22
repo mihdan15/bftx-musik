@@ -963,13 +963,18 @@ fn playing(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conten
     let mut tabs = ui.new_child(UiBuilder::new().max_rect(tabs_rect).layout(Layout::left_to_right(Align::Center)));
     tabs.spacing_mut().item_spacing.x = 8.0;
     for (beside, label) in [(Beside::Lyrics, "Lirik"), (Beside::Queue, "Antrean")] {
-        if tab(&mut tabs, label, state.beside == beside).clicked() {
+        if tab(&mut tabs, label, state.beside == beside).clicked() && state.beside != beside {
             state.beside = beside;
+            state.beside_since = ui.input(|input| input.time);
         }
     }
+    // Isi tab yang baru dipilih memudar masuk sambil naik sedikit.
+    let shown = crate::gerak::progress(ui.ctx(), state.beside_since, crate::gerak::PAGE);
     let body = Rect::from_min_max(pos2(inside.left(), tabs_rect.bottom() + 10.0), inside.max);
-    let mut body_ui = ui.new_child(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
+    let lifted = body.translate(vec2(0.0, (1.0 - shown) * 10.0));
+    let mut body_ui = ui.new_child(UiBuilder::new().max_rect(lifted).layout(Layout::top_down(Align::Min)));
     body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
+    body_ui.set_opacity(shown);
     match state.beside {
         Beside::Lyrics => lyrics_view(&mut body_ui, state, cx, &song, content.lyrics),
         Beside::Queue => {

@@ -181,12 +181,14 @@ pub fn song_row(
     }
 
     let lit = response.hovered() || response.has_focus();
+    // Latar baris yang ditunjuk muncul dan hilang perlahan.
+    let lighting = ui.ctx().animate_bool_with_time(response.id.with("sorot"), lit, crate::gerak::SHIFT);
     let painter = ui.painter();
     if current {
         paint::glow(painter, rect, 14, theme::PINK.gamma_multiply(0.35), 22);
         paint::accent(painter, rect, 14, 0.92);
-    } else if lit {
-        painter.rect_filled(rect, 14, Color32::from_white_alpha(14));
+    } else if lighting > 0.0 {
+        painter.rect_filled(rect, 14, Color32::from_white_alpha((14.0 * lighting) as u8));
     }
 
     let inner = rect.shrink2(vec2(INSET + 4.0, 0.0));
