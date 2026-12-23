@@ -48,6 +48,12 @@ Versi Windows butuh Rust stable untuk `x86_64-pc-windows-msvc` dan Microsoft C++
 cargo build --release -p bftx-musik-app
 ```
 
+Installer-nya dibuat dari exe itu dengan [Inno Setup 7](https://jrsoftware.org/isinfo.php). Hasilnya di `target\installer`.
+
+```powershell
+.\installer\bangun.ps1
+```
+
 Versi Android butuh JDK 17, Android SDK 36 dengan NDK r29, Gradle 8.14, dan Rust dengan target Android serta cargo-ndk. Skrip `android\bangun.ps1` mencari alat itu di folder `.tools` di sebelah folder repo, lalu membangun satu APK rilis per jenis prosesor ke `android\app\build\outputs\apk\release`. APK ditandatangani dengan kunci yang disebut di `android\keystore.properties`, yang tidak masuk git. Tanpa berkas itu dipakai kunci debug.
 
 ```powershell
@@ -72,6 +78,7 @@ cd android; .\bangun.ps1 ":app:testDebugUnitTest"
 - `crates/app` adalah jendela Windows. Isinya disusun dengan egui dan digambar lewat Direct3D 11.
 - `android/` adalah aplikasi Android dengan Jetpack Compose dan Media3. Ia memakai mesin yang sama lewat `crates/android`, dan Media3 memutar daftar audio HLS-nya.
 - `crates/cli` adalah alat baris perintah.
+- `installer/` berisi skrip installer Windows dan terjemahan bahasa Indonesianya.
 - `web/` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret` dengan lagu contoh.
 
 ## Lisensi

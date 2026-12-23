@@ -31,7 +31,8 @@ pub fn claim_app_id(id: &str) -> Result<(), String> {
 
 /// Membuat pintasan `shortcut` ke program `exe` dengan pengenal `id`, atau
 /// memperbaikinya kalau sudah ada tetapi menunjuk program lain atau ikon lama.
-/// Benar kalau pintasannya ditulis.
+/// Pintasan ke aplikasi yang dipasang lewat pemasang tidak diambil alih salinan
+/// lain, misalnya yang dari ZIP. Benar kalau pintasannya ditulis.
 pub fn ensure_shortcut(shortcut: &Path, exe: &Path, id: &str) -> Result<bool, String> {
     windows_identity::ensure(shortcut, exe, id, DESCRIPTION)
 }
@@ -97,7 +98,7 @@ mod windows_identity {
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc, CoTaskMemFree,
         CoUninitialize, IPersistFile, STGM_READ,
     };
-    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::System::Variant::{VT_BSTR, VT_LPWSTR};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{
         FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID,
@@ -108,6 +109,9 @@ mod windows_identity {
     /// Ikon untuk pintasannya. Angka negatif berarti nomor, bukan urutan ikon
     /// di dalam berkas.
     const ICON: i32 = -(super::ICON as i32);
+
+    /// Program penghapus yang ditaruh pemasang di sebelah aplikasinya.
+    const UNINSTALLER: &str = "unins000.exe";
 
     pub fn programs_folder() -> Option<PathBuf> {
         // Aman: string hasil Windows dibaca lalu dilepas dengan CoTaskMemFree.
@@ -145,13 +149,20 @@ mod windows_identity {
 
     pub fn ensure(shortcut: &Path, exe: &Path, id: &str, description: &str) -> Result<bool, String> {
         let _com = Com::start();
-        let right =
-            |found: Shortcut| same_path(&found.target, exe) && found.id.as_deref() == Some(id) && found.icon == ICON;
+        let right = |found: Shortcut| {
+            found.id.as_deref() == Some(id)
+                && if same_path(&found.target, exe) { found.icon == ICON } else { is_installed(&found.target) }
+        };
         if read(shortcut).is_some_and(right) {
             return Ok(false);
         }
         write(shortcut, exe, id, description, ICON).map_err(|err| err.message())?;
         Ok(true)
+    }
+
+    /// `program` ada dan dipasang lewat pemasang.
+    fn is_installed(program: &Path) -> bool {
+        program.is_file() && program.with_file_name(UNINSTALLER).is_file()
     }
 
     fn same_path(first: &Path, second: &Path) -> bool {
@@ -185,10 +196,12 @@ mod windows_identity {
             link.GetIconLocation(&mut buffer, &mut icon).ok()?;
             let store: IPropertyStore = link.cast().ok()?;
             let mut value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
-            let id = if value.Anonymous.Anonymous.vt == VT_LPWSTR {
-                value.Anonymous.Anonymous.Anonymous.pwszVal.to_string().ok()
-            } else {
-                None
+            let stored = &value.Anonymous.Anonymous;
+            let id = match stored.vt {
+                VT_LPWSTR => stored.Anonymous.pwszVal.to_string().ok(),
+                // Yang ditulis pemasangnya.
+                VT_BSTR => Some(stored.Anonymous.bstrVal.to_string()),
+                _ => None,
             };
             let _ = PropVariantClear(&mut value);
             Some(Shortcut { target, id, icon })
@@ -239,6 +252,8 @@ mod windows_identity {
 
     #[cfg(test)]
     mod tests {
+        use windows::Win32::System::Com::STGM_READWRITE;
+
         use super::*;
 
         const ID: &str = "BFTX.Musik.Uji";
@@ -261,6 +276,42 @@ mod windows_identity {
             drop(com);
             assert!(ensure(&exe), "ikonnya ikon lama");
             assert!(!ensure(&exe), "ikonnya sudah baru");
+            std::fs::remove_dir_all(&folder).expect("folder uji bisa dihapus");
+        }
+
+        /// Menulis pengenalnya dengan jenis data yang dipakai Inno Setup.
+        fn write_id_like_the_installer(shortcut: &Path) -> windows::core::Result<()> {
+            let _com = Com::start();
+            // Aman: objek COM dipakai selama fungsi ini.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                let file: IPersistFile = link.cast()?;
+                file.Load(&HSTRING::from(shortcut.as_os_str()), STGM_READWRITE)?;
+                let store: IPropertyStore = link.cast()?;
+                store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(ID))?;
+                store.Commit()?;
+                file.Save(&HSTRING::from(shortcut.as_os_str()), true)
+            }
+        }
+
+        #[test]
+        fn an_installed_app_keeps_its_shortcut() {
+            let folder = std::env::temp_dir().join(format!("bftx-musik-pemasang-{}", std::process::id()));
+            let shortcut = folder.join("Uji.lnk");
+            let [installed, copy] = ["terpasang", "zip"].map(|part| folder.join(part).join("bftx-musik.exe"));
+            for file in [&installed, &installed.with_file_name(UNINSTALLER), &copy] {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "").unwrap();
+            }
+            let ensure = |exe: &Path| ensure(&shortcut, exe, ID, "Uji").expect("pintasan bisa ditulis");
+
+            assert!(ensure(&copy), "belum ada yang terpasang");
+            assert!(ensure(&installed), "yang terpasang mengambil pintasannya");
+            write_id_like_the_installer(&shortcut).expect("pengenalnya bisa ditulis");
+            assert!(!ensure(&copy), "salinan lain membiarkannya");
+            assert!(!ensure(&installed));
+            std::fs::remove_file(&installed).unwrap();
+            assert!(ensure(&copy), "yang terpasang sudah dihapus");
             std::fs::remove_dir_all(&folder).expect("folder uji bisa dihapus");
         }
     }

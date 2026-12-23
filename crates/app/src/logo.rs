@@ -6,8 +6,8 @@
 //! Gambarnya disimpan sebagai jalur, jadi selalu digambar pas untuk ukuran
 //! piksel yang diminta. Jalur yang sama dipakai `web/ikon.svg` dan ikon
 //! Android, dan uji di bawah memeriksa supaya ketiganya tidak berbeda. Berkas
-//! gambar yang dibuat dari sini (ikon exe dan ikon PNG situs) ditulis ulang
-//! dengan contoh `ikon`.
+//! gambar yang dibuat dari sini (ikon exe, ikon PNG situs, dan gambar di
+//! jendela pemasang Windows) ditulis ulang dengan contoh `ikon`.
 
 use egui::{Color32, IconData};
 use vello_cpu::color::{AlphaColor, Srgb};
@@ -26,6 +26,9 @@ const TILE: Rect = Rect::new(20.0, 10.0, 256.0, 246.0);
 const CORNER: f64 = 54.0;
 /// Titik tengah mata.
 const EYE: Point = Point::new(170.0, 74.0);
+/// Tepi kiri dan kanan [`tall`] dalam satuan jalur, lalu dasarnya, yang
+/// memotong ekornya.
+const TALL: [f64; 3] = [14.0, 252.0, 300.0];
 
 /// Ikon sampai sebesar ini memakai gambar sederhana: tanpa alur piringan,
 /// dengan mata dan label yang lebih besar.
@@ -77,28 +80,43 @@ pub fn full_icon(side: usize) -> IconData {
     draw(side, 0.0, 0.0, side <= SIMPLE_UP_TO)
 }
 
+/// Gambar tegak seukuran `width` kali `height` piksel untuk sisi kiri jendela
+/// pemasang Windows. Burungnya besar di atas pink penuh.
+pub fn tall(width: usize, height: usize) -> IconData {
+    let [left, right, bottom] = TALL;
+    let scale = width as f64 / (right - left);
+    let fit = Affine::translate((-left * scale, height as f64 - bottom * scale)) * Affine::scale(scale);
+    let all = Rect::new(left, bottom - height as f64 / scale, right, bottom);
+    compose([width, height], fit, Vec2::ZERO, all, 0.0, &DETAILED)
+}
+
 fn draw(side: usize, margin: f64, corner: f64, simple: bool) -> IconData {
-    let edge = u16::try_from(side).expect("sisi ikon muat di 16 bit");
     let (details, eye): (&[Part], f64) = if simple { (&SIMPLE, 18.0) } else { (&DETAILED, 13.0) };
     let scale = (side as f64 - 2.0 * margin) / TILE.width();
     let fit = Affine::translate((margin, margin)) * Affine::scale(scale) * Affine::translate(-TILE.origin().to_vec2());
-    let nudge = Affine::translate(to_whole_pixels(fit * EYE, eye * scale));
+    compose([side, side], fit, to_whole_pixels(fit * EYE, eye * scale), TILE, corner, details)
+}
 
+/// Burung di atas petak pink `tile` bersudut `corner`, di gambar seukuran
+/// `size` piksel. `fit` mengubah satuan jalur menjadi piksel, dan `nudge`
+/// menggeser burungnya saja.
+fn compose(size: [usize; 2], fit: Affine, nudge: Vec2, tile: Rect, corner: f64, details: &[Part]) -> IconData {
+    let [width, height] = size.map(|side| u16::try_from(side).expect("sisi gambar muat di 16 bit"));
     // Di utas ini saja. Gambarnya sekecil ini tidak perlu dibagi.
-    let mut context = RenderContext::new_with(edge, edge, RenderSettings { num_threads: 0, ..Default::default() });
+    let mut context = RenderContext::new_with(width, height, RenderSettings { num_threads: 0, ..Default::default() });
     context.set_transform(fit);
     // Burungnya digambar di petak penuh dulu, baru semuanya dipotong sekali
     // menurut petaknya. Kalau tiap bagian dipotong sendiri, tepinya menebal.
-    context.push_clip_layer(&RoundedRect::from_rect(TILE, corner).to_path(0.05));
-    paint(&mut context, &TILE.to_path(0.05), PINK);
-    context.set_transform(nudge * fit);
+    context.push_clip_layer(&RoundedRect::from_rect(tile, corner).to_path(0.05));
+    paint(&mut context, &tile.to_path(0.05), PINK);
+    context.set_transform(Affine::translate(nudge) * fit);
     for (path, color) in BIRD.iter().chain(details) {
         paint(&mut context, &BezPath::from_svg(path).expect("jalur ikon bisa dibaca"), *color);
     }
     context.pop_layer();
     context.flush();
 
-    let mut pixels = Pixmap::new(edge, edge);
+    let mut pixels = Pixmap::new(width, height);
     context.render(&mut pixels, &mut Resources::new());
     let mut rgba = pixels.take_rgba8(ImageAlphaType::Alpha);
     // Piksel yang bening pun pink. Kalau ikonnya dikecilkan lagi tanpa
@@ -106,7 +124,7 @@ fn draw(side: usize, margin: f64, corner: f64, simple: bool) -> IconData {
     for pixel in rgba.as_chunks_mut::<4>().0.iter_mut().filter(|pixel| pixel[3] == 0) {
         *pixel = [PINK.r(), PINK.g(), PINK.b(), 0];
     }
-    IconData { rgba, width: side as u32, height: side as u32 }
+    IconData { rgba, width: width.into(), height: height.into() }
 }
 
 /// Geseran kurang dari sepiksel supaya mata selebar `wide` piksel di `at`
@@ -172,6 +190,21 @@ mod tests {
         }
         // Yang penuh tidak punya bagian bening sama sekali.
         assert!(full_icon(180).rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
+    fn the_tall_picture_is_full_of_pink() {
+        // Dua piksel per satuan jalur, dengan dasar di 300.
+        let icon = tall(476, 910);
+        assert_eq!((icon.width, icon.height), (476, 910));
+        assert!(icon.rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+        let at = |x: usize, y: usize| pixel(&icon, (x - 14) * 2, 910 - (300 - y) * 2);
+        for (x, y) in [(0, 0), (475, 0), (475, 909)] {
+            assert_eq!(pixel(&icon, x, y), PINK, "pojok {x}, {y}");
+        }
+        assert_eq!(at(170, 74), CREAM, "mata");
+        assert_eq!(at(140, 60), INK, "kepala");
+        assert_eq!(at(47, 299), INK, "ekornya sampai tepi bawah");
     }
 
     /// Situs dan Android memakai jalur yang sama dengan aplikasi ini.

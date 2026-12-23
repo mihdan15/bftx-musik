@@ -1,6 +1,7 @@
 //! Membuat berkas gambar ikon dari jalur di `logo`: ikon Windows
-//! `assets/bftx-musik.ico`, yang ditanam ke `bftx-musik.exe` saat build, dan
-//! dua ikon PNG untuk situs. Jalankan lagi kalau gambar ikonnya berubah:
+//! `assets/bftx-musik.ico`, yang ditanam ke `bftx-musik.exe` saat build, dua
+//! ikon PNG untuk situs, dan gambar di jendela pemasang Windows. Jalankan lagi
+//! kalau gambar ikonnya berubah:
 //!
 //! ```text
 //! cargo run -p bftx-musik-app --example ikon
@@ -20,18 +21,20 @@ use egui::IconData;
 /// pada skala layar 100 sampai 400 persen.
 const SIZES: [usize; 14] = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256];
 
+/// Ukuran gambar kiri dan gambar pojok di jendela pemasang Inno Setup, pada
+/// skala layar 100, 125, 150, 175, 200, 225, dan 250 persen.
+const INSTALLER: [(usize, usize, usize); 7] = [
+    (202, 386, 58),
+    (269, 515, 77),
+    (336, 643, 97),
+    (403, 772, 116),
+    (430, 824, 124),
+    (498, 953, 143),
+    (534, 1022, 159),
+];
+
 fn main() -> ExitCode {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let site = root.join("../../web");
-    let made = windows_icon().and_then(|ico| {
-        Ok([
-            (root.join("assets/bftx-musik.ico"), ico),
-            (site.join("ikon-32.png"), png(logo::icon(32))?),
-            // Untuk layar utama iPhone, yang membulatkan sudutnya sendiri.
-            (site.join("ikon-180.png"), png(logo::full_icon(180))?),
-        ])
-    });
-    let files = match made {
+    let files = match pictures() {
         Ok(files) => files,
         Err(err) => {
             eprintln!("Ikon tidak bisa dijadikan PNG: {err}");
@@ -46,6 +49,24 @@ fn main() -> ExitCode {
         println!("{} ({} byte)", path.display(), bytes.len());
     }
     ExitCode::SUCCESS
+}
+
+/// Semua berkas gambarnya, dengan letaknya.
+fn pictures() -> image::ImageResult<Vec<(PathBuf, Vec<u8>)>> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let site = root.join("../../web");
+    let installer = root.join("../../installer/gambar");
+    let mut files = vec![
+        (root.join("assets/bftx-musik.ico"), windows_icon()?),
+        (site.join("ikon-32.png"), png(logo::icon(32))?),
+        // Untuk layar utama iPhone, yang membulatkan sudutnya sendiri.
+        (site.join("ikon-180.png"), png(logo::full_icon(180))?),
+    ];
+    for (width, height, corner) in INSTALLER {
+        files.push((installer.join(format!("kiri-{width}.png")), png(logo::tall(width, height))?));
+        files.push((installer.join(format!("pojok-{corner}.png")), png(logo::icon(corner))?));
+    }
+    Ok(files)
 }
 
 fn png(icon: IconData) -> image::ImageResult<Vec<u8>> {
