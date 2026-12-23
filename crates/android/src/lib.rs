@@ -93,22 +93,27 @@ fn dispatch(method: &str, args: &str) -> Answer {
             let hls = engine.hls_audio_playlist(&resolved).ok();
             Ok(dto::resolved(&resolved, hls.as_deref()))
         }
-        "set_session" => match args.get("cookies") {
-            None | Some(Value::Null) => {
-                engine.set_session(None);
-                Ok(Value::Null)
-            }
-            Some(list) => {
-                let cookies = dto::pairs(list).ok_or_else(|| failure("args", "kuki tidak dikenal".to_owned()))?;
-                let session = Session::new(cookies)
-                    .ok_or_else(|| failure("signed_out", "kuki sesi Google tidak lengkap".to_owned()))?;
-                engine.set_session(Some(session));
-                Ok(Value::Null)
-            }
-        },
+        "set_session" => {
+            let cookies = args.get("cookies").filter(|cookies| !cookies.is_null());
+            engine.set_session(cookies.map(session).transpose()?);
+            Ok(Value::Null)
+        }
         "account" => engine.account().map(|account| dto::account(&account)).map_err(error),
         "library" => engine.youtube_library().map(|library| dto::library(&library)).map_err(error),
-        "session_rejected" => Ok(json!(engine.take_session_rejected())),
+        // Akun dari sesi yang belum dipakai: yang baru didapat, atau yang
+        // terakhir ditolak YouTube. Kukinya kembali dalam keadaan terbaru.
+        "recognize" => {
+            let (session, account) = engine.recognize(session(&args["cookies"])?).map_err(error)?;
+            Ok(json!({ "cookies": session.cookies(), "account": dto::account(&account) }))
+        }
+        // Kabar tentang sesi yang dipakai sejak terakhir ditanya.
+        "session_news" => {
+            let refreshed = engine.take_refreshed_session();
+            Ok(json!({
+                "doubted": engine.take_session_doubt(),
+                "cookies": refreshed.as_ref().map(Session::cookies),
+            }))
+        }
         "explore" => engine.explore().map(|explore| dto::explore(&explore)).map_err(error),
         "mood" => {
             let mood = dto::mood_from(&args).ok_or_else(|| failure("args", "suasana tidak dikenal".to_owned()))?;
@@ -145,6 +150,12 @@ fn dispatch(method: &str, args: &str) -> Answer {
         }
         other => Err(failure("args", format!("perintah tidak dikenal: {other}"))),
     }
+}
+
+/// Sesi akun Google dari daftar pasangan nama dan nilai kuki.
+fn session(cookies: &Value) -> Result<Session, Value> {
+    let cookies = dto::pairs(cookies).ok_or_else(|| failure("args", "kuki tidak dikenal".to_owned()))?;
+    Session::new(cookies).ok_or_else(|| failure("signed_out", "kuki sesi Google tidak lengkap".to_owned()))
 }
 
 /// Isian teks `name` dari argumen, tidak boleh kosong.
@@ -308,8 +319,10 @@ mod tests {
         assert_eq!(answer("set_session", r#"{"cookies": [["PREF", "hl=id"]]}"#)["error"]["kind"], "signed_out");
         assert_eq!(answer("set_session", r#"{"cookies": [["PREF"]]}"#)["error"]["kind"], "args");
         assert!(answer("set_session", r#"{"cookies": null}"#)["ok"].is_null());
-        assert_eq!(answer("session_rejected", "")["ok"], false);
+        assert_eq!(answer("session_news", "")["ok"], json!({ "doubted": false, "cookies": null }));
         assert_eq!(answer("account", "")["error"]["kind"], "signed_out", "belum masuk");
+        assert_eq!(answer("recognize", r#"{"cookies": [["PREF", "hl=id"]]}"#)["error"]["kind"], "signed_out");
+        assert_eq!(answer("recognize", "{}")["error"]["kind"], "args");
         assert!(answer("ua", "")["ok"].as_str().unwrap().starts_with("Mozilla/5.0"));
     }
 }

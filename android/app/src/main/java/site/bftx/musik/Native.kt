@@ -21,14 +21,18 @@ object Native {
  */
 class EngineError(val kind: String, message: String) : Exception(message) {
     val offline: Boolean get() = kind == "network"
+    val signedOut: Boolean get() = kind == "signed_out"
 }
+
+/** Yang menjalankan perintah mesin. Hanya diganti di pengujian. */
+internal var engine: (method: String, args: String) -> String? = { method, args -> Native.call(method, args) }
 
 /**
  * Menjalankan perintah mesin dan mengembalikan isian `ok` (bisa [JSONObject.NULL]). Melempar
  * [EngineError] kalau gagal. Menunggu jaringan, jadi jangan dipanggil di utas tampilan.
  */
 fun engineCall(method: String, args: JSONObject = JSONObject()): Any {
-    val text = Native.call(method, args.toString()) ?: throw EngineError("other", "mesin tidak menjawab")
+    val text = engine(method, args.toString()) ?: throw EngineError("other", "mesin tidak menjawab")
     val answer = JSONObject(text)
     val error = answer.optJSONObject("error")
     if (error != null) throw EngineError(error.optString("kind", "other"), error.optString("message", ""))

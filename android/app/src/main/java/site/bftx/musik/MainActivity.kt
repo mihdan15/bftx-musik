@@ -45,4 +45,9 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         vm.checkUpdateIfDue()
     }
+
+    override fun onStop() {
+        super.onStop()
+        vm.hidden()
+    }
 }

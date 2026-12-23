@@ -10,6 +10,7 @@
 //! jalan selama jendelanya disembunyikan ke baki.
 
 pub mod browser;
+mod checkup;
 #[cfg(windows)]
 mod cover;
 pub mod crash;
@@ -55,6 +56,7 @@ use bftx_musik_core::player::{Change, Player, Snapshot, Status};
 use bftx_musik_core::translate::Translation;
 use bftx_musik_core::{Engine, Error, equalizer, guard, palette, update};
 
+use crate::checkup::Checkups;
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
 use crate::playlists::{PlaylistId, Playlists};
@@ -145,10 +147,17 @@ const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const SETTINGS_SETTLE: Duration = Duration::from_secs(2);
 /// Saran pencarian diminta setelah pengetikan berhenti selama ini.
 const SUGGEST_WAIT: Duration = Duration::from_millis(180);
-/// Lama keterangan singkat di atas bilah pemutar tampil.
+/// Lama keterangan singkat di atas bilah pemutar tampil, dan lama untuk tiap
+/// hurufnya kalau panjang.
 const NOTICE_SHOWN: Duration = Duration::from_millis(2600);
+const NOTICE_LETTER: Duration = Duration::from_millis(60);
 /// Selama lagu berjalan, posisinya di sesi terakhir diperbarui sesering ini.
 const SESSION_EVERY: Duration = Duration::from_secs(20);
+/// Kuki sesi akun yang diperbarui YouTube disimpan paling sering sekali dalam
+/// selang ini.
+const ACCOUNT_EVERY: Duration = Duration::from_secs(60);
+/// Nama akun sebelum YouTube Music memberi tahu namanya.
+const UNNAMED: &str = "Akun Google";
 
 /// Yang diminta ke mesin. Dijalankan di utas tersendiri.
 #[derive(Clone)]
@@ -175,6 +184,12 @@ enum Request {
     },
     /// Buka jendela masuk Google dan tunggu sampai selesai.
     SignIn,
+    /// Akun `session`, yang belum dipakai: sesi yang baru didapat, atau yang
+    /// terakhir ditolak YouTube.
+    Recognize {
+        generation: u64,
+        session: Session,
+    },
     /// Saran pencarian untuk teks yang sedang diketik.
     Suggest {
         text: String,
@@ -202,28 +217,60 @@ enum Request {
     Update,
 }
 
-/// Hasil jendela masuk Google, setelah sesinya diperiksa ke YouTube.
-enum SignedIn {
-    Done(Session, Account),
-    Cancelled,
-    Failed(String),
-}
-
 /// Jawaban sebuah [`Request`].
 enum Arrival {
     Home(Load<Vec<Shelf>>),
-    Songs { search: u64, songs: Load<Vec<Song>> },
-    Links { search: u64, kind: SearchKind, links: Load<Vec<Link>> },
-    Page { target: Target, page: Load<Page> },
-    Lyrics { video_id: String, lyrics: Load<Option<Found>> },
-    Account { generation: u64, outcome: Result<(Account, Load<AccountLibrary>), Error> },
-    SignIn(SignedIn),
-    Suggest { text: String, found: Vec<String> },
-    Radio { radio: u64, song: Song, songs: Result<Vec<Song>, Error> },
+    Songs {
+        search: u64,
+        songs: Load<Vec<Song>>,
+    },
+    Links {
+        search: u64,
+        kind: SearchKind,
+        links: Load<Vec<Link>>,
+    },
+    Page {
+        target: Target,
+        page: Load<Page>,
+    },
+    Lyrics {
+        video_id: String,
+        lyrics: Load<Option<Found>>,
+    },
+    Account {
+        generation: u64,
+        outcome: Result<(Account, Load<AccountLibrary>), Error>,
+    },
+    SignIn(login::SignIn),
+    /// Akun `session`. Sesi di dalam hasilnya membawa kuki terbarunya.
+    Recognize {
+        generation: u64,
+        session: Session,
+        outcome: Result<(Session, Account), Error>,
+    },
+    Suggest {
+        text: String,
+        found: Vec<String>,
+    },
+    Radio {
+        radio: u64,
+        song: Song,
+        songs: Result<Vec<Song>, Error>,
+    },
     Explore(Load<Explore>),
-    Mood { params: String, shelves: Load<Vec<Shelf>> },
-    Translate { video_id: String, to: String, found: Load<Translation> },
-    Latin { video_id: String, found: Load<Vec<Option<String>>> },
+    Mood {
+        params: String,
+        shelves: Load<Vec<Shelf>>,
+    },
+    Translate {
+        video_id: String,
+        to: String,
+        found: Load<Translation>,
+    },
+    Latin {
+        video_id: String,
+        found: Load<Vec<Option<String>>>,
+    },
     Update(Result<String, Error>),
 }
 
@@ -248,7 +295,11 @@ impl Request {
                 let outcome = engine.account().map(|account| (account, loaded(engine.youtube_library())));
                 Arrival::Account { generation, outcome }
             }
-            Request::SignIn => Arrival::SignIn(sign_in(engine)),
+            Request::SignIn => Arrival::SignIn(login::sign_in()),
+            Request::Recognize { generation, session } => {
+                let outcome = engine.recognize(session.clone());
+                Arrival::Recognize { generation, session, outcome }
+            }
             // Saran yang gagal dimuat tidak perlu diberitahukan: kolom cari
             // tetap bisa dipakai tanpanya.
             Request::Suggest { text } => {
@@ -287,7 +338,10 @@ impl Request {
             Request::Account { generation } => {
                 Arrival::Account { generation, outcome: Err(Error::Network(detail.to_owned())) }
             }
-            Request::SignIn => Arrival::SignIn(SignedIn::Failed(detail.to_owned())),
+            Request::SignIn => Arrival::SignIn(login::SignIn::Failed(login::STOPPED.to_owned())),
+            Request::Recognize { generation, session } => {
+                Arrival::Recognize { generation, session, outcome: Err(Error::Network(detail.to_owned())) }
+            }
             Request::Suggest { text } => Arrival::Suggest { text, found: Vec::new() },
             Request::Radio { radio, song } => {
                 Arrival::Radio { radio, song, songs: Err(Error::Network(detail.to_owned())) }
@@ -297,24 +351,6 @@ impl Request {
             Request::Translate { video_id, to, .. } => Arrival::Translate { video_id, to, found: failed(detail) },
             Request::Latin { video_id, .. } => Arrival::Latin { video_id, found: failed(detail) },
             Request::Update => Arrival::Update(Err(Error::Network(detail.to_owned()))),
-        }
-    }
-}
-
-/// Membuka jendela masuk Google, lalu memastikan YouTube Music mengenali
-/// sesi yang didapat. Sesinya langsung dipakai mesin kalau dikenali.
-fn sign_in(engine: &Engine) -> SignedIn {
-    let session = match login::sign_in() {
-        login::SignIn::Signed(session) => session,
-        login::SignIn::Cancelled => return SignedIn::Cancelled,
-        login::SignIn::Failed(detail) => return SignedIn::Failed(detail),
-    };
-    engine.set_session(Some(session.clone()));
-    match engine.account() {
-        Ok(account) => SignedIn::Done(session, account),
-        Err(err) => {
-            engine.set_session(None);
-            SignedIn::Failed(format!("Google menerima masuknya, tetapi YouTube Music tidak mengenali sesinya ({err})."))
         }
     }
 }
@@ -461,6 +497,12 @@ pub struct App {
     /// Bertambah tiap kali sesi akun berganti, supaya jawaban untuk sesi
     /// lama dilewati.
     account_generation: u64,
+    /// Kapan akunnya ditanyakan ke YouTube lagi.
+    checkups: Checkups,
+    /// Sesi akun yang kukinya diperbarui YouTube dan belum disimpan, dan
+    /// kapan terakhir disimpan.
+    renewed_session: Option<Session>,
+    renewed_saved: Option<Instant>,
     /// Kontrol media Windows. Kosong sebelum jendelanya ada, dan kalau
     /// Windows menolak.
     media: Option<MediaControls>,
@@ -509,6 +551,9 @@ pub struct App {
     arrivals: Receiver<Arrival>,
     for_arrivals: Sender<Arrival>,
     ctx: egui::Context,
+    /// Di pengujian modul ini permintaan hanya dicatat, tidak dijalankan.
+    #[cfg(test)]
+    sent: Vec<Request>,
 }
 
 impl App {
@@ -548,11 +593,15 @@ impl App {
         }
         // Sesi akun dipasang sebelum beranda diminta, supaya beranda yang
         // dimuat adalah beranda akun itu.
-        let account = match store.load_account().and_then(|saved| Some((Session::new(saved.cookies)?, saved.account))) {
-            Some((session, account)) => {
-                engine.set_session(Some(session));
-                AccountState::SignedIn { account, library: Load::Loading }
-            }
+        let account = match store.load_account() {
+            Some(saved) if saved.rejected => AccountState::Expired,
+            Some(saved) => match Session::new(saved.cookies) {
+                Some(session) => {
+                    engine.set_session(Some(session));
+                    AccountState::SignedIn { account: saved.account, library: Load::Loading }
+                }
+                None => AccountState::SignedOut,
+            },
             None => AccountState::SignedOut,
         };
         // Versi baru yang sudah pernah ditemukan langsung diberitahukan lagi.
@@ -587,6 +636,9 @@ impl App {
             mini: None,
             account,
             account_generation: 0,
+            checkups: Checkups::default(),
+            renewed_session: None,
+            renewed_saved: None,
             media: None,
             media_tried: false,
             tray: None,
@@ -612,11 +664,11 @@ impl App {
             arrivals,
             for_arrivals,
             ctx: ctx.clone(),
+            #[cfg(test)]
+            sent: Vec::new(),
         };
         app.send(Request::Home);
-        if app.account.is_signed_in() {
-            app.send(Request::Account { generation: 0 });
-        }
+        app.ask_account();
         app
     }
 
@@ -739,9 +791,7 @@ impl App {
         while let Ok(arrival) = self.arrivals.try_recv() {
             self.accept(arrival);
         }
-        if self.engine.take_session_rejected() && self.account.is_signed_in() {
-            self.session_ended();
-        }
+        self.keep_account(ctx);
 
         let snapshot = self.player.snapshot();
         let title = window_title(&snapshot);
@@ -796,6 +846,63 @@ impl App {
         }
     }
 
+    /// Menjaga sesi akun: menyimpan kuki yang diperbarui YouTube, dan
+    /// menanyakan akunnya kalau ada jawaban yang meragukan atau sudah waktunya
+    /// ditanyakan lagi.
+    fn keep_account(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if let Some(session) = self.engine.take_refreshed_session() {
+            self.renewed_session = Some(session);
+        }
+        if self.renewed_session.is_some() {
+            let since = self.renewed_saved.map_or(ACCOUNT_EVERY, |at| now.saturating_duration_since(at));
+            if since >= ACCOUNT_EVERY {
+                self.save_renewed_session();
+            } else {
+                ctx.request_repaint_after(ACCOUNT_EVERY - since);
+            }
+        }
+        let doubted = self.engine.take_session_doubt() && self.account.is_signed_in() && self.checkups.doubt(now);
+        match self.checkups.due(now) {
+            _ if doubted => self.ask_account(),
+            Some(Duration::ZERO) => self.ask_account(),
+            Some(wait) => ctx.request_repaint_after(wait),
+            None => {}
+        }
+    }
+
+    /// Menyimpan sesi akun yang kukinya diperbarui YouTube.
+    fn save_renewed_session(&mut self) {
+        let Some(session) = self.renewed_session.take() else { return };
+        if let AccountState::SignedIn { account, .. } = &self.account {
+            let saved = self.store.save_account(&SavedAccount::new(&session, account.clone()));
+            self.renewed_saved = Some(Instant::now());
+            if saved.is_err() {
+                // Dicoba lagi nanti.
+                self.renewed_session = Some(session);
+            }
+        }
+    }
+
+    /// Menanyakan akunnya ke YouTube: akun yang sedang dipakai dengan isi
+    /// pustakanya, atau akun tersimpan yang terakhir ditolak.
+    fn ask_account(&mut self) {
+        let generation = self.account_generation;
+        let request = match &self.account {
+            AccountState::SignedIn { .. } => Request::Account { generation },
+            AccountState::Expired | AccountState::Failed(_) => {
+                let Some(session) = self.store.load_account().and_then(|saved| Session::new(saved.cookies)) else {
+                    self.checkups = Checkups::default();
+                    return;
+                };
+                Request::Recognize { generation, session }
+            }
+            AccountState::SignedOut | AccountState::SigningIn | AccountState::Checking => return,
+        };
+        self.checkups.asked();
+        self.send(request);
+    }
+
     /// Timer tidur: menjeda musik begitu waktunya habis. Lagu yang masih
     /// dimuat dijeda begitu mulai berjalan.
     fn sleep_tick(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
@@ -840,7 +947,9 @@ impl App {
 
     /// Menampilkan keterangan singkat di atas bilah pemutar.
     fn notify(&mut self, text: impl Into<String>) {
-        self.notice = Some((text.into(), Instant::now() + NOTICE_SHOWN));
+        let text = text.into();
+        let shown = NOTICE_SHOWN.max(NOTICE_LETTER * text.chars().count() as u32);
+        self.notice = Some((text, Instant::now() + shown));
         self.ctx.request_repaint();
     }
 
@@ -1143,8 +1252,12 @@ impl App {
                 }
             }
             Action::SignIn => {
-                if self.account != AccountState::SigningIn {
+                if self.account.can_sign_in() {
                     self.account = AccountState::SigningIn;
+                    // Jawaban untuk akun yang tersimpan tidak dipakai lagi.
+                    // Kalau jendelanya ditutup, akun itu ditanyakan lagi.
+                    self.account_generation += 1;
+                    self.checkups.failed(Instant::now());
                     self.send(Request::SignIn);
                 }
             }
@@ -1212,8 +1325,7 @@ impl App {
                 Route::Library => {
                     if let AccountState::SignedIn { library, .. } = &mut self.account {
                         *library = Load::Loading;
-                        let generation = self.account_generation;
-                        self.send(Request::Account { generation });
+                        self.ask_account();
                     }
                 }
                 Route::Own(_) => {}
@@ -1343,19 +1455,131 @@ impl App {
         send(Command::WindowLevel(mini_level(self.settings.mini_on_top)));
     }
 
-    /// Sesi akun ditolak YouTube: sesinya dilepas dan dihapus dari
-    /// simpanan, dan pengguna diminta masuk lagi.
+    /// YouTube tidak mengenali sesi akunnya lagi: sesinya dilepas, dan pengguna
+    /// diminta masuk lagi. Sesinya tetap disimpan, karena penolakannya bisa
+    /// sementara. Kalau nanti dikenali lagi, akunnya dipakai lagi.
     fn session_ended(&mut self) {
+        self.save_renewed_session();
         self.engine.set_session(None);
-        self.store.clear_account();
+        if let Some(saved) = self.store.load_account() {
+            let _ = self.store.save_account(&SavedAccount { rejected: true, ..saved });
+        }
         self.account = AccountState::Expired;
         self.account_changed();
+        self.checkups.failed(Instant::now());
     }
 
-    /// Sesi akun berganti: beranda dan halaman yang tersimpan dimuat ulang,
-    /// karena isinya bergantung pada akun. Jawaban untuk sesi lama dilewati.
+    /// Memakai sesi yang baru didapat atau yang dikenali lagi, dan
+    /// menyimpannya. Kalau tidak bisa disimpan hasilnya `false`, dan akunnya
+    /// dipakai sampai aplikasi ditutup.
+    fn use_account(&mut self, session: Session, account: Account) -> bool {
+        let stored = self.store.save_account(&SavedAccount::new(&session, account.clone())).is_ok();
+        self.engine.set_session(Some(session));
+        self.account = AccountState::SignedIn { account, library: Load::Loading };
+        self.account_changed();
+        self.ask_account();
+        stored
+    }
+
+    /// Masuk gagal karena `detail`. Menu akunnya dibuka supaya sebabnya
+    /// terbaca, kecuali Pengaturan sedang terbuka dan menampilkannya.
+    fn sign_in_failed(&mut self, detail: String) {
+        self.account = AccountState::Failed(detail);
+        if self.view.settings.is_none() {
+            egui::Popup::open_id(&self.ctx, profile::menu_id());
+        }
+    }
+
+    /// Hasil jendela masuk Google.
+    fn signed_in(&mut self, outcome: login::SignIn) {
+        match outcome {
+            login::SignIn::Signed(session) => {
+                // Disimpan sebelum ditanyakan, supaya tidak hilang kalau
+                // aplikasinya ditutup selagi menunggu jawabannya.
+                let account = Account { name: UNNAMED.to_owned(), handle: None, photo: None };
+                let _ = self.store.save_account(&SavedAccount::new(&session, account));
+                self.account = AccountState::Checking;
+                self.send(Request::Recognize { generation: self.account_generation, session });
+            }
+            login::SignIn::Cancelled if self.store.load_account().is_some() => self.account = AccountState::Expired,
+            login::SignIn::Cancelled => self.account = AccountState::SignedOut,
+            login::SignIn::Failed(detail) => self.sign_in_failed(detail),
+        }
+    }
+
+    /// Jawaban YouTube tentang sesi yang baru didapat, atau yang terakhir
+    /// ditolak.
+    fn recognized(&mut self, session: Session, outcome: Result<(Session, Account), Error>) {
+        let new = self.account == AccountState::Checking;
+        match outcome {
+            Ok((session, account)) => {
+                let name = account.name.clone();
+                let stored = self.use_account(session, account);
+                if new && stored {
+                    self.notify(format!("Masuk sebagai {name}."));
+                } else if new {
+                    self.notify(format!(
+                        "Masuk sebagai {name}, tetapi akunnya tidak bisa disimpan di komputer ini. \
+                         Anda perlu masuk lagi setelah aplikasi ditutup."
+                    ));
+                }
+            }
+            Err(Error::SignedOut) if new => {
+                self.store.clear_account();
+                let detail = "Google menerima masuknya, tetapi YouTube Music tidak mengenali sesinya.";
+                self.sign_in_failed(detail.to_owned());
+            }
+            // Masuknya sudah selesai. Namanya menyusul begitu YouTube bisa
+            // dihubungi.
+            Err(_) if new => {
+                self.use_account(session, Account { name: UNNAMED.to_owned(), handle: None, photo: None });
+                self.notify("Masuk berhasil, tetapi YouTube Music belum bisa dihubungi.");
+            }
+            Err(_) => self.checkups.failed(Instant::now()),
+        }
+    }
+
+    /// Jawaban YouTube tentang akun yang sedang dipakai dan isi pustakanya.
+    fn account_answered(&mut self, outcome: Result<(Account, Load<AccountLibrary>), Error>) {
+        let AccountState::SignedIn { account, library } = &mut self.account else { return };
+        match outcome {
+            Ok((found, answer)) => {
+                // Pustaka yang sudah tampil tidak diganti jawaban yang gagal.
+                if answer.failure().is_none() || library.ready().is_none() {
+                    *library = answer;
+                }
+                // Nama atau foto yang berganti di YouTube ikut diingat.
+                if *account != found {
+                    *account = found.clone();
+                    if let Some(saved) = self.store.load_account() {
+                        let _ = self.store.save_account(&SavedAccount { account: found, ..saved });
+                    }
+                }
+                if self.checkups.recognized(Instant::now()) {
+                    self.reload();
+                }
+            }
+            Err(Error::SignedOut) => self.session_ended(),
+            Err(err) => {
+                if library.ready().is_none() {
+                    *library = loaded(Err(err));
+                }
+                self.checkups.failed(Instant::now());
+            }
+        }
+    }
+
+    /// Sesi akun berganti. Jawaban dan kuki untuk sesi lama dilewati.
     fn account_changed(&mut self) {
         self.account_generation += 1;
+        self.checkups = Checkups::default();
+        self.renewed_session = None;
+        self.reload();
+    }
+
+    /// Memuat ulang beranda dan halaman yang tersimpan, karena isinya
+    /// bergantung pada akun.
+    fn reload(&mut self) {
         self.home = Load::Loading;
         self.send(Request::Home);
         self.pages.clear();
@@ -1564,13 +1788,17 @@ impl App {
     }
 
     /// Menyimpan yang belum tersimpan sebelum aplikasi ditutup: pengaturan
-    /// yang baru berubah, antrean, dan posisi lagunya.
+    /// yang baru berubah, antrean, posisi lagunya, dan kuki sesi akun.
     fn save_all(&mut self) {
         if self.settings_changed.is_some() {
             self.save_settings();
         }
         let snapshot = self.player.snapshot();
         self.keep_session(&snapshot, true);
+        if let Some(session) = self.engine.take_refreshed_session() {
+            self.renewed_session = Some(session);
+        }
+        self.save_renewed_session();
     }
 
     fn save_settings(&mut self) {
@@ -1661,6 +1889,14 @@ impl App {
     /// Menjalankan permintaan di utas sendiri, supaya jendela tidak menunggu
     /// jaringan. Jawabannya diambil [`App::frame`].
     fn send(&mut self, request: Request) {
+        #[cfg(test)]
+        self.sent.push(request);
+        #[cfg(not(test))]
+        self.run(request);
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    fn run(&mut self, request: Request) {
         let engine = Arc::clone(&self.engine);
         let sender = self.for_arrivals.clone();
         let ctx = self.ctx.clone();
@@ -1703,45 +1939,15 @@ impl App {
                     *slot = lyrics;
                 }
             }
-            Arrival::SignIn(outcome) => match outcome {
-                SignedIn::Done(session, account) => {
-                    let saved = SavedAccount { cookies: session.cookies().to_vec(), account: account.clone() };
-                    // Kalau gagal disimpan, akunnya tetap dipakai sampai
-                    // aplikasi ditutup.
-                    let _ = self.store.save_account(&saved);
-                    self.account = AccountState::SignedIn { account, library: Load::Loading };
-                    self.account_changed();
-                    let generation = self.account_generation;
-                    self.send(Request::Account { generation });
+            Arrival::SignIn(outcome) => self.signed_in(outcome),
+            Arrival::Recognize { generation, session, outcome } => {
+                if generation == self.account_generation {
+                    self.recognized(session, outcome);
                 }
-                SignedIn::Cancelled => {
-                    if self.account == AccountState::SigningIn {
-                        self.account = AccountState::SignedOut;
-                    }
-                }
-                SignedIn::Failed(detail) => self.account = AccountState::Failed(detail),
-            },
+            }
             Arrival::Account { generation, outcome } => {
-                if generation != self.account_generation || !self.account.is_signed_in() {
-                    return;
-                }
-                match outcome {
-                    Ok((account, library)) => {
-                        // Nama atau foto yang berganti di YouTube ikut diingat.
-                        if let Some(mut saved) = self.store.load_account()
-                            && saved.account != account
-                        {
-                            saved.account = account.clone();
-                            let _ = self.store.save_account(&saved);
-                        }
-                        self.account = AccountState::SignedIn { account, library };
-                    }
-                    Err(Error::SignedOut) => self.session_ended(),
-                    Err(err) => {
-                        if let AccountState::SignedIn { library, .. } = &mut self.account {
-                            *library = loaded(Err(err));
-                        }
-                    }
+                if generation == self.account_generation {
+                    self.account_answered(outcome);
                 }
             }
             Arrival::Suggest { text, found } => {
@@ -1849,6 +2055,281 @@ mod tests {
     use bftx_musik_core::model::Named;
 
     use super::*;
+
+    /// Aplikasi dengan data di folder kosong, dan permintaannya hanya dicatat.
+    #[cfg(windows)]
+    struct Desk {
+        app: App,
+        store: Store,
+    }
+
+    #[cfg(windows)]
+    impl Desk {
+        fn new(name: &str) -> Desk {
+            let folder = std::env::temp_dir().join(format!("bftx-musik-uji-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            Desk::reopened(Store::at(folder))
+        }
+
+        /// Aplikasi yang dibuka lagi dengan data yang sama.
+        fn reopened(store: Store) -> Desk {
+            Desk { app: App::with_store(&egui::Context::default(), store.clone()), store }
+        }
+
+        /// Permintaan sejak terakhir ditanya, menurut namanya.
+        fn sent(&mut self) -> Vec<&'static str> {
+            let name = |request: Request| match request {
+                Request::Home => "beranda",
+                Request::Account { .. } => "akun",
+                Request::SignIn => "jendela masuk",
+                Request::Recognize { .. } => "periksa",
+                _ => "lain",
+            };
+            self.app.sent.drain(..).map(name).collect()
+        }
+
+        /// Jawaban untuk pertanyaan terakhir tentang sesi yang belum dipakai.
+        fn recognize(&mut self, session: &Session, outcome: Result<&str, Error>) {
+            let generation = self.app.account_generation;
+            let outcome = outcome.map(|name| (session.clone(), named(name)));
+            self.app.accept(Arrival::Recognize { generation, session: session.clone(), outcome });
+        }
+
+        /// Jawaban untuk pertanyaan terakhir tentang akun yang dipakai.
+        fn answer(&mut self, outcome: Result<&str, Error>) {
+            let generation = self.app.account_generation;
+            let outcome = outcome.map(|name| (named(name), Load::Ready(AccountLibrary::default())));
+            self.app.accept(Arrival::Account { generation, outcome });
+        }
+
+        /// Masuk lewat jendela Google dengan `session`, sampai namanya tampil.
+        fn sign_in(&mut self, session: &Session, name: &str) {
+            self.app.apply(Action::SignIn);
+            self.app.accept(Arrival::SignIn(login::SignIn::Signed(session.clone())));
+            self.recognize(session, Ok(name));
+            self.answer(Ok(name));
+        }
+
+        /// Nama akun yang dipakai.
+        fn name(&self) -> Option<&str> {
+            match &self.app.account {
+                AccountState::SignedIn { account, .. } => Some(&account.name),
+                _ => None,
+            }
+        }
+
+        /// Sesi yang tersimpan: kukinya, dan apakah terakhir ditolak.
+        fn saved(&self) -> Option<(String, bool)> {
+            let saved = self.store.load_account()?;
+            Some((Session::new(saved.cookies).unwrap().cookie_header(), saved.rejected))
+        }
+
+        /// Membuat sesinya tidak bisa disimpan: nama berkas sementaranya
+        /// dipakai sebuah folder.
+        fn block(&self, blocked: bool) {
+            let taken = self.store.folder().unwrap().join("akun.bin.tmp");
+            if blocked { std::fs::create_dir_all(taken) } else { std::fs::remove_dir(taken) }.unwrap();
+        }
+
+        fn tick(&mut self) {
+            let ctx = self.app.ctx.clone();
+            self.app.tick(&ctx);
+        }
+
+        fn menu_open(&self) -> bool {
+            egui::Popup::is_id_open(&self.app.ctx, profile::menu_id())
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            if let Some(folder) = self.store.folder() {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        }
+    }
+
+    fn named(name: &str) -> Account {
+        Account { name: name.to_owned(), handle: None, photo: None }
+    }
+
+    fn session(key: &str) -> Session {
+        Session::new(vec![("SAPISID".to_owned(), key.to_owned())]).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn signing_in_keeps_the_session_from_the_start() {
+        let mut desk = Desk::new("masuk");
+        assert_eq!(desk.sent(), ["beranda"]);
+        desk.app.apply(Action::SignIn);
+        desk.app.apply(Action::SignIn);
+        assert_eq!(desk.sent(), ["jendela masuk"], "satu jendela saja");
+        assert_eq!(desk.app.account, AccountState::SigningIn);
+
+        desk.app.accept(Arrival::SignIn(login::SignIn::Signed(session("satu"))));
+        assert_eq!((desk.sent(), &desk.app.account), (vec!["periksa"], &AccountState::Checking));
+        assert_eq!(desk.saved(), Some(("SAPISID=satu".to_owned(), false)), "tersimpan sebelum diperiksa");
+        assert!(!desk.app.engine.signed_in(), "belum dipakai sebelum dikenali");
+
+        desk.recognize(&session("satu"), Ok("Nama Rekaan"));
+        assert_eq!((desk.name(), desk.app.notice()), (Some("Nama Rekaan"), Some("Masuk sebagai Nama Rekaan.")));
+        assert!(desk.app.engine.signed_in());
+        assert_eq!(desk.sent(), ["beranda", "akun"]);
+
+        let mut desk = Desk::reopened(desk.store.clone());
+        assert_eq!((desk.sent(), desk.name()), (vec!["beranda", "akun"], Some("Nama Rekaan")));
+        desk.app.apply(Action::SignOut);
+        assert_eq!((&desk.app.account, desk.saved()), (&AccountState::SignedOut, None));
+        assert!(!desk.app.engine.signed_in());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lost_connection_does_not_undo_the_sign_in() {
+        let mut desk = Desk::new("putus");
+        desk.app.apply(Action::SignIn);
+        desk.app.accept(Arrival::SignIn(login::SignIn::Signed(session("satu"))));
+        desk.recognize(&session("satu"), Err(Error::Network("putus".to_owned())));
+        assert_eq!(desk.name(), Some(UNNAMED));
+        desk.sent();
+        desk.answer(Err(Error::Network("putus".to_owned())));
+        let AccountState::SignedIn { library, .. } = &desk.app.account else { panic!("seharusnya tetap masuk") };
+        assert!(library.failure().is_some_and(|(offline, _)| offline));
+        assert!(desk.app.checkups.due(Instant::now()).is_some(), "ditanyakan lagi nanti");
+
+        desk.app.ask_account();
+        desk.answer(Ok("Nama Rekaan"));
+        assert_eq!(desk.name(), Some("Nama Rekaan"));
+        assert_eq!(desk.store.load_account().unwrap().account, named("Nama Rekaan"));
+        // Pustaka yang sudah tampil tetap tampil.
+        desk.answer(Err(Error::Network("putus".to_owned())));
+        let AccountState::SignedIn { library, .. } = &desk.app.account else { panic!("seharusnya tetap masuk") };
+        assert!(library.ready().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failures_to_sign_in_are_shown() {
+        let mut desk = Desk::new("gagal");
+        desk.app.apply(Action::SignIn);
+        desk.app.accept(Arrival::SignIn(login::SignIn::Failed(login::STOPPED.to_owned())));
+        assert_eq!(desk.app.account, AccountState::Failed(login::STOPPED.to_owned()));
+        assert!(desk.menu_open(), "sebabnya langsung terbaca");
+
+        desk.app.apply(Action::SignIn);
+        desk.app.accept(Arrival::SignIn(login::SignIn::Signed(session("satu"))));
+        desk.recognize(&session("satu"), Err(Error::SignedOut));
+        assert!(matches!(&desk.app.account, AccountState::Failed(detail) if detail.contains("tidak mengenali")));
+        assert_eq!(desk.saved(), None);
+
+        desk.app.apply(Action::SignIn);
+        desk.app.accept(Arrival::SignIn(login::SignIn::Cancelled));
+        assert_eq!(desk.app.account, AccountState::SignedOut);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rejected_session_comes_back_when_it_is_known_again() {
+        let mut desk = Desk::new("ditolak");
+        desk.sign_in(&session("satu"), "Nama Rekaan");
+        desk.sent();
+        desk.answer(Err(Error::SignedOut));
+        assert_eq!(desk.app.account, AccountState::Expired);
+        assert_eq!(desk.saved(), Some(("SAPISID=satu".to_owned(), true)), "tidak dihapus");
+        assert!(!desk.app.engine.signed_in());
+        assert_eq!(desk.sent(), ["beranda"]);
+
+        // Dibuka lagi: langsung ditanyakan, lalu sesekali.
+        let mut desk = Desk::reopened(desk.store.clone());
+        assert_eq!((desk.sent(), &desk.app.account), (vec!["beranda", "periksa"], &AccountState::Expired));
+        desk.recognize(&session("satu"), Err(Error::SignedOut));
+        assert_eq!(desk.app.account, AccountState::Expired);
+        assert!(desk.app.checkups.due(Instant::now()).is_some());
+        desk.app.ask_account();
+        desk.recognize(&session("satu"), Ok("Nama Rekaan"));
+        assert_eq!((desk.name(), desk.app.notice()), (Some("Nama Rekaan"), None));
+        assert_eq!(desk.saved(), Some(("SAPISID=satu".to_owned(), false)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_closed_sign_in_window_changes_nothing() {
+        let mut desk = Desk::new("batal");
+        desk.sign_in(&session("satu"), "Nama Rekaan");
+        desk.answer(Err(Error::SignedOut));
+        desk.app.ask_account();
+        let late = desk.app.account_generation;
+        desk.app.apply(Action::SignIn);
+        // Jawaban tentang sesi lama yang datang selagi jendelanya terbuka.
+        let outcome = Ok((session("satu"), named("Nama Rekaan")));
+        desk.app.accept(Arrival::Recognize { generation: late, session: session("satu"), outcome });
+        assert_eq!(desk.app.account, AccountState::SigningIn);
+        desk.app.accept(Arrival::SignIn(login::SignIn::Cancelled));
+        assert_eq!(desk.app.account, AccountState::Expired);
+        assert!(desk.app.checkups.due(Instant::now()).is_some(), "sesi lama tetap ditanyakan lagi");
+
+        // Masuk lagi menggantikan sesi yang ditolak.
+        desk.sign_in(&session("dua"), "Nama Lain");
+        assert_eq!((desk.name(), desk.saved()), (Some("Nama Lain"), Some(("SAPISID=dua".to_owned(), false))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn renewed_cookies_are_saved() {
+        let mut desk = Desk::new("kuki");
+        desk.sign_in(&session("satu"), "Nama Rekaan");
+        let renewed = |value: &str| {
+            Session::new(vec![("SAPISID".to_owned(), "satu".to_owned()), ("SIDCC".to_owned(), value.to_owned())])
+        };
+        desk.app.renewed_session = renewed("a");
+        desk.tick();
+        assert_eq!(desk.saved(), Some(("SAPISID=satu; SIDCC=a".to_owned(), false)));
+        desk.app.renewed_session = renewed("b");
+        desk.tick();
+        assert_eq!(desk.saved(), Some(("SAPISID=satu; SIDCC=a".to_owned(), false)), "paling sering tiap menit");
+        desk.app.save_all();
+        assert_eq!(desk.saved(), Some(("SAPISID=satu; SIDCC=b".to_owned(), false)), "dan saat aplikasi ditutup");
+
+        // Yang gagal disimpan dicoba lagi.
+        desk.block(true);
+        desk.app.renewed_session = renewed("c");
+        desk.app.save_all();
+        assert_eq!(desk.saved(), Some(("SAPISID=satu; SIDCC=b".to_owned(), false)));
+        desk.block(false);
+        desk.app.renewed_saved = None;
+        desk.tick();
+        assert_eq!(desk.saved(), Some(("SAPISID=satu; SIDCC=c".to_owned(), false)));
+
+        desk.app.renewed_session = renewed("d");
+        desk.app.apply(Action::SignOut);
+        desk.app.save_all();
+        assert_eq!(desk.saved(), None, "sesi yang sudah keluar tidak tersimpan lagi");
+
+        // Kuki akun lama tidak terbawa ke akun baru.
+        desk.sign_in(&session("satu"), "Nama Rekaan");
+        desk.block(true);
+        desk.app.renewed_session = renewed("e");
+        desk.answer(Err(Error::SignedOut));
+        desk.block(false);
+        desk.sign_in(&session("dua"), "Nama Lain");
+        desk.app.save_all();
+        assert_eq!(desk.saved(), Some(("SAPISID=dua".to_owned(), false)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_account_that_cannot_be_stored_is_still_used() {
+        let mut desk = Desk::new("terkunci");
+        desk.block(true);
+        desk.sign_in(&session("satu"), "Nama Rekaan");
+        assert_eq!((desk.name(), desk.saved()), (Some("Nama Rekaan"), None));
+        assert!(desk.app.engine.signed_in());
+        assert!(desk.app.notice().is_some_and(|text| text.contains("tidak bisa disimpan")));
+        let shown = desk.app.notice.as_ref().unwrap().1 - Instant::now();
+        assert!(shown > NOTICE_SHOWN, "teks yang panjang tampil lebih lama: {shown:?}");
+    }
 
     #[test]
     fn window_title_follows_the_song() {

@@ -118,14 +118,29 @@ impl Engine {
         self.innertube.signed_in()
     }
 
-    /// Benar sekali setelah YouTube menolak sesi akun. Sesinya sudah dilepas.
-    pub fn take_session_rejected(&self) -> bool {
-        self.innertube.take_rejected()
+    /// Benar sekali setelah YouTube menjawab sebuah permintaan seolah-olah
+    /// belum masuk. Pastikan dengan [`Engine::account`].
+    pub fn take_session_doubt(&self) -> bool {
+        self.innertube.take_doubt()
     }
 
-    /// Nama dan foto akun Google yang sedang dipakai.
+    /// Sesi yang kukinya diperbarui YouTube sejak terakhir ditanya, untuk
+    /// disimpan.
+    pub fn take_refreshed_session(&self) -> Option<Session> {
+        self.innertube.take_refreshed()
+    }
+
+    /// Nama dan foto akun Google yang sedang dipakai. [`Error::SignedOut`]
+    /// kalau YouTube beberapa kali menjawab tidak mengenal sesinya.
     pub fn account(&self) -> Result<Account> {
         self.innertube.account()
+    }
+
+    /// Nama dan foto akun `session`, tanpa memakainya untuk permintaan lain.
+    /// Sesinya dikembalikan dengan kuki terbarunya. Galatnya sama seperti
+    /// [`Engine::account`].
+    pub fn recognize(&self, session: Session) -> Result<(Session, Account)> {
+        self.innertube.recognize(session)
     }
 
     /// Playlist, album, penyanyi yang diikuti, dan riwayat putar akun di

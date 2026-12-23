@@ -95,9 +95,12 @@ pub enum AccountState {
     SignedOut,
     /// Jendela masuk Google sedang terbuka.
     SigningIn,
+    /// Sudah masuk di jendela itu. Akunnya sedang ditanyakan ke YouTube Music.
+    Checking,
     /// Sudah masuk. `library` isi pustaka YouTube Music akun itu.
     SignedIn { account: Account, library: Load<AccountLibrary> },
-    /// YouTube tidak mengenali sesi yang tersimpan lagi.
+    /// YouTube tidak mengenali sesi yang tersimpan. Sesinya masih disimpan,
+    /// dan ditanyakan lagi sesekali.
     Expired,
     /// Masuk gagal. Isinya keterangan untuk pengguna.
     Failed(String),
@@ -106,6 +109,16 @@ pub enum AccountState {
 impl AccountState {
     pub fn is_signed_in(&self) -> bool {
         matches!(self, AccountState::SignedIn { .. })
+    }
+
+    /// Jendela masuk Google bisa dibuka sekarang.
+    pub fn can_sign_in(&self) -> bool {
+        matches!(self, AccountState::SignedOut | AccountState::Expired | AccountState::Failed(_))
+    }
+
+    /// Ada sesi akun di komputer ini yang bisa dihapus dengan Keluar.
+    pub fn can_sign_out(&self) -> bool {
+        matches!(self, AccountState::SignedIn { .. } | AccountState::Expired)
     }
 }
 
@@ -1454,9 +1467,11 @@ fn notice_pill(ui: &Ui, state: &mut ViewState, window: Rect, notice: Option<&str
                 .inner_margin(Margin::symmetric(18, 10))
                 .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: theme::shadow(110) })
                 .show(ui, |ui| {
-                    ui.add(
-                        Label::new(RichText::new(&text).font(theme::semibold(13.5)).color(theme::strong())).extend(),
-                    );
+                    // Dilipat menurut lebar jendela, karena lebar bidangnya
+                    // masih mengikuti teks sebelumnya.
+                    let width = (window.width() - 96.0).min(640.0);
+                    let text = ui.painter().layout(text, theme::semibold(13.5), theme::strong(), width);
+                    ui.add(Label::new(text));
                 });
         });
 }

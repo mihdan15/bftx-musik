@@ -10,6 +10,13 @@
 //! Setelah pengguna masuk dengan akun Google, permintaan klien web membawa
 //! sesi akun itu, jadi beranda dan halaman playlist pribadi ikut terbaca.
 //! Permintaan alamat audio tetap tanpa akun.
+//!
+//! YouTube tidak menolak sesi yang tidak dikenalinya. Jawabannya tetap 200,
+//! berisi halaman untuk pengunjung biasa dengan tanda `logged_in` bernilai 0.
+//! Tanda itu yang dibaca di sini. Satu jawaban seperti itu belum berarti
+//! sesinya berakhir: jam komputer bisa meleset, atau YouTube sedang
+//! terganggu. Yang memutuskan adalah [`Client::account`], setelah beberapa
+//! kali bertanya.
 
 mod browse;
 mod library;
@@ -17,17 +24,17 @@ mod next;
 mod player;
 mod search;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use ureq::Agent;
 
 use crate::account::{ORIGIN, Session};
 use crate::error::{Error, Result};
-use crate::http::UA_WEB;
+use crate::http::{self, UA_WEB};
 use crate::model::{
     Account, AccountLibrary, Explore, Link, Mood, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id,
 };
@@ -40,6 +47,14 @@ pub use search::{parse_search_links, parse_search_songs, parse_suggestions};
 
 const MUSIC_API: &str = "https://music.youtube.com/youtubei/v1";
 const YOUTUBE_API: &str = "https://www.youtube.com/youtubei/v1";
+
+/// Jam komputer yang meleset paling sedikit sekian detik dari jam server
+/// dikoreksi. Tanda tangan sesi akun memuat waktu, dan YouTube tidak mengenali
+/// sesi yang waktunya terlalu jauh.
+const CLOCK_SLACK: i64 = 30;
+/// Jeda sebelum sesi yang tidak dikenali ditanyakan lagi. Kalau pertanyaan
+/// yang terakhir pun dijawab sama, sesinya dianggap berakhir.
+const CONFIRM_WAITS: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(4)];
 
 /// Saringan "Lagu" pada pencarian YouTube Music.
 const FILTER_SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
@@ -94,10 +109,64 @@ pub struct Client {
     /// `player` dan dipakai ulang selama aplikasi berjalan.
     visitor: Mutex<Option<String>>,
     /// Sesi akun Google, kalau pengguna sudah masuk.
-    session: RwLock<Option<Arc<Session>>>,
-    /// YouTube menolak sesi akun sejak terakhir ditanya lewat
-    /// [`Client::take_rejected`].
-    rejected: AtomicBool,
+    session: RwLock<Option<Held>>,
+    /// Nomor sesi terakhir yang dipasang.
+    sessions: AtomicU64,
+    /// Selisih jam server terhadap jam komputer ini, dalam detik.
+    clock: AtomicI64,
+    /// Ada permintaan yang dijawab YouTube seolah-olah belum masuk, sejak
+    /// terakhir ditanya lewat [`Client::take_doubt`].
+    doubted: AtomicBool,
+    /// Kuki sesinya diperbarui YouTube sejak terakhir ditanya lewat
+    /// [`Client::take_refreshed`].
+    refreshed: AtomicBool,
+    /// Alamat API YouTube Music, dan jeda pemeriksaan sesi. Hanya berbeda di
+    /// pengujian.
+    music_api: String,
+    confirm_waits: [Duration; 2],
+}
+
+/// Sesi akun yang sedang dipakai.
+#[derive(Clone)]
+struct Held {
+    /// Berganti tiap sesi lain dipasang, dan tetap sama saat kukinya hanya
+    /// diperbarui.
+    id: u64,
+    session: Arc<Session>,
+}
+
+/// Permintaan sebagai klien web YouTube Music.
+struct WebRequest {
+    url: String,
+    visitor: Option<String>,
+    body: Value,
+}
+
+impl WebRequest {
+    /// Header yang selalu dikirim, juga tanpa akun.
+    fn headers(&self) -> Vec<(&str, &str)> {
+        let mut headers = vec![("User-Agent", UA_WEB), ("Origin", ORIGIN)];
+        headers.extend(self.visitor.as_deref().map(|visitor| ("X-Goog-Visitor-Id", visitor)));
+        headers
+    }
+}
+
+/// Jawaban server, dengan status apa pun.
+struct Reply {
+    code: u16,
+    /// Header-header `Set-Cookie`.
+    cookies: Vec<String>,
+    /// Isinya, kalau statusnya 200.
+    body: Option<Value>,
+}
+
+/// Jawaban untuk permintaan atas nama akun.
+enum Reception {
+    /// YouTube mengenali sesinya.
+    Known(Value),
+    /// YouTube tidak mengenali sesinya. Isinya jawaban untuk pengunjung
+    /// biasa, kalau ada.
+    Unknown(Option<Value>),
 }
 
 impl Client {
@@ -108,39 +177,100 @@ impl Client {
             gl: "ID".to_owned(),
             visitor: Mutex::new(None),
             session: RwLock::new(None),
-            rejected: AtomicBool::new(false),
+            sessions: AtomicU64::new(0),
+            clock: AtomicI64::new(0),
+            doubted: AtomicBool::new(false),
+            refreshed: AtomicBool::new(false),
+            music_api: MUSIC_API.to_owned(),
+            confirm_waits: CONFIRM_WAITS,
         }
     }
 
     /// Memakai sesi akun Google untuk permintaan berikutnya, atau kembali
     /// tanpa akun.
     pub fn set_session(&self, session: Option<Session>) {
-        *self.session.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = session.map(Arc::new);
-        self.rejected.store(false, Ordering::Relaxed);
+        let id = self.sessions.fetch_add(1, Ordering::Relaxed) + 1;
+        let held = session.map(|session| Held { id, session: Arc::new(session) });
+        *self.session.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = held;
+        self.doubted.store(false, Ordering::Relaxed);
+        self.refreshed.store(false, Ordering::Relaxed);
     }
 
     /// Ada sesi akun yang dipakai.
     pub fn signed_in(&self) -> bool {
-        self.session().is_some()
+        self.held().is_some()
     }
 
-    /// Benar sekali setelah YouTube menolak sesi akun. Sesinya sudah
-    /// dilepas saat itu, dan permintaannya diulang tanpa akun.
-    pub fn take_rejected(&self) -> bool {
-        self.rejected.swap(false, Ordering::Relaxed)
+    /// Benar sekali setelah sebuah permintaan atas nama akun dijawab
+    /// seolah-olah belum masuk. Sesinya tetap dipakai; [`Client::account`]
+    /// yang memastikan masih berlaku atau tidak.
+    pub fn take_doubt(&self) -> bool {
+        self.doubted.swap(false, Ordering::Relaxed)
+    }
+
+    /// Sesi yang sedang dipakai, kalau YouTube memperbarui kukinya sejak
+    /// terakhir ditanya. Nilai barunya perlu disimpan.
+    pub fn take_refreshed(&self) -> Option<Session> {
+        if !self.refreshed.swap(false, Ordering::Relaxed) {
+            return None;
+        }
+        self.held().map(|held| (*held.session).clone())
     }
 
     /// Nama dan foto akun yang sedang dipakai. Sekaligus memastikan YouTube
     /// masih mengenali sesinya.
+    ///
+    /// [`Error::SignedOut`] baru dikembalikan setelah YouTube beberapa kali
+    /// menjawab tidak mengenal sesinya, jadi bisa butuh beberapa detik.
     pub fn account(&self) -> Result<Account> {
-        if !self.signed_in() {
-            return Err(Error::SignedOut);
+        let mut waits = self.confirm_waits.iter();
+        loop {
+            match self.ask_account() {
+                Err(Error::SignedOut) => {
+                    let Some(wait) = waits.next().filter(|_| self.signed_in()) else { return Err(Error::SignedOut) };
+                    thread::sleep(*wait);
+                }
+                answer => {
+                    if answer.is_ok() {
+                        self.doubted.store(false, Ordering::Relaxed);
+                    }
+                    return answer;
+                }
+            }
         }
-        let answer = self.music("account/account_menu", None, json!({}), "akun")?;
-        if !self.signed_in() {
-            return Err(Error::SignedOut);
+    }
+
+    /// Nama dan foto akun `session`, tanpa memakai sesi itu untuk permintaan
+    /// lain. Sesinya dikembalikan dengan kuki terbarunya. Galatnya sama
+    /// seperti [`Client::account`].
+    pub fn recognize(&self, session: Session) -> Result<(Session, Account)> {
+        let client = Client {
+            hl: self.hl.clone(),
+            gl: self.gl.clone(),
+            clock: AtomicI64::new(self.clock.load(Ordering::Relaxed)),
+            music_api: self.music_api.clone(),
+            confirm_waits: self.confirm_waits,
+            ..Client::new(self.agent.clone())
+        };
+        client.set_session(Some(session.clone()));
+        let account = client.account()?;
+        Ok((client.take_refreshed().unwrap_or(session), account))
+    }
+
+    /// Menanyakan akunnya sekali.
+    fn ask_account(&self) -> Result<Account> {
+        let held = self.held().ok_or(Error::SignedOut)?;
+        let request = self.web_request("account/account_menu", None, json!({}));
+        let answer = match self.as_account(&held, &request, "akun")? {
+            Reception::Known(answer) | Reception::Unknown(Some(answer)) => answer,
+            Reception::Unknown(None) => return Err(Error::SignedOut),
+        };
+        match parse_account(&answer) {
+            Some(account) => Ok(account),
+            // Bentuk jawabannya berganti, tetapi sesinya dikenali.
+            None if logged_in(&answer) == Some(true) => Err(Error::Parse("nama akun tidak terbaca".to_owned())),
+            None => Err(Error::SignedOut),
         }
-        parse_account(&answer).ok_or(Error::SignedOut)
     }
 
     /// Isi pustaka akun: playlist, album, penyanyi yang diikuti, dan riwayat
@@ -155,12 +285,11 @@ impl Client {
             let playlists = links(BROWSE_LIBRARY_PLAYLISTS);
             let albums = links(BROWSE_LIBRARY_ALBUMS);
             let artists = links(BROWSE_LIBRARY_ARTISTS);
-            let history = self.browse(BROWSE_HISTORY, "riwayat").map(|answer| parse_library_songs(&answer));
+            let history = self
+                .personal("browse", json!({ "browseId": BROWSE_HISTORY }), "riwayat")
+                .map(|answer| parse_library_songs(&answer));
             ([joined(playlists), joined(albums), joined(artists)], history)
         });
-        if !self.signed_in() {
-            return Err(Error::SignedOut);
-        }
 
         let mut failure = None;
         let mut take = |found: Result<Vec<Link>>, keep: fn(&Target) -> bool| match found {
@@ -336,11 +465,11 @@ impl Client {
     /// Isi satu daftar pustaka, dengan halaman-halaman lanjutannya. Lanjutan
     /// yang gagal tidak membatalkan yang sudah didapat.
     fn library_links(&self, browse_id: &str) -> Result<Vec<Link>> {
-        let mut answer = self.browse(browse_id, "pustaka")?;
+        let mut answer = self.personal("browse", json!({ "browseId": browse_id }), "pustaka")?;
         let mut links = parse_library_links(&answer);
         for _ in 1..MAX_LIBRARY_PAGES {
             let Some(token) = library_continuation(&answer) else { break };
-            let Ok(next) = self.music("browse", None, json!({ "continuation": token }), "pustaka") else { break };
+            let Ok(next) = self.personal("browse", json!({ "continuation": token }), "pustaka") else { break };
             let more = parse_library_links(&next);
             if more.is_empty() {
                 break;
@@ -397,53 +526,113 @@ impl Client {
     /// kalau ada sesi. `fields` adalah isi permintaan selain keterangan
     /// klien.
     ///
-    /// Kalau YouTube menolak sesinya (401), sesi itu dilepas, ditandai
-    /// ditolak, dan permintaannya diulang tanpa akun.
+    /// Kalau YouTube tidak mengenali sesinya, jawaban untuk pengunjung biasa
+    /// yang dikembalikan, dan sesinya ditandai meragukan.
     fn music(&self, endpoint: &str, visitor: Option<&str>, fields: Value, what: &'static str) -> Result<Value> {
+        let request = self.web_request(endpoint, visitor, fields);
+        if let Some(held) = self.held() {
+            match self.as_account(&held, &request, what)? {
+                Reception::Known(answer) => return Ok(answer),
+                Reception::Unknown(answer) => {
+                    self.doubted.store(true, Ordering::Relaxed);
+                    if let Some(answer) = answer {
+                        return Ok(answer);
+                    }
+                }
+            }
+        }
+        self.post(&request.url, &request.headers(), &request.body, what)
+    }
+
+    /// Seperti [`Client::music`], untuk isi yang hanya ada di akun. Kalau
+    /// sesinya tidak ada atau tidak dikenali, jawabannya
+    /// [`Error::SignedOut`], bukan daftar kosong untuk pengunjung biasa.
+    fn personal(&self, endpoint: &str, fields: Value, what: &'static str) -> Result<Value> {
+        let held = self.held().ok_or(Error::SignedOut)?;
+        match self.as_account(&held, &self.web_request(endpoint, None, fields), what)? {
+            Reception::Known(answer) => Ok(answer),
+            Reception::Unknown(_) => {
+                self.doubted.store(true, Ordering::Relaxed);
+                Err(Error::SignedOut)
+            }
+        }
+    }
+
+    fn web_request(&self, endpoint: &str, visitor: Option<&str>, fields: Value) -> WebRequest {
         let mut client = json!({
             "clientName": "WEB_REMIX",
             "clientVersion": web_remix_version(),
             "hl": self.hl,
             "gl": self.gl,
         });
-        let mut headers = vec![("User-Agent", UA_WEB), ("Origin", ORIGIN)];
         if let Some(visitor) = visitor {
             client["visitorData"] = Value::from(visitor);
-            headers.push(("X-Goog-Visitor-Id", visitor));
         }
         let mut body = fields;
         body["context"] = json!({ "client": client });
-        let url = format!("{MUSIC_API}/{endpoint}?prettyPrint=false");
+        let url = format!("{}/{endpoint}?prettyPrint=false", self.music_api);
+        WebRequest { url, visitor: visitor.map(str::to_owned), body }
+    }
 
-        let Some(session) = self.session() else { return self.post(&url, &headers, &body, what) };
-        let (cookie, authorization) = (session.cookie_header(), session.authorization());
-        let mut signed = headers.clone();
-        signed.extend([
-            ("Cookie", cookie.as_str()),
-            ("Authorization", authorization.as_str()),
-            ("X-Goog-AuthUser", "0"),
-            ("X-Origin", ORIGIN),
-        ]);
-        match self.post(&url, &signed, &body, what) {
-            Err(Error::Status { code: 401, .. }) => {
-                self.drop_session(&session);
-                self.post(&url, &headers, &body, what)
+    /// Mengirim `request` atas nama akun. Kalau YouTube tidak mengenali
+    /// sesinya dan jam komputer ini ternyata meleset, permintaannya diulang
+    /// sekali dengan jam server.
+    fn as_account(&self, held: &Held, request: &WebRequest, what: &'static str) -> Result<Reception> {
+        let mut skew = self.skew();
+        let mut corrected = false;
+        loop {
+            // Kukinya bisa sudah diperbarui oleh jawaban permintaan lain.
+            let session = self.held().filter(|now| now.id == held.id).unwrap_or_else(|| held.clone()).session;
+            let (cookie, authorization) = (session.cookie_header(), session.authorization_at(unix_now() + skew));
+            let mut headers = request.headers();
+            headers.extend([
+                ("Cookie", cookie.as_str()),
+                ("Authorization", authorization.as_str()),
+                ("X-Goog-AuthUser", "0"),
+                ("X-Origin", ORIGIN),
+            ]);
+            let reply = self.send(&request.url, &headers, &request.body)?;
+            self.renew(held.id, &reply.cookies);
+            let answer = match (reply.code, reply.body) {
+                (200, Some(answer)) if logged_in(&answer) != Some(false) => return Ok(Reception::Known(answer)),
+                (200, answer) => answer,
+                (401, _) => None,
+                (code, _) => return Err(Error::Status { code, what }),
+            };
+            let measured = self.skew();
+            if corrected || (measured - skew).abs() < CLOCK_SLACK {
+                return Ok(Reception::Unknown(answer));
             }
-            outcome => outcome,
+            (skew, corrected) = (measured, true);
         }
     }
 
-    fn session(&self) -> Option<Arc<Session>> {
+    /// Sesi yang sedang dipakai.
+    fn held(&self) -> Option<Held> {
         self.session.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// Melepas `session` yang ditolak YouTube, kalau belum diganti sesi lain.
-    fn drop_session(&self, session: &Arc<Session>) {
-        let mut current = self.session.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if current.as_ref().is_some_and(|current| Arc::ptr_eq(current, session)) {
-            *current = None;
-            self.rejected.store(true, Ordering::Relaxed);
+    /// Memakai kuki yang diperbarui YouTube untuk sesi nomor `id`, kalau sesi
+    /// itu belum diganti.
+    fn renew(&self, id: u64, cookies: &[String]) {
+        if cookies.is_empty() {
+            return;
         }
+        let now = unix_now() + self.clock.load(Ordering::Relaxed);
+        let mut current = self.session.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(held) = current.as_mut().filter(|held| held.id == id)
+            && let Some(session) = held.session.refreshed(cookies.iter().map(String::as_str), now)
+        {
+            held.session = Arc::new(session);
+            self.refreshed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Koreksi untuk jam komputer ini, dalam detik. Nol kalau jamnya cukup
+    /// tepat, atau belum ada jawaban server untuk membandingkannya.
+    fn skew(&self) -> i64 {
+        let clock = self.clock.load(Ordering::Relaxed);
+        if clock.abs() < CLOCK_SLACK { 0 } else { clock }
     }
 
     /// Meminta alamat audio sebuah lagu.
@@ -507,16 +696,27 @@ impl Client {
     }
 
     fn post(&self, url: &str, headers: &[(&str, &str)], body: &Value, what: &'static str) -> Result<Value> {
+        let reply = self.send(url, headers, body)?;
+        reply.body.ok_or(Error::Status { code: reply.code, what })
+    }
+
+    /// Mengirim permintaan dan membaca jawabannya, dengan status apa pun. Jam
+    /// server dari jawaban itu dicatat.
+    fn send(&self, url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Reply> {
         let mut request = self.agent.post(url);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
         let mut response = request.send_json(body)?;
         let code = response.status().as_u16();
-        if code != 200 {
-            return Err(Error::Status { code, what });
+        let date = response.headers().get("date").and_then(|date| http::parse_date(date.to_str().ok()?));
+        if let Some(date) = date {
+            self.clock.store(date - unix_now(), Ordering::Relaxed);
         }
-        Ok(response.body_mut().read_json::<Value>()?)
+        let cookies = response.headers().get_all("set-cookie");
+        let cookies = cookies.iter().filter_map(|cookie| cookie.to_str().ok()).map(str::to_owned).collect();
+        let body = if code == 200 { Some(response.body_mut().read_json::<Value>()?) } else { None };
+        Ok(Reply { code, cookies, body })
     }
 
     fn visitor(&self) -> Option<String> {
@@ -526,6 +726,25 @@ impl Client {
     fn set_visitor(&self, visitor: Option<String>) {
         *self.visitor.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = visitor;
     }
+}
+
+/// Benar atau salah menurut tanda `logged_in` di jawaban YouTube: apakah
+/// jawabannya disusun untuk akun yang sudah masuk. `None` kalau tandanya
+/// tidak ada.
+fn logged_in(answer: &Value) -> Option<bool> {
+    let services = answer.pointer("/responseContext/serviceTrackingParams")?.as_array()?;
+    let mut params = services.iter().filter_map(|service| service.get("params")?.as_array()).flatten();
+    let param = params.find(|param| param.get("key").and_then(Value::as_str) == Some("logged_in"))?;
+    match param.get("value")?.as_str()? {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Jam komputer ini, dalam detik sejak 1970.
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
 }
 
 fn playability_status(answer: &Value) -> Option<&str> {
@@ -542,8 +761,7 @@ fn joined<T>(handle: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
 /// tanggal hari ini (UTC), jadi nomor ini tidak perlu diperbarui lewat rilis
 /// aplikasi.
 fn web_remix_version() -> String {
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+    let (year, month, day) = civil_from_days(unix_now() / 86_400);
     format!("1.{year:04}{month:02}{day:02}.01.00")
 }
 
@@ -564,7 +782,240 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
     use super::*;
+
+    /// Permintaan yang sampai di YouTube tiruan.
+    #[derive(Debug, Clone, Default)]
+    struct Asked {
+        path: String,
+        cookie: String,
+        authorization: String,
+    }
+
+    impl Asked {
+        /// Detik yang ditandatangani, atau nol kalau tanpa tanda tangan.
+        fn signed_at(&self) -> i64 {
+            let time = self.authorization.strip_prefix("SAPISIDHASH ").and_then(|rest| rest.split('_').next());
+            time.map_or(0, |time| time.parse().unwrap())
+        }
+    }
+
+    /// Jawaban YouTube tiruan: status, header tambahan, dan isi.
+    type Said = (u16, Vec<(&'static str, String)>, Value);
+
+    /// YouTube tiruan di komputer ini. `answer` menjawab tiap permintaan.
+    /// Mengembalikan klien yang bertanya ke situ dan catatan permintaannya.
+    fn fake_youtube(answer: impl Fn(usize, &Asked) -> Said + Send + 'static) -> (Client, Arc<Mutex<Vec<Asked>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&log);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut asked = Asked { path: line.split(' ').nth(1).unwrap_or("").to_owned(), ..Asked::default() };
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let Some((name, value)) = line.trim_end().split_once(": ") else { break };
+                    match name.to_ascii_lowercase().as_str() {
+                        "cookie" => asked.cookie = value.to_owned(),
+                        "authorization" => asked.authorization = value.to_owned(),
+                        "content-length" => length = value.parse().unwrap(),
+                        _ => {}
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let order = seen.lock().unwrap().len();
+                seen.lock().unwrap().push(asked.clone());
+                let (code, headers, body) = answer(order, &asked);
+                let body = body.to_string();
+                let mut head =
+                    format!("HTTP/1.1 {code} Uji\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+                for (name, value) in headers {
+                    head += &format!("{name}: {value}\r\n");
+                }
+                let _ = stream.write_all(format!("{head}\r\n{body}").as_bytes());
+            }
+        });
+        let agent = Agent::config_builder().http_status_as_error(false).build().new_agent();
+        let mut client = Client::new(agent);
+        client.music_api = format!("http://{address}");
+        client.confirm_waits = [Duration::from_millis(5); 2];
+        let session =
+            Session::new(vec![("SAPISID".to_owned(), "kunci/abc".to_owned()), ("SIDCC".to_owned(), "lama".to_owned())]);
+        client.set_session(session);
+        (client, log)
+    }
+
+    /// Jawaban dengan tanda masuk `logged_in`, dan nama akun kalau masuk.
+    fn answered(logged_in: bool) -> Value {
+        let mut answer = json!({ "responseContext": { "serviceTrackingParams": [
+            { "service": "CSI", "params": [{ "key": "c", "value": "WEB_REMIX" }] },
+            { "service": "GFEEDBACK", "params": [{ "key": "logged_in", "value": if logged_in { "1" } else { "0" } }] },
+        ] } });
+        if logged_in {
+            answer["header"] =
+                json!({ "activeAccountHeaderRenderer": { "accountName": { "simpleText": "Nama Rekaan" } } });
+        }
+        answer
+    }
+
+    /// Header `Date` untuk detik `seconds` sejak 1970, di hari yang sama
+    /// dengan contohnya.
+    fn date(seconds: i64) -> (&'static str, String) {
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+        let rest = seconds.rem_euclid(86_400);
+        let (hour, minute, second) = (rest / 3600, rest / 60 % 60, rest % 60);
+        let month = MONTHS[month as usize - 1];
+        ("Date", format!("Wed, {day:02} {month} {year} {hour:02}:{minute:02}:{second:02} GMT"))
+    }
+
+    #[test]
+    fn one_unrecognized_answer_does_not_end_the_session() {
+        let (client, log) = fake_youtube(|order, _| (200, vec![], answered(order > 0)));
+        assert_eq!(client.account().unwrap().name, "Nama Rekaan");
+        assert_eq!(log.lock().unwrap().len(), 2, "ditanyakan lagi setelah jawaban pertama");
+        assert!(client.signed_in());
+        assert!(!client.take_doubt());
+    }
+
+    #[test]
+    fn the_session_ends_after_every_check_fails() {
+        let (client, log) = fake_youtube(|_, _| (200, vec![], answered(false)));
+        assert!(matches!(client.account(), Err(Error::SignedOut)));
+        assert_eq!(log.lock().unwrap().len(), 1 + CONFIRM_WAITS.len());
+        assert!(client.signed_in(), "yang melepas sesinya aplikasi, bukan mesin");
+    }
+
+    #[test]
+    fn a_wrong_computer_clock_is_corrected() {
+        const HOURS: i64 = 7 * 3600;
+        // Server hanya mengenali tanda tangan yang waktunya cocok dengan jamnya.
+        let (client, log) = fake_youtube(|_, asked| {
+            let server = unix_now() + HOURS;
+            (200, vec![date(server)], answered((asked.signed_at() - server).abs() < 60))
+        });
+        assert_eq!(client.account().unwrap().name, "Nama Rekaan");
+        assert_eq!(log.lock().unwrap().len(), 2, "sekali dengan jam komputer, sekali dengan jam server");
+        client.account().unwrap();
+        assert_eq!(log.lock().unwrap().len(), 3, "sesudahnya langsung dengan jam server");
+    }
+
+    #[test]
+    fn a_clock_that_is_nearly_right_is_left_alone() {
+        let (client, log) = fake_youtube(|_, _| (200, vec![date(unix_now() + 5)], answered(true)));
+        client.account().unwrap();
+        client.account().unwrap();
+        let off = log.lock().unwrap().iter().map(|asked| (asked.signed_at() - unix_now()).abs()).max().unwrap();
+        assert!(off < 4, "meleset {off} detik");
+    }
+
+    #[test]
+    fn renewed_cookies_are_sent_and_handed_over_once() {
+        let (client, log) = fake_youtube(|order, _| {
+            let cookie = format!("SIDCC=baru{order}; Domain=.youtube.com; Path=/; Max-Age=31536000");
+            (200, vec![("Set-Cookie", cookie), ("Set-Cookie", "LAIN=1; Domain=.google.com".to_owned())], answered(true))
+        });
+        client.account().unwrap();
+        client.account().unwrap();
+        let sent: Vec<String> = log.lock().unwrap().iter().map(|asked| asked.cookie.clone()).collect();
+        assert_eq!(sent, ["SAPISID=kunci/abc; SIDCC=lama", "SAPISID=kunci/abc; SIDCC=baru0"]);
+        assert_eq!(client.take_refreshed().unwrap().cookie_header(), "SAPISID=kunci/abc; SIDCC=baru1");
+        assert_eq!(client.take_refreshed(), None);
+    }
+
+    #[test]
+    fn cookies_for_an_earlier_session_are_dropped() {
+        let (client, _) = fake_youtube(|_, _| (200, vec![], answered(true)));
+        let earlier = client.held().unwrap();
+        client.set_session(Session::new(vec![("SAPISID".to_owned(), "akun/lain".to_owned())]));
+        client.renew(earlier.id, &["SIDCC=punya-akun-lama; Path=/".to_owned()]);
+        assert_eq!(client.held().unwrap().session.cookie_header(), "SAPISID=akun/lain");
+        assert_eq!(client.take_refreshed(), None);
+    }
+
+    #[test]
+    fn asks_about_a_session_without_using_it() {
+        let (client, log) = fake_youtube(|_, asked| {
+            let cookie = ("Set-Cookie", "SIDCC=baru; Path=/".to_owned());
+            (200, vec![cookie], answered(asked.cookie.starts_with("SAPISID=akun/lain")))
+        });
+        client.set_session(None);
+        let other = Session::new(vec![("SAPISID".to_owned(), "akun/lain".to_owned())]).unwrap();
+        let (session, account) = client.recognize(other).unwrap();
+        assert_eq!(account.name, "Nama Rekaan");
+        assert_eq!(session.cookie_header(), "SAPISID=akun/lain; SIDCC=baru");
+        assert!(!client.signed_in() && client.take_refreshed().is_none());
+
+        let unknown = Session::new(vec![("SAPISID".to_owned(), "tidak/dikenal".to_owned())]).unwrap();
+        assert!(matches!(client.recognize(unknown), Err(Error::SignedOut)));
+        assert!(!client.take_doubt());
+        assert_eq!(log.lock().unwrap().len(), 1 + 1 + CONFIRM_WAITS.len());
+    }
+
+    #[test]
+    fn pages_for_visitors_raise_a_doubt() {
+        let (client, log) = fake_youtube(|_, _| (200, vec![], answered(false)));
+        client.browse(BROWSE_HOME, "beranda").unwrap();
+        assert_eq!(log.lock().unwrap().len(), 1, "isinya sudah bisa dipakai, tidak ditanyakan ulang");
+        assert!(client.take_doubt());
+        assert!(!client.take_doubt(), "hanya sekali");
+        assert!(matches!(client.library_links(BROWSE_LIBRARY_ALBUMS), Err(Error::SignedOut)), "bukan daftar kosong");
+        assert!(matches!(client.library(), Err(Error::SignedOut)));
+        assert!(client.take_doubt());
+    }
+
+    #[test]
+    fn refused_requests_are_repeated_without_the_account() {
+        let (client, log) = fake_youtube(|_, asked| {
+            if asked.cookie.is_empty() { (200, vec![], answered(false)) } else { (401, vec![], json!({})) }
+        });
+        client.browse(BROWSE_HOME, "beranda").unwrap();
+        let sent: Vec<bool> = log.lock().unwrap().iter().map(|asked| asked.cookie.is_empty()).collect();
+        assert_eq!(sent, [false, true]);
+        assert!(client.take_doubt());
+        assert!(matches!(client.account(), Err(Error::SignedOut)));
+    }
+
+    #[test]
+    fn other_failures_say_nothing_about_the_session() {
+        let (client, log) = fake_youtube(|_, _| (503, vec![], json!({})));
+        assert!(matches!(client.account(), Err(Error::Status { code: 503, .. })));
+        assert_eq!(log.lock().unwrap().len(), 1);
+        assert!(!client.take_doubt());
+        assert!(matches!(client.library(), Err(Error::Status { code: 503, .. })));
+        assert!(!client.take_doubt());
+    }
+
+    #[test]
+    fn a_known_session_with_an_unfamiliar_answer_stays() {
+        let mut odd = answered(true);
+        odd.as_object_mut().unwrap().remove("header");
+        let (client, _) = fake_youtube(move |_, _| (200, vec![], odd.clone()));
+        assert!(matches!(client.account(), Err(Error::Parse(_))));
+        assert!(!client.take_doubt());
+    }
+
+    #[test]
+    fn requests_name_the_page_they_want() {
+        let (client, log) = fake_youtube(|_, _| (200, vec![], answered(true)));
+        client.account().unwrap();
+        client.set_session(None);
+        client.browse(BROWSE_HOME, "beranda").unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(log[0].path, "/account/account_menu?prettyPrint=false");
+        assert_eq!(log[1].path, "/browse?prettyPrint=false");
+        assert!(log[1].cookie.is_empty() && log[1].authorization.is_empty(), "tanpa akun tidak membawa sesi");
+    }
 
     #[test]
     fn calendar_dates() {

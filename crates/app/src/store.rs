@@ -14,9 +14,12 @@
 //! Berkas yang tidak terbaca tidak ditimpa diam-diam: namanya diganti dengan
 //! akhiran `.rusak`, lalu aplikasi mulai dari kosong.
 
-use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{fs, thread};
 
+use bftx_musik_core::account;
 use bftx_musik_core::equalizer::{self, Gains};
 use bftx_musik_core::model::{Account, Link, Song, Target};
 use bftx_musik_core::palette;
@@ -291,6 +294,17 @@ pub struct SavedAccount {
     /// Nama dan foto akun saat terakhir diperiksa, untuk ditampilkan sebelum
     /// YouTube sempat ditanya lagi.
     pub account: Account,
+    /// YouTube terakhir kali tidak mengenali sesi ini. Penolakannya bisa
+    /// sementara, jadi sesinya masih disimpan.
+    #[serde(default)]
+    pub rejected: bool,
+}
+
+impl SavedAccount {
+    /// Sesi `session` yang dikenali YouTube.
+    pub fn new(session: &account::Session, account: Account) -> SavedAccount {
+        SavedAccount { cookies: session.cookies().to_vec(), account, rejected: false }
+    }
 }
 
 impl std::fmt::Debug for SavedAccount {
@@ -403,7 +417,7 @@ impl Store {
     /// folder datanya dibawa ke komputer atau akun Windows lain.
     pub fn load_account(&self) -> Option<SavedAccount> {
         let folder = self.folder.as_ref()?;
-        let sealed = fs::read(folder.join(ACCOUNT)).ok()?;
+        let sealed = patiently(|| fs::read(folder.join(ACCOUNT))).ok()?;
         let plain = crate::vault::unprotect(&sealed).ok()?;
         serde_json::from_slice(&plain).ok()
     }
@@ -413,7 +427,7 @@ impl Store {
         let Some(folder) = &self.folder else { return Ok(()) };
         let plain = serde_json::to_vec(saved).map_err(|err| err.to_string())?;
         let sealed = crate::vault::protect(&plain)?;
-        self.write(folder, ACCOUNT, &sealed)
+        self.write(folder, ACCOUNT, &sealed, true)
     }
 
     /// Menghapus sesi akun Google yang tersimpan.
@@ -427,7 +441,7 @@ impl Store {
     fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
         let Some(folder) = &self.folder else { return T::default() };
         let path = folder.join(name);
-        let Ok(bytes) = fs::read(&path) else { return T::default() };
+        let Ok(bytes) = patiently(|| fs::read(&path)) else { return T::default() };
         match serde_json::from_slice(&bytes) {
             Ok(value) => value,
             Err(_) => {
@@ -441,17 +455,36 @@ impl Store {
     fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
         let Some(folder) = &self.folder else { return Ok(()) };
         let bytes = serde_json::to_vec_pretty(value).map_err(|err| err.to_string())?;
-        self.write(folder, name, &bytes)
+        self.write(folder, name, &bytes, false)
     }
 
-    /// Menulis berkas `name` lewat berkas sementara.
-    fn write(&self, folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    /// Menulis berkas `name` lewat berkas sementara. Dengan `flush`, isinya
+    /// ditunggu sampai ada di disk, supaya tetap utuh kalau komputernya mati
+    /// mendadak.
+    fn write(&self, folder: &Path, name: &str, bytes: &[u8], flush: bool) -> Result<(), String> {
         fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
         let path = folder.join(name);
         let temporary = folder.join(format!("{name}.tmp"));
-        fs::write(&temporary, bytes).map_err(|err| format!("{}: {err}", temporary.display()))?;
-        fs::rename(&temporary, &path).map_err(|err| format!("{}: {err}", path.display()))
+        patiently(|| {
+            let mut file = fs::File::create(&temporary)?;
+            file.write_all(bytes)?;
+            if flush { file.sync_all() } else { Ok(()) }
+        })
+        .map_err(|err| format!("{}: {err}", temporary.display()))?;
+        patiently(|| fs::rename(&temporary, &path)).map_err(|err| format!("{}: {err}", path.display()))
     }
+}
+
+/// Hasil `work`. Berkas yang baru ditulis kadang sedang dibuka antivirus, jadi
+/// yang gagal dicoba lagi setelah jeda sebentar.
+fn patiently<T>(work: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    for wait in [20, 100] {
+        match work() {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => thread::sleep(Duration::from_millis(wait)),
+            done => return done,
+        }
+    }
+    work()
 }
 
 #[cfg(test)]
@@ -654,6 +687,7 @@ mod tests {
         let saved = SavedAccount {
             cookies: vec![("SAPISID".to_owned(), "nilai-rekaan-rahasia".to_owned())],
             account: Account { name: "Nama Rekaan".to_owned(), handle: None, photo: None },
+            rejected: true,
         };
         store.save_account(&saved).unwrap();
         let on_disk = fs::read(folder.join(ACCOUNT)).unwrap();
@@ -661,6 +695,11 @@ mod tests {
         assert!(!on_disk.windows(secret.len()).any(|window| window == secret), "kuki tidak tersimpan apa adanya");
         assert_eq!(store.load_account(), Some(saved.clone()));
         assert!(!format!("{saved:?}").contains("nilai-rekaan"), "isi kuki tidak ikut tertulis di log");
+
+        // Berkas dari versi 0.5.0 belum punya tanda ditolak.
+        let old = br#"{"cookies": [["SAPISID", "nilai-rekaan-rahasia"]], "account": {"name": "Nama Rekaan"}}"#;
+        fs::write(folder.join(ACCOUNT), crate::vault::protect(old).unwrap()).unwrap();
+        assert_eq!(store.load_account(), Some(SavedAccount { rejected: false, ..saved.clone() }));
 
         // Berkas yang tidak bisa dibuka dianggap belum masuk.
         fs::write(folder.join(ACCOUNT), b"bukan data DPAPI").unwrap();

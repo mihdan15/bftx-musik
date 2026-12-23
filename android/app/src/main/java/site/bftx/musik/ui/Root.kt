@@ -145,7 +145,7 @@ fun AppRoot(vm: AppVm) {
         ) { shown ->
             when (shown) {
                 Layer.PLAYING -> NowPlaying(vm, play, error, actions)
-                Layer.LOGIN -> LoginScreen(onCookies = { vm.signedIn(it) }, onClose = { vm.back() })
+                Layer.LOGIN -> LoginScreen(vm)
                 Layer.MAIN -> Column(Modifier.fillMaxSize().imePadding()) {
                     Box(Modifier.weight(1f).fillMaxWidth().statusBarsPadding()) {
                         // Tab dan halaman yang berganti memudar masuk sambil naik sedikit.

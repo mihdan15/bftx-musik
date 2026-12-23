@@ -22,6 +22,7 @@ const EMPTY_LIBRARY: &str = "Koleksi masih kosong. Tekan tanda hati di baris lag
 const EMPTY_LIBRARY_ACCOUNT: &str =
     "Playlist dan riwayat YouTube Music Anda bisa tampil di sini setelah masuk dengan akun Google di Pengaturan.";
 pub const SIGNING_IN: &str = "Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai.";
+pub const CHECKING: &str = "Memeriksa akunnya di YouTube Music.";
 pub const SESSION_EXPIRED: &str =
     "YouTube tidak mengenali sesi Google yang tersimpan lagi. Masuk lagi untuk membuka pustaka YouTube Music.";
 /// Lagu disukai dan riwayat yang tampil sebelum diminta tampil semua.
@@ -876,6 +877,7 @@ fn youtube_library(
 fn account_prompt(ui: &mut Ui, cx: &mut Cx<'_>, account: &AccountState) {
     let (text, button) = match account {
         AccountState::SigningIn => return parts::section_note(ui, SIGNING_IN, true),
+        AccountState::Checking => return parts::section_note(ui, CHECKING, true),
         AccountState::Expired => (SESSION_EXPIRED.to_owned(), "Masuk lagi"),
         AccountState::Failed(detail) => (format!("Masuk belum berhasil. {detail}"), "Coba masuk lagi"),
         _ => (

@@ -61,6 +61,37 @@ pub fn read_body(response: &mut ureq::http::Response<Body>, max: u64, who: &str)
     Ok(bytes)
 }
 
+/// Detik sejak 1970 dari tanggal di header HTTP, misalnya
+/// `Wed, 23 Dec 2026 00:51:03 GMT`. Bentuk dengan tanda hubung, yang dipakai
+/// Google untuk masa berlaku kuki, juga dikenali.
+pub fn parse_date(text: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut parts = text.split([' ', ',', '-', ':']).filter(|part| !part.is_empty()).skip(1);
+    let day: i64 = parts.next()?.parse().ok()?;
+    let name = parts.next()?;
+    let month = MONTHS.iter().position(|month| month.eq_ignore_ascii_case(name))? as i64 + 1;
+    let mut number = || parts.next()?.parse::<i64>().ok();
+    let (year, hour, minute, second) = (number()?, number()?, number()?, number()?);
+    let fits = (1..=31).contains(&day)
+        && (1970..=9999).contains(&year)
+        && (0..24).contains(&hour)
+        && (0..60).contains(&minute)
+        && (0..=60).contains(&second);
+    fits.then(|| days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// Jumlah hari sejak 1 Januari 1970, dengan algoritma `days_from_civil`
+/// Howard Hinnant.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let shifted_month = (month + 9) % 12;
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 /// Pemeriksa sertifikat: milik sistem operasi, kecuali di Android.
 fn root_certs() -> RootCerts {
     if cfg!(target_os = "android") { RootCerts::WebPki } else { RootCerts::PlatformVerifier }
@@ -73,4 +104,22 @@ fn root_certs() -> RootCerts {
 /// IPv4, jadi keduanya selalu memakai alamat yang sama.
 fn ip_family() -> IpFamily {
     if cfg!(target_os = "android") { IpFamily::Ipv4Only } else { IpFamily::Any }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Angka pembanding dari `Date.parse` di Node.js.
+    #[test]
+    fn header_dates() {
+        assert_eq!(parse_date("Wed, 23 Dec 2026 00:51:03 GMT"), Some(1_797_987_063));
+        assert_eq!(parse_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(parse_date("Tue, 29-Feb-2028 23:59:59 GMT"), Some(1_835_481_599));
+        assert_eq!(parse_date("Mon, 01-Jan-1990 00:00:00 GMT"), Some(631_152_000));
+        for text in ["", "besok", "Wed, 23 Des 2026 00:51:03 GMT", "Wed, 23 Dec 2026", "Wed, 40 Dec 2026 00:51:03 GMT"]
+        {
+            assert_eq!(parse_date(text), None, "{text}");
+        }
+    }
 }

@@ -434,8 +434,10 @@ fn browse_search_play_and_open_pages() {
     });
     let from_album = snapshot(&harness);
     assert_eq!(from_album.trouble, None, "lagu pertama album gagal dimuat");
-    assert_eq!((from_album.index, from_album.queue_len, from_album.volume), (0, page.songs.len(), 0.0));
-    assert_eq!(harness.state().queue().len(), page.songs.len());
+    assert_eq!((from_album.index, from_album.volume), (0, 0.0));
+    // Di belakang album berisi satu lagu, lagu serupa bisa sudah ditambahkan.
+    let ids = |songs: &[Song]| songs.iter().map(|song| song.video_id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&harness.state().queue()[..page.songs.len()]), ids(&page.songs));
     println!("Putar album : {} siap dalam {} ms", row_label(&page.songs[0]), took.as_millis());
     let album_opener = page.songs[0].clone();
 

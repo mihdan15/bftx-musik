@@ -3,13 +3,16 @@ package site.bftx.musik.ui
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +28,7 @@ import site.bftx.musik.MusikApp
 import site.bftx.musik.data.Account
 import site.bftx.musik.data.AccountLibrary
 import site.bftx.musik.data.COVER_THEME
+import site.bftx.musik.data.Checkups
 import site.bftx.musik.data.Explore
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Link
@@ -125,7 +129,10 @@ sealed interface AccountUi {
 
     data class SignedIn(val account: Account, val library: Load<AccountLibrary>) : AccountUi
 
-    /** YouTube tidak mengenali sesi yang tersimpan lagi. */
+    /**
+     * YouTube tidak mengenali sesi yang tersimpan lagi. Sesinya masih disimpan, dan ditanyakan lagi
+     * sesekali.
+     */
     data object Expired : AccountUi
 
     data class Failed(val message: String) : AccountUi
@@ -140,14 +147,33 @@ data class SearchUi(
     val playlists: Load<List<Link>> = Load.Loading,
 )
 
-class AppVm(app: Application) : AndroidViewModel(app) {
+class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewModel(app) {
     private val musik = app as MusikApp
     val store: Store = musik.store
     private val vault = musik.vault
     val hub = Hub(app, viewModelScope)
 
-    var stack by mutableStateOf<List<Screen>>(listOf(Screen.Root(Tab.BERANDA)))
-        private set
+    /**
+     * Alamat terakhir di halaman masuk Google, kosong kalau baru dibuka. Null kalau tidak sedang masuk.
+     * Alamat ini tetap ada kalau Android mengakhiri aplikasinya di tengah jalan, misalnya selagi
+     * pengguna membuka Gmail untuk mengambil kodenya.
+     */
+    var signInPage: String?
+        get() = kept[SIGN_IN_PAGE]
+        private set(value) {
+            kept[SIGN_IN_PAGE] = value
+        }
+
+    private var screens by mutableStateOf<List<Screen>>(
+        listOfNotNull(Screen.Root(Tab.BERANDA), Screen.Login.takeIf { signInPage != null }),
+    )
+    var stack: List<Screen>
+        get() = screens
+        private set(value) {
+            // Lewat jalan mana pun halaman masuknya ditutup, masuknya berakhir.
+            if (Screen.Login !in value) signInPage = null
+            screens = value
+        }
     val screen: Screen get() = stack.last()
     val tab: Tab get() = stack.filterIsInstance<Screen.Root>().lastOrNull()?.tab ?: Tab.BERANDA
 
@@ -208,6 +234,17 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     /** Bertambah tiap sesi akun berganti, supaya jawaban untuk sesi lama dilewati. */
     private var generation = 0
+    private var checkups = Checkups()
+
+    /** Akunnya ditanyakan lagi nanti. */
+    private var askAgain: Job? = null
+
+    /** Kuki sesi yang diperbarui YouTube dan belum disimpan. */
+    private var renewed: List<Pair<String, String>>? = null
+    private var renewedJob: Job? = null
+
+    /** Ada selama WebView mungkin masih menyimpan kuki halaman masuk. */
+    private val webMark = File(app.noBackupFilesDir, "halaman-masuk")
     private var searchId = 0
 
     init {
@@ -232,19 +269,30 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 if (newer && update == UpdateUi.Unknown) update = UpdateUi.Newer(found)
             }
         }
+        // Masuk yang terputus karena aplikasinya berakhir, dan tidak dilanjutkan. Ditunda, supaya WebView
+        // tidak memperlambat pembukaan aplikasinya.
+        if (signInPage == null && webMark.exists()) {
+            viewModelScope.launch {
+                delay(LEFTOVER_WAIT_MS)
+                if (signInPage == null) endWebSession()
+            }
+        }
     }
 
     override fun onCleared() {
         hub.release()
     }
 
-    private suspend fun <T> attempt(block: suspend () -> T): Load<T> = try {
-        Load.Ready(block())
+    /** Hasil [block], termasuk kalau gagal. */
+    private suspend fun <T> outcome(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
-        failed(error)
+        Result.failure(error)
     }
+
+    private suspend fun <T> attempt(block: suspend () -> T): Load<T> = outcome(block).fold({ Load.Ready(it) }, ::failed)
 
     // Perpindahan halaman.
 
@@ -310,7 +358,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         home = Load.Loading
         viewModelScope.launch {
             home = attempt { Repo.home() }
-            checkRejected()
+            keepAccount()
         }
     }
 
@@ -320,7 +368,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val found = attempt { Repo.explore() }
             if (asked == generation) explore = found
-            checkRejected()
+            keepAccount()
         }
     }
 
@@ -340,7 +388,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val found = attempt { Repo.mood(mood) }
             if (asked == generation) moods[mood] = found
-            checkRejected()
+            keepAccount()
         }
     }
 
@@ -376,7 +424,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val songs = attempt { Repo.searchSongs(trimmed) }
             updateSearch(id) { it.copy(songs = songs) }
-            checkRejected()
+            keepAccount()
         }
         for (kind in listOf("albums", "artists", "playlists")) {
             viewModelScope.launch {
@@ -422,7 +470,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 if (showing?.kind == kind && showing.id == id) store.opened(result.value.link())
                 then?.invoke(result.value)
             }
-            checkRejected()
+            keepAccount()
         }
     }
 
@@ -524,7 +572,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         notice = text
         noticeJob?.cancel()
         noticeJob = viewModelScope.launch {
-            delay(NOTICE_SHOWN_MS)
+            delay(maxOf(NOTICE_SHOWN_MS, text.length * NOTICE_LETTER_MS))
             notice = null
         }
     }
@@ -671,100 +719,224 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     // Akun Google.
 
     private suspend fun restoreAccount() {
-        val saved = withContext(Dispatchers.IO) { vault.load() } ?: return
-        try {
-            Repo.setSession(saved.cookies)
-        } catch (error: EngineError) {
-            withContext(Dispatchers.IO) { vault.clear() }
+        val saved = vault.load() ?: return
+        if (saved.rejected) {
             account = AccountUi.Expired
-            return
+        } else {
+            // Kalau musiknya tetap berjalan setelah aplikasinya ditutup, mesin bisa memegang kuki yang
+            // lebih baru daripada yang tersimpan.
+            val newer = runCatching { Repo.sessionNews().cookies }.getOrNull()
+            if (runCatching { Repo.setSession(newer ?: saved.cookies) }.isFailure) return
+            account = AccountUi.SignedIn(saved.account, Load.Loading)
+            newer?.let(::renew)
         }
-        account = AccountUi.SignedIn(saved.account, Load.Loading)
-        loadAccount()
+        askAccount()
     }
 
-    /** Memastikan sesi masih dikenali YouTube, lalu memuat pustaka akun. */
+    /** Memastikan sesinya masih dikenali YouTube, lalu memuat pustaka akunnya. */
     fun loadAccount() {
         val now = account as? AccountUi.SignedIn ?: return
         account = now.copy(library = Load.Loading)
+        askAccount()
+    }
+
+    /**
+     * Menanyakan akunnya ke YouTube: akun yang sedang dipakai dengan isi pustakanya, atau akun
+     * tersimpan yang terakhir ditolak.
+     */
+    private fun askAccount() {
+        val using = account is AccountUi.SignedIn
+        if (!using && account != AccountUi.Expired) return
+        askAgain?.cancel()
+        checkups.asked()
         val asked = generation
         viewModelScope.launch {
-            try {
-                val found = Repo.account()
-                val library = attempt { Repo.library() }
+            if (using) {
+                val found = outcome { Repo.account() }
+                val library = if (found.isSuccess) attempt { Repo.library() } else Load.Loading
+                if (asked == generation) accountAnswered(found, library)
+            } else {
+                val found = vault.load()?.let { outcome { Repo.recognize(it.cookies) }.getOrNull() }
                 if (asked != generation) return@launch
-                account = AccountUi.SignedIn(found, library)
-                if (found != now.account) {
-                    withContext(Dispatchers.IO) { vault.load()?.let { vault.save(SavedAccount(it.cookies, found)) } }
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                if (asked != generation) return@launch
-                if ((error as? EngineError)?.kind == "signed_out") {
-                    sessionEnded()
-                } else {
-                    (account as? AccountUi.SignedIn)?.let { account = it.copy(library = failed(error)) }
-                }
+                if (found != null) useAccount(found) else askLater()
             }
         }
     }
 
-    fun startSignIn() {
-        if (screen != Screen.Login) push(Screen.Login)
+    /** Jawaban YouTube tentang akun yang sedang dipakai, dan isi pustakanya. */
+    private fun accountAnswered(answer: Result<Account>, library: Load<AccountLibrary>) {
+        val now = account as? AccountUi.SignedIn ?: return
+        answer.onSuccess { found ->
+            // Pustaka yang sudah tampil tidak diganti jawaban yang gagal.
+            val shown = if (library is Load.Failed && now.library is Load.Ready) now.library else library
+            account = AccountUi.SignedIn(found, shown)
+            if (found != now.account) viewModelScope.launch { vault.update { it.copy(account = found) } }
+            if (checkups.recognized(SystemClock.elapsedRealtime())) reload()
+            keepAccount()
+        }.onFailure { error ->
+            if ((error as? EngineError)?.signedOut == true) {
+                sessionEnded()
+            } else {
+                if (now.library !is Load.Ready) account = now.copy(library = failed(error))
+                askLater()
+            }
+        }
     }
 
-    /** Kuki dari halaman masuk Google. Sesinya diperiksa ke YouTube sebelum disimpan. */
-    fun signedIn(cookies: List<Pair<String, String>>) {
-        stack = stack.filter { it != Screen.Login }.ifEmpty { listOf(Screen.Root(Tab.KOLEKSI)) }
-        if (account == AccountUi.Checking) return
-        account = AccountUi.Checking
+    /** Akunnya tidak dikenali, atau YouTube tidak bisa dihubungi. Ditanyakan lagi nanti. */
+    private fun askLater() {
+        val wait = checkups.failed()
+        askAgain?.cancel()
+        askAgain = viewModelScope.launch {
+            delay(wait)
+            askAccount()
+        }
+    }
+
+    /**
+     * Menjaga sesi akun setelah sebuah permintaan: menyimpan kuki yang diperbarui YouTube, dan
+     * menanyakan akunnya kalau ada jawaban yang meragukan.
+     */
+    private fun keepAccount() {
+        if (account !is AccountUi.SignedIn) return
+        val news = runCatching { Repo.sessionNews() }.getOrNull() ?: return
+        news.cookies?.let(::renew)
+        if (news.doubted && checkups.doubt(SystemClock.elapsedRealtime())) askAccount()
+    }
+
+    /** Kuki sesinya diperbarui YouTube. Disimpan paling sering sekali dalam [RENEW_EVERY_MS]. */
+    private fun renew(cookies: List<Pair<String, String>>) {
+        renewed = cookies
+        if (renewedJob?.isActive == true) return
+        renewedJob = viewModelScope.launch {
+            delay(RENEW_EVERY_MS)
+            saveRenewed()
+        }
+    }
+
+    private fun saveRenewed() {
+        val cookies = renewed ?: return
+        renewed = null
+        val asked = generation
         viewModelScope.launch {
-            try {
-                Repo.setSession(cookies)
-                val found = Repo.account()
-                withContext(Dispatchers.IO) { vault.save(SavedAccount(cookies, found)) }
-                generation++
-                account = AccountUi.SignedIn(found, Load.Loading)
-                accountChanged()
-                loadAccount()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                runCatching { Repo.setSession(null) }
-                account = AccountUi.Failed(
-                    if ((error as? EngineError)?.kind == "signed_out") {
-                        "Google menerima masuknya, tetapi YouTube Music tidak mengenali sesinya."
+            val saved = vault.update { it.copy(cookies = cookies) }
+            // Yang gagal disimpan lagi bersama yang berikutnya.
+            if (!saved && asked == generation && renewed == null) renewed = cookies
+        }
+    }
+
+    /** Aplikasinya tidak tampil lagi, dan Android boleh mengakhirinya kapan saja. */
+    fun hidden() {
+        keepAccount()
+        saveRenewed()
+    }
+
+    /** Mengganti sesi akun di mesin. Yang masih berjalan untuk sesi sebelumnya dilewati. */
+    private fun changeSession(cookies: List<Pair<String, String>>?) {
+        generation++
+        askAgain?.cancel()
+        renewedJob?.cancel()
+        renewed = null
+        checkups = Checkups()
+        runCatching { Repo.setSession(cookies) }
+    }
+
+    /** Membuka halaman masuk Google. */
+    fun startSignIn() {
+        if (signInPage != null) return
+        runCatching { webMark.createNewFile() }
+        signInPage = ""
+        push(Screen.Login)
+    }
+
+    /** Halaman masuknya sampai di [url]. */
+    fun signInMoved(url: String) {
+        if (signInPage != null) signInPage = url
+    }
+
+    /**
+     * WebView halaman masuk sudah dilepas. Kuki Google-nya dihapus kalau masuknya berakhir atau pengguna
+     * menutup aplikasinya ([leaving]). Selain itu Android yang menutup layarnya, dan masuknya dilanjutkan
+     * begitu pengguna kembali.
+     */
+    fun signInReleased(leaving: Boolean) {
+        if (signInPage == null || leaving) endWebSession()
+    }
+
+    private fun endWebSession() {
+        forgetWebSession()
+        webMark.delete()
+    }
+
+    /** Kuki dari halaman masuk Google. */
+    fun signedIn(cookies: List<Pair<String, String>>) {
+        if (signInPage == null) return
+        stack = stack.filter { it != Screen.Login }.ifEmpty { listOf(Screen.Root(Tab.KOLEKSI)) }
+        changeSession(null)
+        account = AccountUi.Checking
+        val asked = generation
+        viewModelScope.launch {
+            // Disimpan sebelum ditanyakan, supaya tidak hilang kalau aplikasinya berakhir selagi menunggu
+            // jawabannya.
+            val saved = SavedAccount(cookies, UNNAMED)
+            val stored = vault.save(saved)
+            val found = outcome { Repo.recognize(cookies) }
+            if (asked != generation) return@launch
+            found.onSuccess {
+                useAccount(it)
+                notify(
+                    if (stored) {
+                        "Masuk sebagai ${it.account.name}."
                     } else {
-                        error.message ?: ""
+                        "Masuk sebagai ${it.account.name}, tetapi akunnya tidak bisa disimpan di HP ini. Anda perlu masuk lagi setelah aplikasi ditutup."
                     },
                 )
+            }.onFailure { error ->
+                if ((error as? EngineError)?.signedOut == true) {
+                    vault.clear()
+                    account = AccountUi.Failed("Google menerima masuknya, tetapi YouTube Music tidak mengenali sesinya.")
+                } else {
+                    // Masuknya sudah selesai. Namanya menyusul begitu YouTube bisa dihubungi.
+                    useAccount(saved)
+                    notify("Masuk berhasil, tetapi YouTube Music belum bisa dihubungi.")
+                }
             }
         }
+    }
+
+    /** Memakai sesi yang baru didapat atau yang dikenali lagi, dan menyimpannya. */
+    private fun useAccount(saved: SavedAccount) {
+        changeSession(saved.cookies)
+        account = AccountUi.SignedIn(saved.account, Load.Loading)
+        viewModelScope.launch { vault.save(saved.copy(rejected = false)) }
+        reload()
+        askAccount()
     }
 
     fun signOut() {
-        generation++
+        changeSession(null)
         account = AccountUi.SignedOut
-        viewModelScope.launch {
-            runCatching { Repo.setSession(null) }
-            withContext(Dispatchers.IO) { vault.clear() }
-            accountChanged()
-        }
+        viewModelScope.launch { vault.clear() }
+        reload()
     }
 
+    /**
+     * YouTube tidak mengenali sesi akunnya lagi: sesinya dilepas, dan pengguna diminta masuk lagi.
+     * Sesinya tetap disimpan, karena penolakannya bisa sementara. Kalau nanti dikenali lagi, akunnya
+     * dipakai lagi.
+     */
     private fun sessionEnded() {
-        generation++
+        saveRenewed()
+        changeSession(null)
         account = AccountUi.Expired
-        viewModelScope.launch {
-            runCatching { Repo.setSession(null) }
-            withContext(Dispatchers.IO) { vault.clear() }
-            accountChanged()
-        }
+        viewModelScope.launch { vault.update { it.copy(rejected = true) } }
+        reload()
+        askLater()
+        notify("Sesi akun Google berakhir. Masuk lagi di Pengaturan.")
     }
 
-    /** Sesi berganti: beranda dan halaman dimuat ulang, karena isinya bergantung pada akun. */
-    private fun accountChanged() {
+    /** Beranda dan halaman dimuat ulang, karena isinya bergantung pada akun. */
+    private fun reload() {
         pages.clear()
         moods.clear()
         explore = null
@@ -777,19 +949,28 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun checkRejected() {
-        if (account is AccountUi.SignedIn && runCatching { Repo.sessionRejected() }.getOrDefault(false)) sessionEnded()
-    }
-
     companion object {
         /** Saran pencarian diminta setelah pengetikan berhenti selama ini. */
         private const val SUGGEST_WAIT_MS = 180L
 
-        /** Lama keterangan singkat tampil. */
+        /** Lama keterangan singkat tampil, dan lama untuk tiap hurufnya kalau panjang. */
         private const val NOTICE_SHOWN_MS = 2600L
+        private const val NOTICE_LETTER_MS = 60L
 
         /** Halaman suasana yang disimpan. */
         private const val MOODS_KEPT = 12
+
+        /** Nama akun sebelum YouTube Music memberi tahu namanya. */
+        private val UNNAMED = Account("Akun Google", null, null)
+
+        /** Tempat alamat halaman masuk di keadaan yang disimpan Android. */
+        private const val SIGN_IN_PAGE = "halaman masuk"
+
+        /** Kuki sesi yang diperbarui YouTube disimpan paling sering sekali dalam selang ini. */
+        private const val RENEW_EVERY_MS = 60_000L
+
+        /** Sisa halaman masuk dari pembukaan sebelumnya dihapus setelah selama ini. */
+        private const val LEFTOVER_WAIT_MS = 5_000L
 
         /** Versi baru dicari sesering ini. */
         private const val UPDATE_EVERY_SECONDS = 24 * 60 * 60L

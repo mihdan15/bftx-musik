@@ -7,12 +7,16 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
+import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -74,6 +78,7 @@ import site.bftx.musik.ui.Load
 import site.bftx.musik.ui.Screen
 import site.bftx.musik.ui.SearchUi
 import site.bftx.musik.ui.Section
+import site.bftx.musik.ui.SignInClient
 import site.bftx.musik.ui.Tab
 import site.bftx.musik.ui.UpdateUi
 import androidx.compose.ui.graphics.Color as ComposeColor
@@ -110,6 +115,7 @@ class PotretTest {
         Scene("14-playlist-dialog") { playlistDialog() },
         Scene("15-akun") { akun() },
         Scene("16-playlist-sempit", "w320dp-h640dp-xhdpi", 0.6f) { playlistSempit() },
+        Scene("17-masuk") { masuk() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -153,6 +159,15 @@ class PotretTest {
         }
     }
 
+    /** Menjalankan aplikasinya sampai [ready]. */
+    private fun until(what: String, ready: () -> Boolean) {
+        val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (!ready()) {
+            check(System.nanoTime() < limit) { "belum juga: $what" }
+            settle(48)
+        }
+    }
+
     /**
      * Mengisi keadaan yang hanya boleh diubah AppVm sendiri. Yang sedang dimuat ditunggu sampai
      * gagal, supaya contohnya tidak tertimpa pesan gagal itu.
@@ -160,11 +175,7 @@ class PotretTest {
     private fun put(name: String, value: Any?) {
         val suffix = name.replaceFirstChar(Char::uppercase)
         val getter = AppVm::class.java.getMethod("get$suffix")
-        val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (getter.invoke(vm) == Load.Loading) {
-            check(System.nanoTime() < limit) { "$name tidak selesai dimuat" }
-            settle(48)
-        }
+        until("$name selesai dimuat") { getter.invoke(vm) != Load.Loading }
         val setter = AppVm::class.java.declaredMethods.first { it.name == "set$suffix" && it.parameterCount == 1 }
         setter.isAccessible = true
         setter.invoke(vm, value)
@@ -522,6 +533,88 @@ class PotretTest {
         signIn()
         vm.openSection(Section.ACCOUNT)
         shot("bagian akun")
+    }
+
+    private fun webView(view: View): WebView? = when (view) {
+        is WebView -> view
+        is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { webView(view.getChildAt(it)) }
+        else -> null
+    }
+
+    /** Halaman masuk yang sedang tampil. */
+    private fun page(): WebView = windows().firstNotNullOf(::webView)
+
+    private fun client(page: WebView) = shadowOf(page).webViewClient as SignInClient
+
+    private fun pressBack() {
+        controller.get().onBackPressedDispatcher.onBackPressed()
+        settle(300)
+    }
+
+    private fun masuk() {
+        val music = "https://music.youtube.com/"
+        play(playing())
+        vm.openSection(Section.ACCOUNT)
+        put("account", AccountUi.Failed("Google menerima masuknya, tetapi YouTube Music tidak mengenali sesinya."))
+        shot("gagal masuk")
+        put("account", AccountUi.Expired)
+        shot("sesi berakhir")
+        press("Masuk dengan Google")
+        settle()
+        check(vm.screen == Screen.Login) { "halaman masuk tidak terbuka" }
+        var page = page()
+        check(shadowOf(page).lastLoadedUrl.startsWith("https://accounts.google.com/ServiceLogin?"))
+
+        // Kembali di tengah alurnya membuka halaman Google sebelumnya.
+        val step = "https://accounts.google.com/v3/signin/challenge/pwd"
+        shadowOf(page).setCanGoBack(true)
+        client(page).doUpdateVisitedHistory(page, step, false)
+        settle(100)
+        pressBack()
+        check(shadowOf(page).goBackInvocations == 1 && vm.screen == Screen.Login) { "halaman masuknya tertutup" }
+
+        val broken = WebResourceResponse("text/html", "utf-8", 503, "Service Unavailable", emptyMap(), null)
+        client(page).onReceivedHttpError(page, request(step), broken)
+        shot("tidak termuat")
+        until("dicoba lagi") { shadowOf(page).lastLoadedUrl == step }
+        press("Coba lagi")
+        shot("dicoba lagi")
+        client(page).onPageStarted(page, step, null)
+        client(page).onPageFinished(page, step)
+
+        // Proses halamannya dihentikan Android: dibuat lagi di halaman yang sama.
+        client(page).onRenderProcessGone(page, gone())
+        settle()
+        check(page() !== page) { "masih WebView yang lama" }
+        page = page()
+        check(shadowOf(page).lastLoadedUrl == step) { "mulai dari awal lagi" }
+        repeat(4) {
+            client(page()).onRenderProcessGone(page(), gone())
+            settle(100)
+        }
+        shot("dihentikan terus")
+        press("Coba lagi")
+
+        // Layarnya ditutup Android selagi pengguna mengambil kodenya di aplikasi lain.
+        CookieManager.getInstance().setCookie(music, "SAPISID=rekaan; path=/")
+        val state = Bundle()
+        controller.pause().stop().saveInstanceState(state).destroy()
+        check(CookieManager.getInstance().getCookie(music) != null) { "kukinya terhapus di tengah jalan" }
+        controller = Robolectric.buildActivity(MainActivity::class.java).setup(state)
+        vm = ViewModelProvider(controller.get())[AppVm::class.java]
+        settle()
+        check(vm.screen == Screen.Login) { "masuknya tidak dilanjutkan" }
+        page = page()
+        check(shadowOf(page).lastLoadedUrl == step) { "tidak di halaman terakhir" }
+        CookieManager.getInstance().setCookie(music, "LOGIN_INFO=rekaan; path=/")
+        check(client(page).shouldOverrideUrlLoading(page, request(music)))
+        settle()
+        check(vm.screen != Screen.Login) { "halaman masuknya tidak tertutup" }
+        check(CookieManager.getInstance().getCookie(music) == null) { "kuki Google tersisa" }
+        vm.openSection(Section.ACCOUNT)
+        until("akunnya dipakai") { vm.account is AccountUi.SignedIn }
+        shot("masuk tanpa sambungan")
+        vm.signOut()
     }
 
     private fun playlistSempit() {

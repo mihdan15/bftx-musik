@@ -4,8 +4,8 @@
 //! Sebagian memakai `bftx-musik.exe` hasil build ini. Selebihnya memakai
 //! program uji ini sendiri sebagai aplikasi yang gagal: ia dijalankan lagi
 //! dengan `BFTX_MUSIK_UJI_GALAT` berisi macam kegagalannya, dan sekali lagi
-//! oleh kode yang diuji untuk menampilkan pesannya. Karena itu program ini
-//! punya `main` sendiri.
+//! oleh kode yang diuji untuk menampilkan pesannya. Program ini juga menjadi
+//! jendela masuk Google tiruan. Karena itu ia punya `main` sendiri.
 //!
 //! Tidak ada jendela yang tampil. Datanya di folder sementara, dan pesannya
 //! ditulis ke berkas lewat `BFTX_MUSIK_PESAN`.
@@ -24,12 +24,13 @@ mod windows_check {
     use std::hint::black_box;
     use std::io::Write as _;
     use std::os::windows::fs::OpenOptionsExt as _;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
 
     use bftx_musik_app::crash;
+    use bftx_musik_app::login::{self, SignIn};
     use bftx_musik_app::store::Store;
     use bftx_musik_core::{guard, player};
     use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
@@ -47,7 +48,7 @@ mod windows_check {
     /// Selama ini jawaban ditunggu sebelum pesannya muncul.
     const SILENCE: Duration = Duration::from_secs(8);
 
-    const CHECKS: [(&str, fn()); 8] = [
+    const CHECKS: [(&str, fn()); 9] = [
         ("the_running_app_is_shown", the_running_app_is_shown),
         ("an_older_app_is_replaced", an_older_app_is_replaced),
         ("a_silent_app_is_explained", a_silent_app_is_explained),
@@ -56,11 +57,16 @@ mod windows_check {
         ("panics_that_stop_the_app_are_explained", panics_that_stop_the_app_are_explained),
         ("other_panics_are_only_logged", other_panics_are_only_logged),
         ("windows_faults_are_explained", windows_faults_are_explained),
+        ("sign_ins_that_stop_are_explained", sign_ins_that_stop_are_explained),
     ];
 
     pub fn main() -> ExitCode {
         if let Some(code) = crash::run_if_asked() {
             return code;
+        }
+        let mut args = std::env::args_os().skip(1);
+        if args.next().is_some_and(|arg| arg == login::FLAG) {
+            return pretend_to_sign_in(&PathBuf::from(args.next().unwrap()));
         }
         if let Ok(scenario) = std::env::var(SCENARIO) {
             fail(&scenario);
@@ -201,6 +207,67 @@ mod windows_check {
         }
     }
 
+    fn sign_ins_that_stop_are_explained() {
+        let folder = Folder::new("masuk");
+        let sign_in = |scenario: &str| {
+            let temporary = folder.0.join(scenario);
+            fs::create_dir(&temporary).unwrap();
+            let outcome = login::sign_in_with(&std::env::current_exe().unwrap(), &temporary);
+            (outcome, temporary)
+        };
+        let failure = |scenario: &str| match sign_in(scenario).0 {
+            SignIn::Failed(detail) => detail,
+            SignIn::Signed(_) => panic!("{scenario} dianggap berhasil"),
+            SignIn::Cancelled => panic!("{scenario} dianggap dibatalkan"),
+        };
+
+        let (outcome, temporary) = sign_in("sesi");
+        let profiles = || fs::read_dir(&temporary).unwrap().count();
+        let SignIn::Signed(session) = outcome else { panic!("sesinya tidak diterima") };
+        assert!(session.is_complete());
+        assert_eq!(profiles(), 1, "hasilnya dipakai sebelum jendelanya selesai menutup diri");
+        let until = Instant::now() + LIMIT;
+        while profiles() > 0 {
+            assert!(Instant::now() < until, "folder profilnya tertinggal");
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        assert!(matches!(sign_in("tutup").0, SignIn::Cancelled));
+        assert_eq!(failure("gagal"), "WebView2 tidak bisa dibuka.");
+        assert_eq!(failure("tanpa-sesi"), "Google tidak memberi sesi YouTube untuk akun ini.");
+        assert_eq!(failure("mati"), login::STOPPED);
+        assert_eq!(failure("panik"), login::STOPPED);
+
+        // Aplikasinya tetap jalan, dan sebabnya ada di catatan.
+        assert_eq!(folder.fail("jendela-masuk"), 0);
+        let log = folder.read("galat.txt");
+        for cause in ["prosesnya berakhir tanpa hasil (exit code: 3)", "urutannya di luar daftar"] {
+            assert!(log.contains(&format!("\nJendela masuk Google berhenti mendadak\n{cause}\n")), "{log}");
+        }
+        assert_eq!(folder.read("pesan.txt"), "", "tidak ada pesan");
+    }
+
+    /// Jendela masuk tiruan. Cara berakhirnya ditentukan nama folder tempat
+    /// folder profilnya dibuat.
+    fn pretend_to_sign_in(profile: &Path) -> ExitCode {
+        let scenario = profile.parent().and_then(Path::file_name).and_then(|name| name.to_str()).unwrap();
+        match scenario {
+            "sesi" => {
+                println!("catatan dari pustaka lain");
+                println!(r#"BFTX-SESI [["SAPISID","rekaan"],["LOGIN_INFO","rekaan"]]"#);
+                // WebView2 yang belum selesai menutup diri.
+                thread::sleep(Duration::from_secs(2));
+            }
+            "tutup" => println!("BFTX-TUTUP"),
+            "gagal" => println!("BFTX-GALAT WebView2 tidak bisa dibuka."),
+            "tanpa-sesi" => println!(r#"BFTX-SESI [["PREF","hl=id"]]"#),
+            "mati" => return ExitCode::from(3),
+            "panik" => println!("BFTX-PANIK urutannya di luar daftar"),
+            unknown => panic!("tidak ada jendela masuk {unknown}"),
+        }
+        ExitCode::SUCCESS
+    }
+
     /// Menjalankan kegagalan `scenario` di proses ini.
     fn fail(scenario: &str) {
         crash::watch(&Store::locate());
@@ -236,6 +303,15 @@ mod windows_check {
                     black_box(deeper(0));
                 })
                 .join();
+            }
+            "jendela-masuk" => {
+                let data = PathBuf::from(std::env::var_os("BFTX_MUSIK_DATA").unwrap());
+                for window in ["mati", "panik"] {
+                    let temporary = data.join("catatan").join(window);
+                    fs::create_dir_all(&temporary).unwrap();
+                    let outcome = login::sign_in_with(&std::env::current_exe().unwrap(), &temporary);
+                    assert!(matches!(outcome, SignIn::Failed(detail) if detail == login::STOPPED));
+                }
             }
             unknown => panic!("tidak ada kegagalan {unknown}"),
         }

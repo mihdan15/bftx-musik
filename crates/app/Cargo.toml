@@ -40,6 +40,9 @@ egui_system_font_provider = "0.38"
 # Halaman masuk Google di WebView2, mesin Edge bawaan Windows. Dipakai di
 # proses anak (lihat login.rs).
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+# Kabar dari WebView2 yang tidak diteruskan wry: halaman yang gagal dimuat dan
+# proses yang berhenti. Versinya sama dengan yang dipakai wry.
+webview2-com = "0.39"
 # Direct3D untuk menggambar jendela, kontrol media (tombol media di papan ketik
 # dan kontrol di layar kunci), ikon di baki sistem, dan yang lain.
 windows = { version = "0.62", features = [

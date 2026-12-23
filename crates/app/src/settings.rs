@@ -14,7 +14,7 @@ use egui::{
 };
 
 use crate::images::Images;
-use crate::pages::{SESSION_EXPIRED, SIGNING_IN};
+use crate::pages::{CHECKING, SESSION_EXPIRED, SIGNING_IN};
 use crate::store::LyricsSize;
 use crate::view::{AccountState, Action, Content, Setting, UpdateState, ViewState};
 use crate::widgets::{self, ButtonLook, ChipState, CoverShape, Fader, Icon, PillLook};
@@ -26,6 +26,9 @@ const REPOSITORY: &str = "https://github.com/mihdan15/bftx-musik";
 /// Penjelasan sebelum masuk dengan akun Google.
 const SIGN_IN_ABOUT: &str = "Masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music Anda di Koleksi. Halaman masuknya halaman Google sendiri di jendela terpisah, jadi BFTX Musik tidak melihat kata sandi Anda.";
 const SIGN_IN_RISK: &str = "Yang disimpan hanya kuki sesi untuk youtube.com, terenkripsi untuk akun Windows ini. YouTube tidak mengizinkan aplikasi tidak resmi memakai akun, jadi Google bisa saja membatasi akun yang dipakai di sini.";
+
+/// Nama tombol Keluar untuk pembaca layar.
+const SIGN_OUT: &str = "Keluar dari akun Google";
 
 // Judul tiap pengaturan. Dipakai di barisnya dan di hasil pencarian.
 const AUTOPLAY: &str = "Putar lagu serupa setelah antrean habis";
@@ -858,14 +861,14 @@ fn account(ui: &mut Ui, dialog: &mut Dialog, images: &mut Images, account: &Acco
             let text = "Playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music akun ini tampil di Koleksi. Keluar menghapus sesinya dari komputer ini.";
             note(ui, text, 14.0);
             ui.add_space(4.0);
-            if widgets::pill_button(ui, None, "Keluar", "Keluar dari akun Google", PillLook::Outline).clicked() {
+            if widgets::pill_button(ui, None, "Keluar", SIGN_OUT, PillLook::Outline).clicked() {
                 actions.push(Action::SignOut);
             }
         }
-        AccountState::SigningIn => {
+        AccountState::SigningIn | AccountState::Checking => {
             ui.horizontal(|ui| {
                 widgets::spinner(ui, 16.0);
-                note(ui, SIGNING_IN, 14.0);
+                note(ui, if *account == AccountState::Checking { CHECKING } else { SIGNING_IN }, 14.0);
             });
         }
         other => {
@@ -877,10 +880,18 @@ fn account(ui: &mut Ui, dialog: &mut Dialog, images: &mut Images, account: &Acco
             note(ui, SIGN_IN_ABOUT, 14.0);
             note(ui, SIGN_IN_RISK, 14.0);
             ui.add_space(4.0);
-            let label = "Masuk dengan Google";
-            if widgets::pill_button(ui, None, label, label, PillLook::Primary).clicked() {
-                actions.push(Action::SignIn);
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let label = "Masuk dengan Google";
+                if widgets::pill_button(ui, None, label, label, PillLook::Primary).clicked() {
+                    actions.push(Action::SignIn);
+                }
+                if other.can_sign_out()
+                    && widgets::pill_button(ui, None, "Keluar", SIGN_OUT, PillLook::Outline).clicked()
+                {
+                    actions.push(Action::SignOut);
+                }
+            });
         }
     }
     let area = Rect::from_min_max(pos2(ui.min_rect().left(), top), ui.min_rect().right_bottom());

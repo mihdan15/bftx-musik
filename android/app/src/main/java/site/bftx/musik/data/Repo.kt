@@ -70,7 +70,23 @@ object Repo {
         Latest(found.getString("version"), found.getBoolean("newer"))
     }
 
-    // Yang di bawah ini hanya menghitung di mesin, jadi boleh dipanggil di utas tampilan.
+    /**
+     * Akun dari sesi yang sedang dipakai. Galat `signed_out` baru datang setelah YouTube beberapa kali
+     * menjawab tidak mengenal sesinya, jadi bisa butuh beberapa detik.
+     */
+    suspend fun account(): Account = io { Json.account(obj(engineCall("account"))) }
+
+    suspend fun library(): AccountLibrary = io { Json.library(obj(engineCall("library"))) }
+
+    /**
+     * Akun dari sesi yang belum dipakai: yang baru didapat, atau yang terakhir ditolak YouTube. Kukinya
+     * kembali dalam keadaan terbaru.
+     */
+    suspend fun recognize(cookies: List<Pair<String, String>>): SavedAccount = io {
+        Json.savedAccount(obj(engineCall("recognize", JSONObject().put("cookies", Json.cookiesJson(cookies)))))
+    }
+
+    // Yang di bawah ini tidak menunggu jaringan, jadi boleh dipanggil di utas tampilan.
 
     /** Benar kalau [version] lebih baru daripada aplikasi ini. */
     fun isNewer(version: String): Boolean = engineCall("newer", JSONObject().put("version", version)) == true
@@ -105,21 +121,10 @@ object Repo {
     fun userAgent(): String = engineCall("ua") as? String ?: ""
 
     /** Memakai kuki sesi akun Google, atau kembali tanpa akun kalau [cookies] null. */
-    suspend fun setSession(cookies: List<Pair<String, String>>?) = io {
-        val args = JSONObject()
-        if (cookies == null) {
-            args.put("cookies", JSONObject.NULL)
-        } else {
-            args.put("cookies", JSONArray(cookies.map { JSONArray().put(it.first).put(it.second) }))
-        }
-        engineCall("set_session", args)
-        Unit
+    fun setSession(cookies: List<Pair<String, String>>?) {
+        engineCall("set_session", JSONObject().put("cookies", cookies?.let(Json::cookiesJson) ?: JSONObject.NULL))
     }
 
-    suspend fun account(): Account = io { Json.account(obj(engineCall("account"))) }
-
-    suspend fun library(): AccountLibrary = io { Json.library(obj(engineCall("library"))) }
-
-    /** Benar sekali setelah YouTube menolak sesi akun. Sesinya sudah dilepas mesin. */
-    suspend fun sessionRejected(): Boolean = io { engineCall("session_rejected") == true }
+    /** Kabar tentang sesi yang dipakai sejak terakhir ditanya. */
+    fun sessionNews(): SessionNews = Json.sessionNews(obj(engineCall("session_news")))
 }

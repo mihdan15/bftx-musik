@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Sesi akun Google tidak dicadangkan: kuncinya ada di Keystore HP ini dan tidak ikut pindah. -->
+<!-- Sesi akun Google tidak dicadangkan: kuncinya ada di Keystore HP ini dan tidak ikut pindah. Data
+     WebView juga tidak, karena selama pengguna masuk isinya kuki Google. -->
 <full-backup-content>
     <exclude domain="file" path="akun.bin" />
+    <exclude domain="root" path="app_webview" />
 </full-backup-content>

@@ -1708,6 +1708,23 @@ fn notice_shows_above_the_player_bar() {
 }
 
 #[test]
+fn long_notices_fold_inside_the_window() {
+    let size = vec2(900.0, 600.0);
+    let long = "Masuk sebagai Nama Rekaan, tetapi akunnya tidak bisa disimpan di komputer ini. \
+                Anda perlu masuk lagi setelah aplikasi ditutup.";
+    let mut harness =
+        harness_sized(Setup { notice: Some("Masuk sebagai Nama Rekaan.".to_owned()), ..Setup::default() }, size);
+    harness.run();
+    let short = harness.get_by_label("Masuk sebagai Nama Rekaan.").rect();
+    harness.state_mut().setup.notice = Some(long.to_owned());
+    harness.run();
+    let shown = harness.get_by_label(long).rect();
+    assert!(shown.width() > short.width() * 2.0, "lebarnya tidak mengikuti teks sebelumnya: {shown:?}");
+    assert!(shown.left() > 0.0 && shown.right() < size.x, "di dalam jendela: {shown:?}");
+    assert!((1.5..2.5).contains(&(shown.height() / short.height())), "dua baris: {shown:?} {short:?}");
+}
+
+#[test]
 fn notice_fades_out_after_it_is_gone() {
     let notice = "Tautan lagu disalin.".to_owned();
     let mut harness = harness(Setup { notice: Some(notice.clone()), ..with_player(playing(1)) });
@@ -2091,12 +2108,17 @@ fn settings_sign_in_and_out() {
     press(&mut harness, "Keluar dari akun Google");
     assert_eq!(taken(&mut harness), [Action::SignOut]);
 
-    // Selama jendela masuk terbuka, tombolnya tidak ada.
-    harness.state_mut().setup.account = AccountState::SigningIn;
-    // Lingkaran tunggu terus bergerak, jadi tampilannya tidak pernah tenang.
-    harness.run_steps(4);
-    harness.get_by_label("Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai.");
-    assert!(harness.query_by_label("Masuk dengan Google").is_none());
+    // Selama jendela masuk terbuka dan akunnya diperiksa, tombolnya tidak ada.
+    for (account, text) in [
+        (AccountState::SigningIn, "Selesaikan masuk di jendela Google. Jendela itu tertutup sendiri setelah selesai."),
+        (AccountState::Checking, "Memeriksa akunnya di YouTube Music."),
+    ] {
+        harness.state_mut().setup.account = account;
+        // Lingkaran tunggu terus bergerak, jadi tampilannya tidak pernah tenang.
+        harness.run_steps(4);
+        harness.get_by_label(text);
+        assert!(harness.query_by_label("Masuk dengan Google").is_none());
+    }
 
     for (account, text) in [
         (
@@ -2108,11 +2130,18 @@ fn settings_sign_in_and_out() {
             "Masuk belum berhasil. WebView2 tidak bisa dibuka.",
         ),
     ] {
+        // Sesi yang ditolak masih tersimpan, jadi bisa dihapus dengan Keluar.
+        let kept = account.can_sign_out();
         harness.state_mut().setup.account = account;
         harness.run();
         harness.get_by_label(text);
         press(&mut harness, "Masuk dengan Google");
         assert_eq!(taken(&mut harness), [Action::SignIn]);
+        assert_eq!(harness.query_by_label("Keluar dari akun Google").is_some(), kept);
+        if kept {
+            press(&mut harness, "Keluar dari akun Google");
+            assert_eq!(taken(&mut harness), [Action::SignOut]);
+        }
     }
 }
 
@@ -2125,9 +2154,11 @@ fn profile_button_follows_the_account() {
     press(&mut harness, "Masuk dengan Google");
     assert_eq!(taken(&mut harness), [Action::SignIn]);
 
-    harness.state_mut().setup.account = AccountState::SigningIn;
-    harness.run_steps(4);
-    harness.get_by_role_and_label(Role::Button, "Sedang masuk ke akun Google");
+    for account in [AccountState::SigningIn, AccountState::Checking] {
+        harness.state_mut().setup.account = account;
+        harness.run_steps(4);
+        harness.get_by_role_and_label(Role::Button, "Sedang masuk ke akun Google");
+    }
 
     harness.state_mut().setup.account = signed_in(Load::Loading);
     harness.run();
@@ -2149,6 +2180,9 @@ fn profile_button_follows_the_account() {
     harness.get_by_label_contains("YouTube tidak mengenali sesi Google yang tersimpan lagi.");
     press(&mut harness, "Masuk lagi");
     assert_eq!(taken(&mut harness), [Action::SignIn]);
+    press(&mut harness, "Masuk lagi ke akun Google");
+    choose(&mut harness, "Keluar");
+    assert_eq!(taken(&mut harness), [Action::SignOut]);
 
     harness.state_mut().setup.account = AccountState::Failed("WebView2 tidak bisa dibuka.".to_owned());
     harness.run();
@@ -3240,6 +3274,24 @@ fn potret() {
             WINDOW,
             Setup { fetch: Arc::clone(&fetch), settings: themed("krem"), ..on_filled() },
         ),
+        (
+            "63-keterangan-panjang",
+            vec2(900.0, 600.0),
+            Setup {
+                notice: Some(
+                    "Masuk sebagai Nama Rekaan, tetapi akunnya tidak bisa disimpan di komputer ini. \
+                     Anda perlu masuk lagi setelah aplikasi ditutup."
+                        .to_owned(),
+                ),
+                player: playing(1),
+                ..base()
+            },
+        ),
+        (
+            "64-menu-gagal-masuk",
+            WINDOW,
+            Setup { account: AccountState::Failed(bftx_musik_app::login::STOPPED.to_owned()), ..base() },
+        ),
         ("situs-tema", SITE, Setup { player: playing(1), ..base() }),
         ("situs-antrean", SITE, Setup { route: Route::Playing, player: playing(0), ..base() }),
         ("situs-koleksi", SITE, Setup { route: Route::Library, library, player: playing(5), ..owned() }),
@@ -3345,7 +3397,7 @@ fn potret() {
             }
             "57-koleksi-playlist" => hover(&mut harness, "Di jalan, 5 lagu, 19 menit"),
             "58-menu-akun" => press(&mut harness, "Akun Nama Rekaan"),
-            "59-menu-masuk" => press(&mut harness, "Masuk ke akun Google"),
+            "59-menu-masuk" | "64-menu-gagal-masuk" => press(&mut harness, "Masuk ke akun Google"),
             "62-menu-playlist-terang" => press(&mut harness, "Ganti nama atau hapus playlist"),
             "51-tema-terang-menu" => {
                 hover(&mut harness, "Jalan Pulang, Senja Kala");

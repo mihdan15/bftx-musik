@@ -116,6 +116,21 @@ data class Latest(val version: String, val newer: Boolean)
 
 data class Account(val name: String, val handle: String?, val photo: String?)
 
+/**
+ * Sesi akun Google yang tersimpan: kuki untuk music.youtube.com dan akun saat terakhir diperiksa.
+ * [rejected] benar kalau YouTube terakhir kali tidak mengenali sesinya. Penolakannya bisa sementara,
+ * jadi sesinya masih disimpan.
+ */
+data class SavedAccount(val cookies: List<Pair<String, String>>, val account: Account, val rejected: Boolean = false) {
+    override fun toString(): String = "SavedAccount(${cookies.size} kuki)"
+}
+
+/**
+ * Kabar tentang sesi akun yang dipakai mesin. [doubted] benar kalau ada permintaan yang dijawab
+ * seolah-olah belum masuk. [cookies] kuki sesinya, kalau YouTube memperbaruinya.
+ */
+class SessionNews(val doubted: Boolean, val cookies: List<Pair<String, String>>?)
+
 data class AccountLibrary(
     val playlists: List<Link>,
     val albums: List<Link>,
@@ -280,6 +295,26 @@ object Json {
         .put("name", a.name)
         .put("handle", a.handle ?: JSONObject.NULL)
         .put("photo", a.photo ?: JSONObject.NULL)
+
+    /** Pasangan nama dan nilai kuki. */
+    fun cookies(list: JSONArray): List<Pair<String, String>> = (0 until list.length()).map { index ->
+        val pair = list.getJSONArray(index)
+        pair.getString(0) to pair.getString(1)
+    }
+
+    fun cookiesJson(cookies: List<Pair<String, String>>): JSONArray =
+        JSONArray(cookies.map { JSONArray().put(it.first).put(it.second) })
+
+    /** Berkas dari versi 0.5.0 belum punya tanda ditolak. */
+    fun savedAccount(o: JSONObject): SavedAccount =
+        SavedAccount(cookies(o.getJSONArray("cookies")), account(o.getJSONObject("account")), o.optBoolean("rejected"))
+
+    fun savedAccountJson(saved: SavedAccount): JSONObject = JSONObject()
+        .put("cookies", cookiesJson(saved.cookies))
+        .put("account", accountJson(saved.account))
+        .put("rejected", saved.rejected)
+
+    fun sessionNews(o: JSONObject): SessionNews = SessionNews(o.getBoolean("doubted"), o.optJSONArray("cookies")?.let(::cookies))
 
     fun library(o: JSONObject): AccountLibrary = AccountLibrary(
         playlists = links(o.optJSONArray("playlists")),

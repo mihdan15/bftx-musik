@@ -104,6 +104,9 @@ const val SIGN_IN_ABOUT =
 const val SIGN_IN_RISK =
     "Yang disimpan hanya kuki sesi untuk youtube.com, terenkripsi dengan kunci di HP ini. YouTube tidak mengizinkan aplikasi tidak resmi memakai akun, jadi Google bisa saja membatasi akun yang dipakai di sini."
 
+/** Nama tombol Keluar untuk pembaca layar. */
+private const val SIGN_OUT = "Keluar dari akun Google"
+
 // Judul tiap pengaturan. Dipakai di barisnya dan di hasil pencarian.
 private const val AUTOPLAY = "Putar lagu serupa setelah antrean habis"
 private const val NORMALIZE = "Samakan kekerasan suara"
@@ -839,7 +842,7 @@ private fun AccountSection(vm: AppVm) {
                 style = Gaya.Biasa,
             )
             Spacer(Modifier.height(12.dp))
-            Pill("Keluar", look = PillLook.Outline, description = "Keluar dari akun Google") { vm.signOut() }
+            Pill("Keluar", look = PillLook.Outline, description = SIGN_OUT) { vm.signOut() }
         }
         AccountUi.Checking -> Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(color = Warna.Aksen, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -856,7 +859,13 @@ private fun AccountSection(vm: AppVm) {
             Spacer(Modifier.height(8.dp))
             Text(SIGN_IN_RISK, style = Gaya.Biasa)
             Spacer(Modifier.height(14.dp))
-            Pill("Masuk dengan Google") { vm.startSignIn() }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Pill("Masuk dengan Google") { vm.startSignIn() }
+                // Sesi yang tidak dikenali masih tersimpan, jadi bisa dihapus juga.
+                if (account == AccountUi.Expired) {
+                    Pill("Keluar", look = PillLook.Outline, description = SIGN_OUT) { vm.signOut() }
+                }
+            }
         }
     }
 }

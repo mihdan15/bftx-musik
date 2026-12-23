@@ -24,7 +24,7 @@ pub enum Error {
     /// Perangkat suara tidak bisa dibuka.
     Output(String),
     /// YouTube tidak mengenali sesi akun Google: belum masuk, sesinya
-    /// sudah berakhir, atau pengguna keluar dari akun itu di tempat lain.
+    /// sudah berakhir, atau pengguna mengeluarkan perangkat ini dari akunnya.
     SignedOut,
     /// Galat baca tulis.
     Io(std::io::Error),

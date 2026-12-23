@@ -2,14 +2,18 @@ package site.bftx.musik
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import site.bftx.musik.data.Account
 import site.bftx.musik.data.Card
 import site.bftx.musik.data.Json
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.LastSession
 import site.bftx.musik.data.LocalLibrary
 import site.bftx.musik.data.LyricLine
+import site.bftx.musik.data.SavedAccount
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Store
 import site.bftx.musik.data.lyricLineAt
@@ -18,7 +22,10 @@ import site.bftx.musik.data.songLink
 import site.bftx.musik.play.PlayOrder
 import site.bftx.musik.ui.Ikon
 import site.bftx.musik.ui.Images
+import site.bftx.musik.ui.Stop
 import site.bftx.musik.ui.clock
+import site.bftx.musik.ui.isComplete
+import site.bftx.musik.ui.isSignedIn
 import site.bftx.musik.ui.parseCookies
 import site.bftx.musik.ui.suggestionList
 
@@ -166,11 +173,52 @@ class ModelTest {
     }
 
     @Test
-    fun cookiesAndYoutubePages() {
-        assertEquals(
-            listOf("SAPISID" to "kunci/abc", "PREF" to "f6=4&hl=id"),
-            parseCookies("SAPISID=kunci/abc; PREF=f6=4&hl=id; ;=kosong"),
-        )
+    fun cookiesFromTheSignInPage() {
+        val cookies = parseCookies("SAPISID=kunci/abc; PREF=f6=4&hl=id; ;=kosong")
+        assertEquals(listOf("SAPISID" to "kunci/abc", "PREF" to "f6=4&hl=id"), cookies)
         assertEquals(emptyList<Pair<String, String>>(), parseCookies(null))
+
+        // LOGIN_INFO dipasang youtube.com paling akhir. Sebelum itu sesinya belum dikenali.
+        assertTrue(isSignedIn(cookies))
+        assertFalse(isComplete(cookies))
+        assertTrue(isComplete(cookies + ("LOGIN_INFO" to "rekaan")))
+        assertTrue(isSignedIn(listOf("__Secure-3PAPISID" to "kunci/abc")))
+        assertFalse(isSignedIn(listOf("SAPISID" to "", "PREF" to "hl=id")))
+        assertFalse(isComplete(listOf("LOGIN_INFO" to "rekaan")))
+    }
+
+    @Test
+    fun pagesOnTheWayToYoutubeMusic() {
+        val pages = mapOf(
+            "https://accounts.google.com/v3/signin/identifier?continue=https://music.youtube.com/" to Stop.GOOGLE,
+            "https://music.youtube.com" to Stop.MUSIC,
+            "https://music.youtube.com/?cbrd=1" to Stop.MUSIC,
+            "https://www.youtube.com/?app=desktop&hl=id" to Stop.YOUTUBE_HOME,
+            "https://m.youtube.com/" to Stop.YOUTUBE_HOME,
+            "https://www.youtube.com#" to Stop.YOUTUBE_HOME,
+            "https://www.youtube.com/signin?action_handle_signin=true" to Stop.OTHER,
+            "https://www.youtube.com/channel_switcher" to Stop.OTHER,
+            "https://accounts.youtube.com/accounts/SetSID" to Stop.OTHER,
+            "http://music.youtube.com/" to Stop.OTHER,
+            "https://music.youtube.com.contoh.net/" to Stop.OTHER,
+            "https://contoh.net/?next=https://music.youtube.com/" to Stop.OTHER,
+            "about:blank" to Stop.OTHER,
+            null to Stop.OTHER,
+        )
+        for ((url, stop) in pages) assertEquals(url, stop, Stop.of(url))
+    }
+
+    @Test
+    fun savedAccountsSurviveUpdates() {
+        val account = Account("Nama Rekaan", "@rekaan", null)
+        val saved = SavedAccount(listOf("SAPISID" to "kunci/abc", "LOGIN_INFO" to "a=b"), account, rejected = true)
+        assertEquals(saved, Json.savedAccount(JSONObject(Json.savedAccountJson(saved).toString())))
+        assertFalse("kukinya tidak ikut tertulis di catatan", "kunci" in saved.toString())
+
+        val old = """{"cookies": [["SAPISID", "kunci/abc"]], "account": {"name": "Nama Rekaan", "handle": null, "photo": null}}"""
+        assertEquals(
+            SavedAccount(listOf("SAPISID" to "kunci/abc"), Account("Nama Rekaan", null, null), rejected = false),
+            Json.savedAccount(JSONObject(old)),
+        )
     }
 }

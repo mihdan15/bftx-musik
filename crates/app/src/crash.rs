@@ -218,6 +218,15 @@ pub fn closing() {
     CLOSING.store(true, Ordering::Relaxed);
 }
 
+/// Mencatat kegagalan `what` karena `cause` yang tidak menghentikan
+/// aplikasinya. Tanpa [`watch`] tidak ada yang dicatat.
+pub fn note(what: &str, cause: &str) {
+    if WATCH.get().is_some() {
+        let failure = Failure { what: what.to_owned(), cause: cause.to_owned(), ..Failure::default() };
+        write_log(&failure.entry());
+    }
+}
+
 /// Kartu grafisnya terputus. Setelah itu jendelanya tidak bisa digambar lagi.
 pub fn graphics_lost() -> bool {
     lost().is_some()
@@ -373,7 +382,7 @@ fn clean(text: &str) -> String {
 
 /// Letak berkas sumber tanpa folder tempat pustakanya disimpan saat program
 /// ini dibangun: `winit-0.30.13/src/window.rs`.
-fn short_path(file: &str) -> String {
+pub(crate) fn short_path(file: &str) -> String {
     let parts: Vec<&str> = file.split(['/', '\\']).collect();
     let library = parts.iter().position(|part| part.starts_with("index.crates.io-"));
     parts[library.map_or(0, |at| at + 1)..].join("/")

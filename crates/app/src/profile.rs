@@ -8,7 +8,7 @@ use egui::{
 };
 
 use crate::images::Images;
-use crate::pages::{SESSION_EXPIRED, SIGNING_IN};
+use crate::pages::{CHECKING, SESSION_EXPIRED, SIGNING_IN};
 use crate::settings::Section;
 use crate::view::{AccountState, Action, ViewState};
 use crate::widgets::{self, Icon, PillLook};
@@ -17,6 +17,11 @@ use crate::{paint, parts, theme};
 const SETTINGS: &str = "Akun dan pengaturan";
 const ABOUT: &str =
     "Masuk dengan akun Google untuk membawa playlist, album, dan riwayat YouTube Music Anda ke Koleksi.";
+
+/// Pengenal menu akunnya, untuk dibuka tanpa diklik.
+pub fn menu_id() -> Id {
+    Id::unique("menu-akun")
+}
 
 /// Menggambar tombolnya dengan tepi kanan tengah di `right`. Mengembalikan
 /// tempatnya.
@@ -31,13 +36,15 @@ pub fn button(
     let response = match account {
         AccountState::SignedIn { account, .. } => photo(ui, right, images, account),
         AccountState::SignedOut => pill(ui, right, "Masuk", "Masuk ke akun Google", false, false),
-        AccountState::SigningIn => pill(ui, right, "Masuk", "Sedang masuk ke akun Google", false, true),
+        AccountState::SigningIn | AccountState::Checking => {
+            pill(ui, right, "Masuk", "Sedang masuk ke akun Google", false, true)
+        }
         AccountState::Expired => pill(ui, right, "Masuk lagi", "Masuk lagi ke akun Google", true, false),
         AccountState::Failed(_) => pill(ui, right, "Masuk", "Masuk ke akun Google", true, false),
     };
     let rect = response.rect;
     Popup::menu(&response)
-        .id(Id::unique("menu-akun"))
+        .id(menu_id())
         .frame(parts::menu_frame())
         .align(RectAlign::BOTTOM_END)
         .gap(8.0)
@@ -104,6 +111,7 @@ fn menu(ui: &mut Ui, state: &mut ViewState, images: &mut Images, account: &Accou
     match account {
         AccountState::SignedIn { account, .. } => identity(ui, images, account),
         AccountState::SigningIn => about(ui, SIGNING_IN, None, actions),
+        AccountState::Checking => about(ui, CHECKING, None, actions),
         AccountState::Expired => about(ui, SESSION_EXPIRED, Some("Masuk lagi"), actions),
         AccountState::Failed(detail) => {
             about(ui, &format!("Masuk belum berhasil. {detail}"), Some("Coba masuk lagi"), actions);
@@ -114,7 +122,7 @@ fn menu(ui: &mut Ui, state: &mut ViewState, images: &mut Images, account: &Accou
     if parts::menu_item(ui, Icon::Settings, SETTINGS).clicked() {
         state.open_settings_at(Section::Account);
     }
-    if account.is_signed_in() && parts::menu_item(ui, Icon::Leave, "Keluar").clicked() {
+    if account.can_sign_out() && parts::menu_item(ui, Icon::Leave, "Keluar").clicked() {
         actions.push(Action::SignOut);
     }
 }
