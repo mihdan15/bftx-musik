@@ -2,7 +2,7 @@
 ; bangun.ps1 di folder ini.
 ;
 ; Aplikasinya dipasang untuk satu pengguna di %LOCALAPPDATA%\Programs, jadi
-; tidak butuh izin administrator. Isinya exe yang sama dengan di berkas ZIP.
+; tidak butuh izin administrator. Isinya exe yang sama dengan di versi portabel.
 
 #ifndef Exe
   #define Exe "..\target\release\bftx-musik.exe"
@@ -63,7 +63,7 @@ WizardImageBackColor=#ec4899
 WizardSmallImageFile=gambar\pojok-*.png
 WizardSmallImageBackColor=none
 OutputDir=..\target\installer
-OutputBaseFilename=bftx-musik-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=bftx-musik-{#AppVersion}-windows-x64-installer
 
 [Languages]
 Name: "id"; MessagesFile: "Indonesian.isl"

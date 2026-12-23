@@ -22,6 +22,6 @@ if (-not $iscc) {
 }
 
 $pilihan = @("/DExe=$((Resolve-Path $Exe).Path)", "--quiet-progress")
-if ($Uji) { $pilihan += "/DTest", "--output-filename=bftx-musik-uji-setup" }
+if ($Uji) { $pilihan += "/DTest", "--output-filename=bftx-musik-uji-installer" }
 & $iscc[0] @pilihan (Join-Path $PSScriptRoot "bftx-musik.iss")
 exit $LASTEXITCODE

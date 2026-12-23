@@ -10,8 +10,10 @@ Unduh di [musik.bftx.site](https://musik.bftx.site) atau di halaman [Releases](h
 
 Windows 10 dan 11 64-bit:
 
-- `bftx-musik-0.5.1-windows-x64.zip`: berisi `bftx-musik.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
-- `bftx-musik-0.5.1-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-musik-0.5.1-windows-x64-installer.exe`: dipasang tanpa izin administrator, dengan pintasan di menu Start dan desktop, dan bisa dihapus lewat Pengaturan Windows. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
+- `bftx-musik-0.5.1-windows-x64-portabel.zip`: ekstrak, lalu jalankan `bftx-musik.exe`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+
+Kalau sebelumnya memakai ZIP biasa, pasang installernya. Folder datanya sama, jadi koleksinya tetap ada.
 
 Android 8.0 ke atas, pilih satu sesuai prosesor HP:
 
@@ -19,7 +21,7 @@ Android 8.0 ke atas, pilih satu sesuai prosesor HP:
 - `bftx-musik-0.5.1-android-armv7.apk`: HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.
 - `bftx-musik-0.5.1-android-x86_64.apk`: emulator dan sebagian Chromebook.
 
-Exe tidak perlu dipasang dan tidak butuh Visual C++ Redistributable. Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Musik di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. APK dipasang dari luar Play Store, jadi Android meminta izin untuk sumber itu. Pembaruan bisa dipasang di atas versi lama tanpa kehilangan koleksi. `SHA256SUMS.txt` berisi sidik SHA-256 semua berkas rilis.
+Aplikasi Windows tidak butuh Visual C++ Redistributable. Installer dan exe-nya belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Musik di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. APK dipasang dari luar Play Store, jadi Android meminta izin untuk sumber itu. Pembaruan bisa dipasang di atas versi lama tanpa kehilangan koleksi. `SHA256SUMS.txt` berisi sidik SHA-256 semua berkas rilis.
 
 ## Fitur
 
