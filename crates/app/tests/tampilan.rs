@@ -2079,31 +2079,36 @@ fn own_playlist_is_renamed_and_deleted() {
     assert_eq!(taken(&mut harness), [Action::DeletePlaylist(id)]);
 }
 
+/// Tombol kiri tetikus ditekan atau dilepas di `pos`.
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+/// Menekan tetikus di `from` dan membawanya ke `to` tanpa melepasnya.
+fn grab(harness: &mut Harness, from: Pos2, to: Pos2) {
+    harness.event(Event::PointerMoved(from));
+    harness.step();
+    harness.event(button(from, true));
+    harness.step();
+    harness.event(Event::PointerMoved(from.lerp(to, 0.5)));
+    harness.step();
+    harness.event(Event::PointerMoved(to));
+    harness.run_steps(3);
+}
+
+/// Baris lagu `label` di layar.
+fn row(harness: &Harness, label: &str) -> Rect {
+    harness.get_by_role_and_label(Role::Button, label).rect()
+}
+
 #[test]
 fn playlist_songs_are_dragged_into_another_order() {
     let own = own_playlists();
     let id = own.list[0].id;
     let mut harness = harness_sized(on_own(own, id), TALL);
     harness.run();
-    let row = |harness: &Harness, label: &str| harness.get_by_role_and_label(Role::Button, label).rect();
-    let button = |pos: Pos2, pressed: bool| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
     let first = row(&harness, "Sebentar, Rana");
     let third = row(&harness, "Titik Temu, Dua Arah");
-    let grab = |harness: &mut Harness, from: Pos2, to: Pos2| {
-        harness.event(Event::PointerMoved(from));
-        harness.step();
-        harness.event(button(from, true));
-        harness.step();
-        harness.event(Event::PointerMoved(from.lerp(to, 0.5)));
-        harness.step();
-        harness.event(Event::PointerMoved(to));
-        harness.run_steps(3);
-    };
 
     // Lagu pertama dilepas di bawah lagu ketiga.
     let below_third = third.center_bottom();
@@ -2129,6 +2134,49 @@ fn playlist_songs_are_dragged_into_another_order() {
     grab(&mut harness, first.center(), beside);
     harness.event(button(beside, false));
     harness.run_steps(3);
+    assert_eq!(taken(&mut harness), []);
+}
+
+#[test]
+fn queue_songs_are_dragged_into_another_order() {
+    let setup = Setup { route: Route::Playing, queue: songs(), player: playing(4), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    press(&mut harness, "Antrean");
+    let release = |harness: &mut Harness, at: Pos2| {
+        harness.event(button(at, false));
+        harness.run_steps(3);
+    };
+
+    // Lagu sesudah yang diputar dinaikkan ke tepat di bawah lagu yang diputar.
+    let playing_row = row(&harness, "Lampu Kota, Rana");
+    let from = row(&harness, "Laut Tenang, Dua Arah");
+    grab(&mut harness, from.center(), playing_row.center_bottom());
+    assert_eq!(taken(&mut harness), [], "belum dilepas");
+    release(&mut harness, playing_row.center_bottom());
+    assert_eq!(taken(&mut harness), [Action::MoveInQueue { from: 6, to: 5 }]);
+
+    // Lagu yang sedang diputar juga bisa digeser, dan bisa sampai paling atas.
+    let top = row(&harness, "Pagi di Teras, Senja Kala");
+    grab(&mut harness, playing_row.center(), top.center_top());
+    release(&mut harness, top.center_top());
+    assert_eq!(taken(&mut harness), [Action::MoveInQueue { from: 4, to: 0 }]);
+
+    // Klik biasa tetap memutar lagunya, dan Esc membatalkan geserannya.
+    harness.get_by_role_and_label(Role::Button, "Laut Tenang, Dua Arah").click();
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::JumpTo(6)]);
+    grab(&mut harness, from.center(), top.center_top());
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    release(&mut harness, top.center_top());
+    assert_eq!(taken(&mut harness), []);
+
+    // Antrean yang berganti isinya selagi digeser: tidak ada yang dipindah.
+    grab(&mut harness, from.center(), top.center_top());
+    harness.state_mut().setup.queue = songs().split_off(2);
+    harness.run_steps(2);
+    release(&mut harness, top.center_top());
     assert_eq!(taken(&mut harness), []);
 }
 
@@ -4175,6 +4223,17 @@ fn potret() {
                 ..base()
             },
         ),
+        ("84-antrean-digeser", WINDOW, Setup { route: Route::Playing, player: playing(4), ..base() }),
+        (
+            "85-antrean-digeser-terang",
+            vec2(1000.0, 700.0),
+            Setup {
+                route: Route::Playing,
+                player: playing(4),
+                settings: Settings { blurred_backdrop: false, ..themed("krem") },
+                ..base()
+            },
+        ),
         (
             "83-lirik-tanpa-waktu",
             WINDOW,
@@ -4320,6 +4379,13 @@ fn potret() {
                 toggle_lyrics_screen(&mut harness);
                 harness.remove_cursor();
                 harness.run_steps(16);
+            }
+            // Lagu di bawah yang diputar dibawa ke atasnya.
+            "84-antrean-digeser" | "85-antrean-digeser-terang" => {
+                press(&mut harness, "Antrean");
+                let from = row(&harness, "Titik Temu, Dua Arah").center();
+                let to = row(&harness, "Sebentar, Rana").center_top() + vec2(-40.0, 4.0);
+                grab(&mut harness, from, to);
             }
             "82-lirik-alat-dua-baris" => {
                 press(&mut harness, "Tampilkan lirik setengah detik lebih lambat");

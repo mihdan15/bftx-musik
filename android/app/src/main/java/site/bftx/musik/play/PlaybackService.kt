@@ -46,6 +46,7 @@ import site.bftx.musik.data.Json
 import site.bftx.musik.data.LastSession
 import site.bftx.musik.data.Repo
 import site.bftx.musik.data.Song
+import site.bftx.musik.data.moved
 
 /**
  * Pemutar yang tetap berjalan saat aplikasi tertutup atau layar mati, dengan notifikasi, kontrol
@@ -181,6 +182,8 @@ class PlaybackService : MediaSessionService() {
             val done = when (customCommand.customAction) {
                 QueueCommands.PLAY_NEXT -> song != null && playNext(song)
                 QueueCommands.ENQUEUE -> song != null && enqueue(song)
+                QueueCommands.MOVE ->
+                    move(args.getInt(QueueCommands.ITEM, -1), args.getString(QueueCommands.ID), args.getInt(QueueCommands.TO, -1))
                 QueueCommands.REMOVE -> remove(args.getInt(QueueCommands.ITEM, -1), args.getString(QueueCommands.ID))
                 QueueCommands.CLEAR_UPCOMING -> clearUpcoming()
                 QueueCommands.SLEEP -> setSleep(args.getInt(QueueCommands.MINUTES, 0))
@@ -358,6 +361,21 @@ class PlaybackService : MediaSessionService() {
         val at = player.mediaItemCount
         player.addMediaItem(Items.of(song))
         if (player.shuffleModeEnabled) setOrder(order + at)
+        return true
+    }
+
+    /**
+     * Memindahkan butir nomor [item], kalau isinya lagu [id], ke urutan putar ke-[to]. Lagu yang sedang
+     * diputar tidak terganggu. Saat acak menyala, yang berubah hanya urutan acaknya.
+     */
+    private fun move(item: Int, id: String?, to: Int): Boolean {
+        if (item !in 0 until player.mediaItemCount || player.getMediaItemAt(item).mediaId != id) return false
+        val order = playOrder()
+        val from = order.indexOf(item)
+        if (from < 0 || from == to || to !in order.indices) return false
+        if (player.shuffleModeEnabled) setOrder(order.moved(from, to)) else player.moveMediaItem(item, to)
+        // Lagu yang sedang diputar bisa jadi sekarang yang terakhir.
+        maybeAutoplay()
         return true
     }
 

@@ -63,7 +63,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -507,6 +506,11 @@ private fun QueueView(vm: AppVm, play: PlayState, actions: Actions) {
     // Lagu sesudah lagu yang diputar bisa dihapus sekaligus.
     val upcoming = play.queue.size - play.index - 1
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (play.index - 2).coerceAtLeast(0))
+    val known = remember(play.queue) { play.queue.movable() }
+    val mover = rememberMover(state, known, first = 0) { from, to -> vm.moveInQueue(from, to) }
+    // Selagi ada yang digeser, urutan di layar sudah berbeda dari antreannya.
+    val places = remember(known) { known.withIndex().associate { (place, row) -> row.key to place } }
+    val rows = mover.order ?: known
     // Acak menaruh lagu yang diputar paling depan, dan tanpa acak urutan asli kembali, jadi daftar
     // digulung ke lagu yang diputar.
     var shuffled by remember { mutableStateOf(play.shuffle) }
@@ -527,27 +531,19 @@ private fun QueueView(vm: AppVm, play: PlayState, actions: Actions) {
                 }
             }
         }
-        // Kunci tiap baris tetap walaupun urutannya berubah, supaya baris yang dipindah, dihapus,
-        // atau ditambah bergerak ke tempatnya. Lagu yang muncul dua kali dibedakan urutan munculnya.
-        val keys = remember(play.queue) {
-            val seen = HashMap<String, Int>()
-            play.queue.map { song ->
-                val count = (seen[song.id] ?: 0) + 1
-                seen[song.id] = count
-                "${song.id}#$count"
-            }
-        }
         LazyColumn(state = state, modifier = Modifier.weight(1f).fillMaxWidth()) {
-            itemsIndexed(play.queue, key = { index, _ -> keys[index] }) { index, song ->
+            itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                val (song, place) = row.song to places[row.key]
                 SongRow(
                     song = song,
-                    current = index == play.index,
+                    current = place == play.index,
                     liked = actions.isLiked(song.id),
-                    onClick = { vm.jumpTo(index) },
+                    onClick = { if (place != null) vm.jumpTo(place) },
                     onLike = { actions.like(song) },
-                    modifier = Modifier.animateItem(),
+                    modifier = moving(mover, row.key),
                     actions = actions,
-                    queued = index.takeIf { it != play.index },
+                    queued = place?.takeIf { it != play.index },
+                    handle = if (rows.size < 2) null else ({ MoveHandle(mover, row, index, rows.size) }),
                 )
             }
             item(key = "jarak") { Spacer(Modifier.width(1.dp).height(8.dp)) }

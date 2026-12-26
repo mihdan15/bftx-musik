@@ -549,6 +549,8 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
         }
     }
 
+    fun moveInQueue(from: Int, to: Int) = hub.move(from, to)
+
     fun removeFromQueue(position: Int) = hub.removeAt(position)
 
     fun clearUpcoming() = hub.clearUpcoming()

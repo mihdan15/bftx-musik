@@ -192,6 +192,7 @@ enum Command {
     SetEqualizer(Gains),
     PlayNext(Song),
     Enqueue(Song),
+    Move { from: usize, to: usize },
     Remove(usize),
     ClearUpcoming,
     StopAfterCurrent(bool),
@@ -429,6 +430,12 @@ impl Player {
     /// antrean masih kosong, lagu itu langsung diputar.
     pub fn enqueue(&self, song: Song) {
         self.send(Command::Enqueue(song));
+    }
+
+    /// Memindahkan lagu ke-`from` ke urutan ke-`to` dalam urutan putar. Lagu
+    /// yang sedang diputar tidak berganti.
+    pub fn move_song(&self, from: usize, to: usize) {
+        self.send(Command::Move { from, to });
     }
 
     /// Menghapus lagu ke-`position` dalam urutan putar. Lagu yang sedang
@@ -715,6 +722,12 @@ impl Controller {
             Command::Enqueue(song) => {
                 if self.queue.append(vec![song]) > 0 {
                     self.queue_changed();
+                }
+            }
+            Command::Move { from, to } => {
+                if self.queue.move_song(from, to) {
+                    self.queue_changed();
+                    self.maybe_extend();
                 }
             }
             Command::Remove(position) => {
@@ -1187,6 +1200,36 @@ mod tests {
         assert_eq!(gain(0.5), 0.25);
         assert_eq!(gain(-1.0), 0.0);
         assert_eq!(gain(7.0), 1.0);
+    }
+
+    #[test]
+    fn a_waiting_queue_is_rearranged() {
+        let loader: Loader = Arc::new(|_| panic!("tidak ada yang diputar"));
+        let player = Player::start(loader, |_| {});
+        let song = |id: &str| Song {
+            video_id: id.to_owned(),
+            title: id.to_owned(),
+            artists: Vec::new(),
+            album: None,
+            duration_secs: Some(180),
+            thumbnail: None,
+            explicit: false,
+        };
+        player.restore(["a", "b", "c", "d"].map(song).to_vec(), 1, Duration::from_secs(30));
+        player.move_song(0, 9);
+        player.move_song(3, 0);
+        let started = Instant::now();
+        let now = loop {
+            let now = player.snapshot();
+            if now.index == 2 {
+                break now;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "antreannya tidak berubah: {now:?}");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(now.queue.iter().map(|song| song.video_id.as_str()).collect::<String>(), "dabc");
+        assert_eq!(now.song.map(|song| song.video_id).as_deref(), Some("b"));
+        assert_eq!((now.status, now.position), (Status::Idle, Duration::from_secs(30)), "lagunya tidak terganggu");
     }
 
     #[test]

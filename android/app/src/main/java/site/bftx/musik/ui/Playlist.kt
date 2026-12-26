@@ -2,7 +2,6 @@ package site.bftx.musik.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,10 +10,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +28,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -48,31 +42,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -83,136 +67,18 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.abs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import site.bftx.musik.data.OwnPlaylist
 import site.bftx.musik.data.OwnPlaylists
 import site.bftx.musik.data.Song
-import site.bftx.musik.data.moved
 
 const val ADD_TO_PLAYLIST = "Tambah ke playlist"
 const val NEW_PLAYLIST = "Playlist baru"
 
 /** Lagu pertama ada di bawah kepala halaman dan petunjuknya. */
 private const val FIRST_ROW = 2
-
-/** Daftar menggulung sendiri selama baris yang digeser sedekat ini dengan tepinya. */
-private val EDGE = 64.dp
-
-/** Kecepatan menggulungnya di tepi, per detik. */
-private val EDGE_SPEED = 900.dp
-
-/**
- * Urutan lagu di layar, dan baris yang sedang digeser. Baris itu mengikuti jari, dan baris lain
- * memberi tempat. [onDrop] dipanggil dengan ID lagu dan urutan barunya setelah jari diangkat.
- */
-@Stable
-private class Mover(
-    private val list: LazyListState,
-    private val scope: CoroutineScope,
-    private val edge: Float,
-    private val speed: Float,
-    songs: List<Song>,
-    private val onDrop: (String, Int) -> Unit,
-) {
-    var songs by mutableStateOf(songs)
-
-    /** ID lagu yang barisnya digeser, atau yang baru dilepas dan sedang bergerak ke tempatnya. */
-    var moving by mutableStateOf<String?>(null)
-        private set
-
-    /** Jarinya masih menempel. */
-    var held by mutableStateOf(false)
-        private set
-
-    /** Letak atas baris yang digeser di layar daftar, dan jarak barisnya dari tempatnya setelah dilepas. */
-    private var top by mutableFloatStateOf(0f)
-    private var rest by mutableFloatStateOf(0f)
-    private var height = 0
-
-    /** Jarak jari dari letak awalnya. */
-    private var dragged = 0f
-    private var settling: Job? = null
-
-    /** Jarak baris yang digeser dari tempatnya di daftar, dalam piksel. */
-    val shift: Float
-        get() {
-            if (!held) return rest
-            val slot = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == moving } ?: return 0f
-            return top - slot.offset
-        }
-
-    fun lift(id: String) {
-        val slot = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return
-        settling?.cancel()
-        top = slot.offset.toFloat()
-        height = slot.size
-        dragged = 0f
-        moving = id
-        held = true
-    }
-
-    fun drag(change: Float) {
-        if (!held) return
-        dragged += change
-        top += change
-        place()
-    }
-
-    fun drop() {
-        val id = moving ?: return
-        if (!held) return
-        rest = shift
-        held = false
-        onDrop(id, songs.indexOfFirst { it.id == id })
-        settling = scope.launch {
-            animate(rest, 0f, animationSpec = tween(Gerak.HILANG)) { value, _ -> rest = value }
-            moving = null
-        }
-    }
-
-    /**
-     * Menggulung daftar selama baris yang digeser berada di dekat tepinya. [seconds] lama sejak
-     * bingkai sebelumnya.
-     */
-    suspend fun follow(seconds: Float) {
-        val info = list.layoutInfo
-        val above = info.viewportStartOffset + edge - top
-        val below = top + height - (info.viewportEndOffset - edge)
-        val first = info.visibleItemsInfo.firstOrNull { it.index == FIRST_ROW }
-        val pull = when {
-            // Di atas lagu pertama tidak ada tempat lagi, jadi kepala halamannya tidak perlu digulung.
-            dragged < 0f && above > 0f && (first == null || first.offset < info.viewportStartOffset) -> -above / edge
-            dragged > 0f && below > 0f -> below / edge
-            else -> return
-        }
-        val step = pull.coerceIn(-1f, 1f) * speed * seconds
-        list.scrollBy(step.coerceIn(-height / 2f, height / 2f))
-        place()
-    }
-
-    /** Menaruh lagu yang digeser di urutan baris yang paling dekat dengan letaknya sekarang. */
-    private fun place() {
-        val from = songs.indexOfFirst { it.id == moving }
-        val rows = list.layoutInfo.visibleItemsInfo.filter { it.index - FIRST_ROW in songs.indices }
-        // Tata letaknya belum menyusul urutan yang baru, jadi ditunggu sampai bingkai berikutnya.
-        val slot = rows.firstOrNull { it.key == moving }
-        if (from < 0 || (slot != null && slot.index - FIRST_ROW != from)) return
-        val middle = top + height / 2f
-        val to = (rows.minByOrNull { abs(it.offset + it.size / 2f - middle) } ?: return).index - FIRST_ROW
-        if (to == from) return
-        // Daftar menahan letaknya pada baris teratas. Kalau baris itu ikut berpindah, urutannya yang ditahan.
-        val shown = list.firstVisibleItemIndex
-        if (shown == from + FIRST_ROW || shown == to + FIRST_ROW) list.requestScrollToItem(shown, list.firstVisibleItemScrollOffset)
-        songs = songs.moved(from, to)
-    }
-}
 
 /** Halaman sebuah playlist buatan sendiri. */
 @Composable
@@ -225,23 +91,9 @@ fun OwnScreen(vm: AppVm, id: Long, actions: Actions) {
     val playlist = now ?: last ?: return
 
     val list = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val mover = remember(list, density) {
-        with(density) {
-            Mover(list, scope, EDGE.toPx(), EDGE_SPEED.toPx(), playlist.songs) { song, to -> vm.moveInPlaylist(id, song, to) }
-        }
-    }
-    LaunchedEffect(playlist.songs) { mover.songs = playlist.songs }
-    LaunchedEffect(mover.held) {
-        if (!mover.held) return@LaunchedEffect
-        var before = withFrameNanos { it }
-        while (true) {
-            val time = withFrameNanos { it }
-            mover.follow((time - before) / 1e9f)
-            before = time
-        }
-    }
+    val known = remember(playlist.songs) { playlist.songs.movable() }
+    val mover = rememberMover(list, known, FIRST_ROW) { from, to -> vm.moveInPlaylist(id, known[from].song.id, to) }
+    val rows = mover.order ?: known
 
     Column(Modifier.fillMaxSize()) {
         PageBar(playlist.name, onBack = { vm.back() }) {
@@ -276,68 +128,21 @@ fun OwnScreen(vm: AppVm, id: Long, actions: Actions) {
                     else -> SectionNote("Geser tanda dua garis di kanan lagu untuk mengubah urutannya.")
                 }
             }
-            itemsIndexed(mover.songs, key = { _, song -> song.id }) { index, song ->
-                val lifted = mover.moving == song.id
+            itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                val song = row.song
                 SongRow(
                     song = song,
                     current = song.id == actions.playing,
                     liked = actions.isLiked(song.id),
-                    onClick = { actions.play(mover.songs, index) },
+                    onClick = { actions.play(rows.map { it.song }, index) },
                     onLike = { actions.like(song) },
-                    modifier = if (lifted) {
-                        Modifier.zIndex(1f).graphicsLayer { translationY = mover.shift }.background(Warna.PermukaanTinggi)
-                    } else {
-                        Modifier.animateItem()
-                    },
+                    modifier = moving(mover, row.key),
                     actions = actions,
                     onRemove = { vm.removeFromPlaylist(id, song) },
-                    handle = if (mover.songs.size < 2) null else ({ Handle(vm, id, song, index, mover) }),
+                    handle = if (rows.size < 2) null else ({ MoveHandle(mover, row, index, rows.size) }),
                 )
             }
         }
-    }
-}
-
-/** Pegangan untuk menggeser baris [song] ke urutan lain. */
-@Composable
-private fun Handle(vm: AppVm, playlist: Long, song: Song, index: Int, mover: Mover) {
-    val count = mover.songs.size
-    Box(
-        Modifier
-            .size(48.dp)
-            .pointerInput(song.id, mover) {
-                awaitEachGesture {
-                    // Sentuhannya diambil sejak awal, supaya daftar tidak ikut menggulung dan menu lagu
-                    // tidak terbuka karena barisnya ditekan lama.
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
-                    mover.lift(song.id)
-                    try {
-                        drag(down.id) { change ->
-                            mover.drag(change.positionChange().y)
-                            change.consume()
-                        }
-                    } finally {
-                        mover.drop()
-                    }
-                }
-            }
-            .semantics(mergeDescendants = true) {
-                contentDescription = "Ubah urutan ${song.title}"
-                val move = { label: String, to: Int ->
-                    CustomAccessibilityAction(label) {
-                        vm.moveInPlaylist(playlist, song.id, to)
-                        true
-                    }
-                }
-                customActions = listOfNotNull(
-                    if (index > 0) move("Pindah ke atas", index - 1) else null,
-                    if (index < count - 1) move("Pindah ke bawah", index + 1) else null,
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(Ikon.Pegangan, contentDescription = null, tint = Warna.Samar, modifier = Modifier.size(22.dp))
     }
 }
 

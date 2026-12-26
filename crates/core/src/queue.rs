@@ -200,6 +200,24 @@ impl Queue {
         true
     }
 
+    /// Memindahkan lagu ke-`from` ke urutan ke-`to` dalam urutan putar. Lagu
+    /// yang sedang diputar tidak berganti. Selama antrean diacak, urutan aslinya
+    /// tidak berubah. Benar kalau ada yang pindah.
+    pub fn move_song(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.songs.len() || to >= self.songs.len() {
+            return false;
+        }
+        let song = self.songs.remove(from);
+        self.songs.insert(to, song);
+        self.index = match self.index {
+            index if index == from => to,
+            index if from < index && index <= to => index - 1,
+            index if to <= index && index < from => index + 1,
+            index => index,
+        };
+        true
+    }
+
     /// Menghapus lagu ke-`position` dalam urutan putar. Lagu yang sedang
     /// diputar tidak bisa dihapus. Benar kalau terhapus.
     pub fn remove(&mut self, position: usize) -> bool {
@@ -389,6 +407,37 @@ mod tests {
         assert_eq!(queue.clear_upcoming(), upcoming);
         assert!(queue.is_last());
         assert_eq!(queue.clear_upcoming(), 0);
+    }
+
+    #[test]
+    fn songs_are_moved_around_the_one_that_plays() {
+        // Semua pasangan urutan: lagu yang diputar tidak pernah berganti, dan
+        // lagu yang dipindah sampai di tempatnya.
+        for playing in 0..5 {
+            for from in 0..5 {
+                for to in 0..5 {
+                    let mut queue = Queue::new(5);
+                    queue.replace(songs(5), playing);
+                    assert_eq!(queue.move_song(from, to), from != to);
+                    assert_eq!(queue.current(), Some(&song(playing)), "{playing}: {from} ke {to}");
+                    assert_eq!(queue.songs()[to], song(from));
+                    let others: Vec<_> = queue.songs().iter().filter(|other| **other != song(from)).cloned().collect();
+                    let expected: Vec<_> = (0..5).filter(|number| *number != from).map(song).collect();
+                    assert_eq!(others, expected, "lagu lain tetap berurutan");
+                }
+            }
+        }
+        let mut queue = Queue::new(5);
+        queue.replace(songs(3), 0);
+        assert!(!queue.move_song(0, 3) && !queue.move_song(3, 0), "di luar antrean");
+
+        // Yang dipindah selama diacak hanya urutan acaknya.
+        queue.set_shuffle(true);
+        let last = queue.songs()[2].clone();
+        assert!(queue.move_song(2, 0));
+        assert_eq!((queue.index(), &queue.songs()[0]), (1, &last));
+        queue.set_shuffle(false);
+        assert_eq!((queue.index(), queue.songs()), (0, songs(3).as_slice()));
     }
 
     #[test]

@@ -36,7 +36,7 @@ use crate::settings::{self, Dialog, Section};
 use crate::stage::Stage;
 use crate::store::{Library, LyricsSize, Settings};
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
-use crate::{gerak, mini, own, pages, playing, profile, stage, theme};
+use crate::{gerak, mini, own, pages, playing, profile, reorder, stage, theme};
 
 /// Halaman yang bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -344,6 +344,11 @@ pub enum Action {
     PlayNext(Song),
     /// Tambahkan lagu ini di belakang antrean.
     Enqueue(Song),
+    /// Pindahkan lagu ke-`from` di antrean supaya menjadi lagu ke-`to`.
+    MoveInQueue {
+        from: usize,
+        to: usize,
+    },
     /// Hapus lagu ke-`n` dalam urutan putar dari antrean.
     RemoveFromQueue(usize),
     /// Hapus semua lagu sesudah lagu yang sedang diputar.
@@ -414,8 +419,9 @@ pub struct ViewState {
     pub(crate) settings_section: Section,
     /// Dialog playlist, kalau sedang terbuka.
     pub(crate) playlist: Option<own::Dialog>,
-    /// Lagu playlist sendiri yang sedang digeser ke urutan lain.
-    pub(crate) moving: Option<own::Moving>,
+    /// Lagu di playlist sendiri atau di antrean yang sedang digeser ke urutan
+    /// lain.
+    pub(crate) moving: Option<reorder::Moving>,
     /// Warna sampul terakhir, untuk tema yang mengikuti sampul. Dipakai terus
     /// sampai warna sampul lagu berikutnya diketahui.
     cover_color: Option<Rgb>,

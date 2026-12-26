@@ -250,6 +250,48 @@ class PutarTest {
     }
 
     @Test
+    fun lagu_di_antrean_dipindah_tanpa_mengganggu_yang_diputar() {
+        val songs = listOf(song("a", 30), song("b", 30), song("c", 30), song("d", 30))
+        songs.forEach { serve(it, hls = true) }
+        hub.play(songs, 1)
+        until("lagunya berjalan") { state.playing && hub.positionMs() > 500 }
+        val order = { state.queue.map { it.id }.joinToString("") }
+        val before = hub.positionMs()
+
+        // Lagu terakhir dinaikkan ke sesudah lagu yang diputar, dan lagu pertama diturunkan ke akhir.
+        hub.move(3, 2)
+        until("lagu terakhir naik", ms = 2_000) { order() == "abdc" }
+        hub.move(0, 3)
+        until("lagu pertama turun", ms = 2_000) { order() == "bdca" && state.index == 0 }
+        // Lagu yang sedang diputar sendiri.
+        hub.move(0, 2)
+        until("lagu yang diputar turun", ms = 2_000) { order() == "dcba" && state.index == 2 }
+        // Di luar antrean: tidak ada yang berubah.
+        hub.move(0, 9)
+        hub.move(9, 0)
+        run(200)
+        assertEquals("dcba", order())
+        assertEquals("b", state.song?.id)
+        assertTrue("lagunya terputus di ${hub.positionMs()}", state.playing && hub.positionMs() >= before + 200)
+        assertEquals(listOf("d", "c", "b", "a"), MusikApp.instance.store.loadSession()!!.queue.map { it.id })
+
+        hub.next()
+        until("lagu yang dipindah diputar berikutnya") { state.song?.id == "a" && state.playing }
+
+        // Selama acak menyala, yang berubah hanya urutan acaknya.
+        hub.toggleShuffle()
+        until("diacak") { state.shuffle && state.index == 0 }
+        val shuffled = state.queue.map { it.id }
+        hub.move(3, 1)
+        until("urutan acaknya berubah", ms = 2_000) {
+            state.queue.map { it.id } == listOf(shuffled[0], shuffled[3], shuffled[1], shuffled[2])
+        }
+        hub.toggleShuffle()
+        until("urutan aslinya kembali") { !state.shuffle && order() == "dcba" }
+        assertNull(PlayNotes.error.value)
+    }
+
+    @Test
     fun alamat_yang_ditolak_diminta_ulang_lalu_dilaporkan() {
         val song = song("a", 12)
         put(song, "${server.address}/tidak-ada/daftar.m3u8")

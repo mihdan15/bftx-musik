@@ -14,6 +14,9 @@ object QueueCommands {
     /** Tambahkan lagu di [SONG] di akhir antrean. */
     const val ENQUEUE = "site.bftx.musik.TAMBAH_KE_ANTREAN"
 
+    /** Pindahkan butir antrean nomor [ITEM] ke urutan putar ke-[TO]. */
+    const val MOVE = "site.bftx.musik.PINDAH_DI_ANTREAN"
+
     /** Hapus butir antrean nomor [ITEM]. */
     const val REMOVE = "site.bftx.musik.HAPUS_DARI_ANTREAN"
 
@@ -26,12 +29,13 @@ object QueueCommands {
     const val SONG = "lagu"
     const val ITEM = "butir"
 
-    /** ID lagu di butir [ITEM], supaya butir lain tidak terhapus kalau antreannya baru berubah. */
+    /** ID lagu di butir [ITEM], supaya butir lain tidak ikut kena kalau antreannya baru berubah. */
     const val ID = "id"
+    const val TO = "ke"
     const val MINUTES = "menit"
     const val END_OF_SONG = -1
 
-    val all = listOf(PLAY_NEXT, ENQUEUE, REMOVE, CLEAR_UPCOMING, SLEEP)
+    val all = listOf(PLAY_NEXT, ENQUEUE, MOVE, REMOVE, CLEAR_UPCOMING, SLEEP)
 }
 
 /** Timer tidur yang sedang berjalan. */

@@ -338,7 +338,7 @@ fun openUrl(context: Context, url: String) {
 /**
  * Satu baris lagu: sampul atau nomor, judul, penyanyi, tanda hati, dan tombol menu lagu. Menu
  * juga terbuka dengan menekan barisnya lama. [queued] berisi urutan lagu itu di antrean kalau
- * lagunya bisa dihapus dari sana. Di playlist buatan sendiri, [onRemove] mengeluarkan lagunya, dan
+ * lagunya bisa dihapus dari sana, dan [onRemove] mengeluarkannya dari playlist buatan sendiri.
  * [handle] pegangan untuk menggeser barisnya, sebagai ganti tanda hati.
  */
 @Composable

@@ -278,6 +278,36 @@ fn the_next_song_starts_without_waiting() {
 
 #[test]
 #[ignore = "butuh perangkat suara"]
+fn a_song_moved_up_the_queue_plays_next() {
+    let (player, log) = slow_player(|_, _| Ok(()));
+    player.play(vec![song("satu"), song("dua"), song("tiga")], 0);
+    wait_for(&player, "memutar lagu pertama", playing(0));
+    wait_asked(&log, &["satu", "dua"]);
+
+    // Lagu ketiga dipindah ke urutan kedua: sekarang dia yang disiapkan, dan
+    // lagu yang sedang diputar tidak terganggu.
+    let before = player.snapshot().position;
+    player.move_song(2, 1);
+    wait_asked(&log, &["satu", "dua", "tiga"]);
+    let moved = player.snapshot();
+    assert_eq!((moved.status, moved.index), (Status::Playing, 0));
+    assert!(moved.position >= before);
+    thread::sleep(SLOW + Duration::from_millis(100));
+    let started = Instant::now();
+    player.next();
+    let wanted = |id: &'static str| move |now: &Snapshot| now.song.as_ref().is_some_and(|song| song.video_id == id);
+    wait_for(&player, "memutar lagu yang dipindah", |now| playing(1)(now) && wanted("tiga")(now));
+    assert!(started.elapsed() < SLOW / 2, "makan {:?}", started.elapsed());
+
+    // Lagu yang sedang diputar sendiri juga bisa dipindah.
+    player.move_song(1, 0);
+    let now = wait_for(&player, "memindah lagu yang diputar", |now| now.index == 0);
+    assert!(wanted("tiga")(&now) && now.status == Status::Playing);
+    assert_eq!(now.queue.iter().map(|song| song.video_id.as_str()).collect::<Vec<_>>(), ["tiga", "satu", "dua"]);
+}
+
+#[test]
+#[ignore = "butuh perangkat suara"]
 fn a_pressed_song_is_loaded_once() {
     let (player, log) = slow_player(|_, _| Ok(()));
     player.play(vec![song("satu")], 0);

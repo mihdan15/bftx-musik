@@ -170,14 +170,21 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
         send(QueueCommands.ENQUEUE) { putString(QueueCommands.SONG, Json.songJson(song).toString()) }
     }
 
+    /** Memindahkan lagu ke-[from] supaya menjadi lagu ke-[to] dalam urutan putar. */
+    fun move(from: Int, to: Int) = sendFor(from, QueueCommands.MOVE) { putInt(QueueCommands.TO, to) }
+
     /** Menghapus lagu ke-[position] dalam urutan putar. Lagu yang sedang diputar tidak bisa dihapus. */
-    fun removeAt(position: Int) {
+    fun removeAt(position: Int) = sendFor(position, QueueCommands.REMOVE) {}
+
+    /** Mengirim perintah untuk lagu ke-[position] dalam urutan putar. */
+    private fun sendFor(position: Int, action: String, fill: Bundle.() -> Unit) {
         val now = _state.value
         val item = now.items.getOrNull(position) ?: return
         val song = now.queue.getOrNull(position) ?: return
-        send(QueueCommands.REMOVE) {
+        send(action) {
             putInt(QueueCommands.ITEM, item)
             putString(QueueCommands.ID, song.id)
+            fill()
         }
     }
 

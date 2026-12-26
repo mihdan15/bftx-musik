@@ -21,7 +21,7 @@ use crate::parts::{self, Cx, Lead, Place};
 use crate::roll::{INSET, Lane, Roll};
 use crate::view::{Action, Content, Load, Route, Setting, ViewState};
 use crate::widgets::{self, ButtonLook, ChipState, ChoiceLook, CoverShape, Icon, PillLook};
-use crate::{gerak, stage, theme};
+use crate::{gerak, reorder, stage, theme};
 
 const NOTHING_PLAYING: &str = "Belum ada lagu yang diputar. Pilih lagu dari Beranda atau dari hasil pencarian.";
 const TRANSLATE_OFFLINE: &str =
@@ -146,13 +146,13 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         Beside::Lyrics => lyrics_view(&mut body_ui, state, cx, &song, content),
         Beside::Queue => {
             state.roll = Roll::default();
-            queue_view(&mut body_ui, cx, &song, content.queue);
+            queue_view(&mut body_ui, state, cx, &song, content.queue);
         }
     }
 }
 
-/// Antrean pemutar dalam urutan putar.
-fn queue_view(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, queue: &[Song]) {
+/// Antrean pemutar dalam urutan putar. Barisnya bisa digeser ke urutan lain.
+fn queue_view(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song, queue: &[Song]) {
     // Baris yang ditandai: urutan dari pemutar, selama lagunya memang cocok
     // dengan antrean yang kita pegang.
     let current =
@@ -182,13 +182,18 @@ fn queue_view(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, queue: &[Song]) {
             ui.add_space(4.0);
         }
         // Klik sebuah lagu pindah ke lagu itu tanpa mengganti antrean.
-        parts::rows(ui, queue.len(), |ui, index| {
+        let moved = reorder::rows(ui, &mut state.moving, Id::unique("geser-antrean"), queue, |ui, index| {
             let is_current = current == Some(index);
             let place = Place::Queue(index);
-            if parts::song_row(ui, cx, index, &queue[index], Lead::Cover, is_current, place).clicked() {
+            let response = parts::song_row(ui, cx, index, &queue[index], Lead::Cover, is_current, place);
+            if response.clicked() {
                 cx.actions.push(Action::JumpTo(index));
             }
+            (response, is_current)
         });
+        if let Some((from, to)) = moved {
+            cx.actions.push(Action::MoveInQueue { from, to });
+        }
     });
 }
 

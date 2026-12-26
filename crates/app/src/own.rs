@@ -1,5 +1,5 @@
 //! Playlist buatan sendiri di layar: halamannya, dialog untuk memilih, memberi
-//! nama, dan menghapusnya, dan baris lagu yang bisa digeser ke urutan lain.
+//! nama, dan menghapusnya, dan daftar lagunya.
 //!
 //! Dialognya bisa diminta dari menu lagu di mana saja lewat
 //! [`Action::AskPlaylist`]. Permintaan itu diambil [`crate::view::draw`] dan
@@ -8,17 +8,17 @@
 use bftx_musik_core::model::Song;
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    self, Align, Align2, Color32, Context, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modal, PointerButton,
-    Popup, PopupCloseBehavior, Rect, RectAlign, RichText, Role, ScrollArea, Sense, Shadow, Stroke, StrokeKind,
-    TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, Align2, Color32, Context, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modal, Popup,
+    PopupCloseBehavior, Rect, RectAlign, RichText, Role, ScrollArea, Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui,
+    Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::images::Images;
-use crate::parts::{self, Cx, Lead, Place, ROW_PITCH};
+use crate::parts::{self, Cx, Lead, Place};
 use crate::playlists::{NAME_LENGTH, Playlist, PlaylistId, Playlists, clean_name};
 use crate::view::{Action, Route, ViewState};
 use crate::widgets::{self, ButtonLook, Icon, PillLook};
-use crate::{gerak, pages, theme};
+use crate::{gerak, pages, reorder, theme};
 
 /// Pilihan di menu lagu, dan judul dialognya.
 pub const ADD: &str = "Tambah ke playlist";
@@ -343,15 +343,6 @@ pub fn menu(ui: &mut Ui, actions: &mut Vec<Action>, id: PlaylistId) {
     }
 }
 
-/// Baris lagu yang sedang ditekan atau digeser ke urutan lain.
-#[derive(Debug, Clone, Copy)]
-pub struct Moving {
-    playlist: PlaylistId,
-    from: usize,
-    /// Penunjuknya sudah bergerak, jadi ini bukan klik.
-    lifted: bool,
-}
-
 /// Halaman sebuah playlist buatan sendiri.
 pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, id: PlaylistId) {
     let Some(playlist) = cx.playlists.get(id) else {
@@ -422,128 +413,22 @@ fn header_buttons(ui: &mut Ui, cx: &mut Cx<'_>, playlist: &Playlist) {
     });
 }
 
-/// Celah tempat baris yang digeser akan masuk, dihitung dari 0 di atas baris
-/// pertama, kalau penunjuknya `below` titik di bawah atas daftar.
-fn gap_at(below: f32, count: usize) -> usize {
-    ((below / ROW_PITCH).round().max(0.0) as usize).min(count)
-}
-
-/// Urutan baru baris `from` kalau dimasukkan ke celah `gap`.
-fn landing(from: usize, gap: usize) -> usize {
-    if gap > from { gap - 1 } else { gap }
-}
-
 /// Lagu-lagu playlist. Barisnya bisa digeser ke urutan lain.
 fn songs(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, playlist: &Playlist) {
     let songs = &playlist.songs;
-    let top = ui.cursor().top();
-    let base = Id::unique(("geser-lagu", playlist.id));
-    let (pointer, touched, dragging, released, down, cancelled) = ui.input(|input| {
-        (
-            input.pointer.latest_pos(),
-            input.any_touches(),
-            input.pointer.is_decidedly_dragging(),
-            input.pointer.primary_released(),
-            input.pointer.primary_down(),
-            input.key_pressed(Key::Escape),
-        )
-    });
-    let mut moving = state.moving.take().filter(|moving| moving.playlist == playlist.id && !cancelled);
-    if let Some(moving) = &mut moving {
-        moving.lifted |= dragging;
-    }
-    let lifted = moving.filter(|moving| moving.lifted).map(|moving| moving.from);
-
-    parts::rows(ui, songs.len(), |ui, index| {
+    let list = Id::unique(("geser-lagu", playlist.id));
+    let moved = reorder::rows(ui, &mut state.moving, list, songs, |ui, index| {
         let song = &songs[index];
-        let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), parts::ROW_HEIGHT));
-        // Bidang geser di bawah barisnya, jadi kliknya tetap sampai ke baris.
-        // Dengan sentuhan, menggeser berarti menggulung halaman.
-        if songs.len() > 1 && !touched {
-            let grip = ui.interact(row, base.with(index), Sense::drag());
-            if grip.drag_started_by(PointerButton::Primary) {
-                moving = Some(Moving { playlist: playlist.id, from: index, lifted: false });
-            }
-        }
-        if lifted == Some(index) {
-            ui.set_opacity(0.35);
-        }
         let current = cx.playing().is_some_and(|playing| playing.video_id == song.video_id);
         let place = Place::Own(playlist.id, index);
         let response = parts::song_row(ui, cx, index, song, Lead::Cover, current, place);
-        if lifted.is_none() && songs.len() > 1 && !touched && response.contains_pointer() {
-            grip_dots(ui, response.rect, current);
-        }
         if response.clicked() {
             cx.actions.push(Action::Play { songs: songs.clone(), index });
         }
+        (response, current)
     });
-
-    if let (Some(from), Some(at)) = (lifted, pointer) {
-        let gap = gap_at(at.y - top, songs.len());
-        let to = landing(from, gap);
-        if released {
-            if to != from {
-                cx.actions.push(Action::MoveInPlaylist { id: playlist.id, from, to });
-            }
-        } else {
-            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-            follow_pointer(ui, at);
-            if to != from {
-                let y = top + gap as f32 * ROW_PITCH - 1.0;
-                let line = ui.max_rect().x_range().shrink(parts::INSET);
-                ui.painter().hline(line, y, Stroke::new(3.0, theme::accent()));
-            }
-            carried(ui, at, &songs[from].title);
-        }
-    }
-    state.moving = moving.filter(|_| down && !released);
-}
-
-/// Dua lajur titik di tepi kiri baris yang ditunjuk: baris ini bisa digeser.
-fn grip_dots(ui: &Ui, row: Rect, current: bool) {
-    let ink = if current { theme::on_accent() } else { theme::strong() }.gamma_multiply(0.55);
-    for (column, line) in (0..2).flat_map(|column| (0..3).map(move |line| (column, line))) {
-        let offset = vec2(5.0 + column as f32 * 4.0, (line as f32 - 1.0) * 4.5);
-        ui.painter().circle_filled(row.left_center() + offset, 1.1, ink);
-    }
-}
-
-/// Judul lagu yang sedang digeser, di dekat penunjuk.
-fn carried(ui: &Ui, at: egui::Pos2, title: &str) {
-    egui::Area::new(Id::unique("lagu-digeser"))
-        .order(egui::Order::Tooltip)
-        .interactable(false)
-        .fixed_pos(at + vec2(14.0, 12.0))
-        .show(ui.ctx(), |ui| {
-            Frame::new()
-                .fill(theme::surface_high())
-                .stroke(Stroke::new(1.0, theme::line()))
-                .corner_radius(12)
-                .inner_margin(Margin::symmetric(14, 9))
-                .shadow(Shadow { offset: [0, 6], blur: 18, spread: 0, color: theme::shadow(110) })
-                .show(ui, |ui| {
-                    ui.set_max_width(260.0);
-                    let text = RichText::new(title).font(theme::semibold(13.5)).color(theme::strong());
-                    ui.add(parts::plain_label(text));
-                });
-        });
-}
-
-/// Menggulung halaman selama baris yang digeser berada di dekat tepi atas atau
-/// bawah.
-fn follow_pointer(ui: &Ui, at: egui::Pos2) {
-    const EDGE: f32 = 64.0;
-    /// Kecepatan di tepi halaman, dalam titik per detik.
-    const SPEED: f32 = 900.0;
-    let view = ui.clip_rect();
-    let above = (view.top() + EDGE - at.y).max(0.0);
-    let below = (at.y - (view.bottom() - EDGE)).max(0.0);
-    let pull = ((above - below) / EDGE).clamp(-1.0, 1.0);
-    if pull != 0.0 {
-        let step = pull * SPEED * ui.input(|input| input.stable_dt.min(0.05));
-        ui.scroll_with_delta_animation(vec2(0.0, step), egui::style::ScrollAnimation::none());
-        ui.ctx().request_repaint();
+    if let Some((from, to)) = moved {
+        cx.actions.push(Action::MoveInPlaylist { id: playlist.id, from, to });
     }
 }
 
@@ -562,20 +447,6 @@ pub fn added_text(name: &str, added: usize, total: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dragged_rows_land_where_the_line_is() {
-        // Penunjuk di tengah baris kelima dari sepuluh: celah di atas atau di
-        // bawah baris itu, dan barisnya sendiri tidak berpindah.
-        assert_eq!(landing(4, gap_at(4.2 * ROW_PITCH, 10)), 4);
-        assert_eq!(landing(4, gap_at(4.8 * ROW_PITCH, 10)), 4);
-        // Di bawah baris ketujuh dan di atas baris kedua.
-        assert_eq!(landing(4, gap_at(6.9 * ROW_PITCH, 10)), 6);
-        assert_eq!(landing(4, gap_at(1.1 * ROW_PITCH, 10)), 1);
-        // Jauh di luar daftar: paling atas atau paling bawah.
-        assert_eq!(landing(4, gap_at(-300.0, 10)), 0);
-        assert_eq!(landing(4, gap_at(5000.0, 10)), 9);
-    }
 
     #[test]
     fn notices_say_what_went_in() {

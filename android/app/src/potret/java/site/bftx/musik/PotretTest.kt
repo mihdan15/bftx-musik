@@ -73,6 +73,7 @@ import site.bftx.musik.data.HomeMusic
 import site.bftx.musik.data.OwnPlaylists
 import site.bftx.musik.data.Settings
 import site.bftx.musik.data.Song
+import site.bftx.musik.data.moved
 import site.bftx.musik.play.Hub
 import site.bftx.musik.play.Moment
 import site.bftx.musik.play.PlayState
@@ -135,6 +136,7 @@ class PotretTest {
         Scene("22-diputar-sempit", "w320dp-h568dp-xhdpi", 0.6f) { diputarSempit() },
         Scene("23-tema-bergaya", scale = 0.36f) { temaBergaya() },
         Scene("24-diputar-huruf-besar", "w320dp-h640dp-xhdpi", 0.6f, font = 1.5f) { diputarSempit() },
+        Scene("25-antrean-geser", scale = 0.45f) { antreanGeser() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -692,6 +694,68 @@ class PotretTest {
         settle()
         check(order(id).last() == "Lagu nomor 40") { "setelah pilihan pembaca layar: ${order(id).takeLast(4)}" }
         shot("setelah dipindah")
+    }
+
+    /**
+     * Menggeser lagu di tab Antrean. Layanan pemutarnya tidak dijalankan di sini, jadi perintah yang
+     * dikirim dicatat lalu dijawab dengan keadaan baru.
+     */
+    private fun antreanGeser() {
+        val twice = Contoh.songs.take(6) + Contoh.songs[2]
+        var now = playing(3).copy(queue = twice, items = twice.indices.toList())
+        play(now)
+        vm.openPlaying()
+        settle()
+        press("Antrean")
+        settle()
+        val row = 60 * controller.get().resources.displayMetrics.density
+        val waiting = Hub::class.java.getDeclaredField("waiting").apply { isAccessible = true }.get(vm.hub) as ArrayDeque<*>
+        // Jawaban pemutar untuk lagu yang dipindah dari [from] ke [to].
+        val answer = { from: Int, to: Int ->
+            check(waiting.size == 1) { "${waiting.size} perintah, bukan satu" }
+            waiting.clear()
+            val index = now.queue.indices.toList().moved(from, to).indexOf(now.index)
+            now = now.copy(queue = now.queue.moved(from, to), index = index, song = now.queue.moved(from, to)[index])
+            play(now)
+            settle()
+        }
+        waiting.clear()
+
+        // Lagu kelima dinaikkan ke sesudah lagu kedua. Lagu yang diputar tetap ditandai selama itu.
+        touch("Ubah urutan ${twice[4].title}") { finger ->
+            finger.by(-2.1f * row)
+            shot("digeser")
+        }
+        shot("dilepas", wait = false)
+        answer(4, 2)
+        shot("urutan baru")
+
+        // Lagu yang sedang diputar dibawa ke paling atas.
+        val current = now.song!!.title
+        touch("Ubah urutan $current") { finger -> finger.by(-5f * row) }
+        answer(4, 0)
+        check(now.index == 0) { "lagu yang diputar di urutan ${now.index}" }
+        shot("yang diputar di atas")
+
+        // Pembaca layar memindahkannya satu urutan tiap kali.
+        val handle = nodes().first { "Ubah urutan $current" in names(it) }
+        handle.config[SemanticsActions.CustomActions].single { it.label == "Pindah ke bawah" }.action()
+        settle(100)
+        answer(0, 1)
+
+        // Perintah yang tidak dijawab: urutannya kembali seperti semula.
+        val shown = { nodes().map(::names).filter { names -> names.any { it.startsWith("Ubah urutan") } } }
+        val before = shown()
+        touch("Ubah urutan $current") { finger -> finger.by(2.1f * row) }
+        check(shown() != before) { "barisnya tidak pindah: $before" }
+        until("urutannya kembali") { shown() == before }
+        waiting.clear()
+
+        // Sentuhan sebentar tidak memindahkan apa pun, dan ketukan di barisnya memutar lagunya.
+        touch("Ubah urutan $current") {}
+        settle()
+        check(waiting.isEmpty()) { "sentuhan sebentar mengirim perintah" }
+        shot("sesudah semuanya")
     }
 
     private fun playlistDialog() {

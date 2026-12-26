@@ -33,6 +33,7 @@ mod place;
 mod playing;
 pub mod playlists;
 mod profile;
+mod reorder;
 mod roll;
 mod scale;
 mod settings;
@@ -584,9 +585,9 @@ pub struct App {
     sleep_at: Option<Instant>,
     /// Keterangan singkat di atas bilah pemutar, dan kapan hilangnya.
     notice: Option<(String, Instant)>,
-    /// Sesi terakhir yang disimpan: lagu, urutannya, panjang antrean, dan
-    /// sedang berjalan atau tidak, lalu kapan disimpan.
-    session_saved: Option<((String, usize, usize, bool), Instant)>,
+    /// Sesi terakhir yang disimpan: antreannya, lagu ke berapa, dan sedang
+    /// berjalan atau tidak, lalu kapan disimpan.
+    session_saved: Option<(Arc<Vec<Song>>, usize, bool, Instant)>,
     arrivals: Receiver<Arrival>,
     for_arrivals: Sender<Arrival>,
     ctx: egui::Context,
@@ -983,15 +984,16 @@ impl App {
     /// lagu atau antrean berganti, saat dijeda, dan tiap beberapa detik
     /// selama lagu berjalan.
     fn keep_session(&mut self, snapshot: &Snapshot, now: bool) {
-        let Some(song) = &snapshot.song else { return };
-        if snapshot.queue.is_empty() {
+        if snapshot.song.is_none() || snapshot.queue.is_empty() {
             return;
         }
-        let mark = (song.video_id.clone(), snapshot.index, snapshot.queue.len(), snapshot.status == Status::Playing);
-        let due = match &self.session_saved {
-            None => true,
-            Some((saved, at)) => *saved != mark || (mark.3 && at.elapsed() >= SESSION_EVERY),
-        };
+        let playing = snapshot.status == Status::Playing;
+        // Pemutar membuat salinan antrean yang baru tiap kali isinya berubah.
+        let due = self.session_saved.as_ref().is_none_or(|(queue, index, ran, at)| {
+            !Arc::ptr_eq(queue, &snapshot.queue)
+                || (*index, *ran) != (snapshot.index, playing)
+                || (playing && at.elapsed() >= SESSION_EVERY)
+        });
         if !(now || due) {
             return;
         }
@@ -999,7 +1001,7 @@ impl App {
             // Kalau gagal, sesinya hanya tidak dilanjutkan lain kali.
             let _ = self.store.save_session(&session);
         }
-        self.session_saved = Some((mark, Instant::now()));
+        self.session_saved = Some((Arc::clone(&snapshot.queue), snapshot.index, playing, Instant::now()));
     }
 
     /// Menampilkan keterangan singkat di atas bilah pemutar.
@@ -1128,6 +1130,7 @@ impl App {
                     self.notify("Lagu ditambahkan di akhir antrean.");
                 }
             }
+            Action::MoveInQueue { from, to } => self.player.move_song(from, to),
             Action::RemoveFromQueue(position) => self.player.remove(position),
             Action::ClearUpcoming => self.player.clear_upcoming(),
             Action::StartRadio(song) => {
@@ -2266,6 +2269,44 @@ mod tests {
 
     fn session(key: &str) -> Session {
         Session::new(vec![("SAPISID".to_owned(), key.to_owned())]).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_moved_song_is_still_there_next_time() {
+        let songs = ["satu", "dua", "tiga", "empat"].map(|title| Song {
+            video_id: title.to_owned(),
+            title: title.to_owned(),
+            artists: Vec::new(),
+            album: None,
+            duration_secs: Some(180),
+            thumbnail: None,
+            explicit: false,
+        });
+        let first = Desk::new("geser-antrean");
+        let last = LastSession::of(&songs, 1, Duration::from_secs(30)).expect("antreannya tidak kosong");
+        first.store.save_session(&last).unwrap();
+
+        // Lagu yang sedang dijeda dan panjang antreannya tetap, hanya urutan
+        // sesudahnya yang berganti.
+        let mut desk = Desk::reopened(first.store.clone());
+        desk.tick();
+        let titles = |songs: &[Song]| songs.iter().map(|song| song.title.clone()).collect::<Vec<_>>();
+        let started = Instant::now();
+        while desk.app.player.snapshot().queue.is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(5), "antreannya tidak kembali");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        desk.tick();
+        desk.app.apply(Action::MoveInQueue { from: 3, to: 2 });
+        while titles(&desk.app.player.snapshot().queue)[2] != "empat" {
+            assert!(started.elapsed() < Duration::from_secs(10), "lagunya tidak pindah");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        desk.tick();
+        let saved = desk.store.load_session().expect("sesinya tersimpan");
+        assert_eq!(titles(&saved.queue), ["satu", "dua", "empat", "tiga"]);
+        assert_eq!((saved.index, saved.position), (1, 30.0));
     }
 
     #[cfg(windows)]
