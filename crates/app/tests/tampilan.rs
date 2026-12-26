@@ -1248,8 +1248,14 @@ fn themes_and_accents_are_picked_from_cards() {
     assert!(is_on(&harness, Role::RadioButton, "Aksen Hijau"));
     assert!(!is_on(&harness, Role::RadioButton, "Aksen Bawaan tema"));
     assert_eq!(theme::current(), palette::resolve("laut", Some("hijau"), None));
-    harness.get_by_role_and_label(Role::RadioButton, "Tema Hutan").click();
-    harness.run();
+    // Kartunya bisa di luar layar, jadi daftarnya digulung dulu.
+    let pick = |harness: &mut Harness, label: &str| {
+        harness.get_by_role_and_label(Role::RadioButton, label).scroll_to_me();
+        harness.run();
+        harness.get_by_role_and_label(Role::RadioButton, label).click();
+        harness.run();
+    };
+    pick(&mut harness, "Tema Hutan");
     assert_eq!(taken(&mut harness), [Action::Set(Setting::Theme("hutan"))]);
 
     // Warnanya langsung dipakai begitu pengaturannya berganti.
@@ -1259,8 +1265,7 @@ fn themes_and_accents_are_picked_from_cards() {
     assert!(is_on(&harness, Role::RadioButton, "Tema Terang"));
 
     for (label, id) in [("Aksen Biru", Some("biru")), ("Aksen Bawaan tema", None)] {
-        harness.get_by_role_and_label(Role::RadioButton, label).click();
-        harness.run();
+        pick(&mut harness, label);
         assert_eq!(taken(&mut harness), [Action::Set(Setting::Accent(id))]);
     }
 }
@@ -2553,6 +2558,50 @@ fn foreign_scripts_get_a_latin_reading() {
     assert!(no_source_shown(&harness));
 }
 
+/// Pilihan Lirik dan Antrean di tengah panelnya, dan alat di bawah lirik tidak
+/// bertumpuk dan tidak keluar dari panelnya, selebar apa pun jendelanya.
+#[test]
+fn lyric_tools_stay_below_the_lyrics() {
+    let (found, latin) = made_up_japanese();
+    let settings = Settings { latin: true, ..Settings::default() };
+    for size in [SMALLEST, vec2(1000.0, 700.0), vec2(1060.0, 640.0), WINDOW, vec2(1900.0, 1000.0)] {
+        let setup = Setup {
+            route: Route::Playing,
+            player: playing(4),
+            lyrics: Some(Load::Ready(Some(found.clone()))),
+            latin: Some(Load::Ready(latin.clone())),
+            settings: settings.clone(),
+            ..Setup::default()
+        };
+        let mut harness = build(builder(size).allow_missing_glyphs(), setup);
+        harness.run();
+        // Geserannya memperpanjang tulisan di tengah kedua panahnya.
+        for shifted in [false, true] {
+            if shifted {
+                press(&mut harness, "Tampilkan lirik setengah detik lebih lambat");
+            }
+            let button = |label: &str| harness.get_by_role_and_label(Role::Button, label).rect();
+            let switch = |label: &str| harness.get_by_role_and_label(Role::Switch, label).rect();
+            let (first, second) = (switch("Latin"), switch("Terjemahan"));
+            let switches = first.union(second);
+            let shifter = button("Tampilkan lirik setengah detik lebih lambat")
+                .union(button("Tampilkan lirik setengah detik lebih cepat"));
+            let enlarge = button("Besarkan lirik");
+            let tabs = button("Lirik").union(button("Antrean"));
+            let inside = switches.left() - 12.0..=enlarge.right();
+            assert!(first.right() < second.left(), "{size:?}: {first:?} {second:?}");
+            assert!(!switches.intersects(shifter), "{size:?}: {switches:?} menimpa {shifter:?}");
+            assert!(inside.contains(&switches.right()) && inside.contains(&shifter.left()), "{size:?}: {shifter:?}");
+            assert!((shifter.right() - enlarge.right()).abs() < 3.0, "{size:?}: {shifter:?} {enlarge:?}");
+            let middle = (inside.start() + inside.end()) / 2.0;
+            assert!((tabs.center().x - middle).abs() < 1.0, "{size:?}: {tabs:?} tidak di tengah {inside:?}");
+            assert!(tabs.right() < enlarge.left(), "{size:?}: {tabs:?} menimpa {enlarge:?}");
+            let line = harness.get_by_label("\u{307e}\u{3061}\u{306e}\u{3042}\u{304b}\u{308a}\nMachi no akari").rect();
+            assert!(line.top() > tabs.bottom() && line.center().y < switches.top(), "{size:?}: {line:?} {switches:?}");
+        }
+    }
+}
+
 /// Lirik karangan yang lebih panjang, untuk melihat layar lirik yang penuh.
 fn longer_lyrics() -> Found {
     let rows = [
@@ -2867,6 +2916,45 @@ fn only_the_sung_line_is_sharp() {
     harness.run_steps(24);
     let after = sharpness(&mut harness, later);
     assert!(after < browsed * 0.7, "kabur lagi sesudahnya: {after} {browsed}");
+}
+
+/// Banyaknya tinta tulisan gelap `label`: seberapa gelap pikselnya dibanding
+/// latar di sebelah kanannya.
+#[cfg(windows)]
+fn ink(harness: &mut Harness, label: &str) -> f32 {
+    let rect = harness.get_by_label(label).rect();
+    let image = harness.render().expect("bingkai bisa digambar");
+    let light = |x: u32, y: u32| f32::from(image.get_pixel(x, y).0[1]);
+    let ground = light(rect.right() as u32 + 40, rect.center().y as u32);
+    let rows = rect.top() as u32..rect.bottom() as u32;
+    let pixels = rows.flat_map(|y| (rect.left() as u32..rect.right() as u32).map(move |x| (x, y)));
+    pixels.map(|(x, y)| (ground - light(x, y)).max(0.0)).sum()
+}
+
+/// Egui mengosongkan gambar hurufnya di bingkai kedua, karena tulisan di tema
+/// terang digambar dengan cara lain. Baris yang mulai terlihat di bingkai itu
+/// tetap punya semua hurufnya.
+#[cfg(windows)]
+#[test]
+fn blurred_lines_keep_all_their_letters() {
+    let settings = Settings { blurred_backdrop: false, theme: "krem".to_owned(), ..Settings::default() };
+    let lyrics = Some(Load::Ready(Some(made_up_lyrics())));
+    let setup = Setup { route: Route::Playing, player: playing(4), lyrics, settings, ..Setup::default() };
+    let mut harness = build(alat::painted(builder(WINDOW)), setup);
+    let lines = ["Aku menunggu di ujung jalan itu", "Langkah kita pelan menuju pulang", "Esok pagi kita mulai lagi"];
+    harness.run_steps(40);
+    let first = lines.map(|line| ink(&mut harness, line));
+    // Dibuka lagi sesudah lirik lain. Sekarang semua hurufnya sudah pernah
+    // dibuat.
+    for lyrics in [longer_lyrics(), made_up_lyrics()] {
+        harness.state_mut().setup.lyrics = Some(Load::Ready(Some(lyrics)));
+        harness.run_steps(40);
+    }
+    let again = lines.map(|line| ink(&mut harness, line));
+    for (index, line) in lines.iter().enumerate() {
+        let (first, again) = (first[index], again[index]);
+        assert!(again > 1_000.0 && (first / again - 1.0).abs() < 0.02, "{line}: {first} {again}");
+    }
 }
 
 #[cfg(windows)]
@@ -3551,6 +3639,13 @@ fn film() {
         ("film-layar-lirik", WINDOW, area(520.0, 56.0, 1180.0, 640.0), slow, base()),
         ("film-berjalan", WINDOW, area(520.0, 180.0, 1180.0, 420.0), sung, base()),
         ("film-tab-lirik", WINDOW, area(660.0, 60.0, 1180.0, 670.0), slow, Setup { route: Route::Playing, ..base() }),
+        (
+            "film-pindah-tab",
+            WINDOW,
+            area(660.0, 60.0, 1180.0, 400.0),
+            quick,
+            Setup { route: Route::Playing, queue: songs(), ..base() },
+        ),
         ("film-mini", MINI, area(0.0, 0.0, 392.0, 174.0), mini, Setup { mini: true, ..base() }),
         ("film-masuk", WINDOW, area(0.0, 0.0, 1180.0, 760.0), quick, base()),
         ("film-menu-samping", WINDOW, area(0.0, 0.0, 700.0, 760.0), quick, base()),
@@ -3571,6 +3666,7 @@ fn film() {
         match name {
             "film-masuk" => harness.key_press_modifiers(Modifiers::COMMAND, Key::L),
             "film-menu-samping" => harness.state_mut().setup.settings.side_open = false,
+            "film-pindah-tab" => harness.get_by_role_and_label(Role::Button, "Antrean").click(),
             _ => {}
         }
         let crop = |image: &image::RgbaImage| {
@@ -4063,6 +4159,32 @@ fn potret() {
         ),
         ("76-menu-samping-dibuka", WINDOW, Setup { recent: recent.clone(), player: playing(1), ..base() }),
         ("77-menu-samping-terkecil", SMALLEST, Setup { settings: closed_menu(), player: playing(3), ..base() }),
+        ("78-tema-spotify", WINDOW, on_theme("spotify")),
+        ("79-tema-apple-music", WINDOW, on_theme("apple-music")),
+        ("80-tema-apple-music-gelap", WINDOW, on_theme("apple-music-gelap")),
+        ("81-tema-yt-music", WINDOW, on_theme("yt-music")),
+        (
+            "82-lirik-alat-dua-baris",
+            vec2(1000.0, 700.0),
+            Setup {
+                route: Route::Playing,
+                player: playing(4),
+                lyrics: Some(Load::Ready(Some(made_up_japanese().0))),
+                latin: Some(Load::Ready(made_up_japanese().1)),
+                settings: Settings { latin: true, ..Settings::default() },
+                ..base()
+            },
+        ),
+        (
+            "83-lirik-tanpa-waktu",
+            WINDOW,
+            Setup {
+                route: Route::Playing,
+                player: playing(4),
+                lyrics: Some(Load::Ready(Some(untimed_lyrics()))),
+                ..base()
+            },
+        ),
         ("situs-tema", SITE, Setup { player: playing(1), ..base() }),
         ("situs-antrean", SITE, Setup { route: Route::Playing, player: playing(0), ..base() }),
         ("situs-koleksi", SITE, Setup { route: Route::Library, library, player: playing(5), ..owned() }),
@@ -4075,6 +4197,10 @@ fn potret() {
         let builder = builder(size).with_pixels_per_point(scale).allow_missing_glyphs();
         let mut harness = build(alat::painted(builder), with_covers(setup));
         harness.ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+        // Baris yang tersusun sebelum huruf Windows dipasang disusun lagi.
+        let lyrics = harness.state_mut().setup.lyrics.replace(Load::Ready(Some(longer_lyrics())));
+        harness.step();
+        harness.state_mut().setup.lyrics = lyrics;
         harness.state_mut().state.query = if name.contains("cari") { "senja".to_owned() } else { String::new() };
         // Spanduk yang ditunjuk tidak berganti selama sampulnya dimuat.
         harness.hover_at(pos2(size.x * 0.55, 200.0));
@@ -4194,6 +4320,10 @@ fn potret() {
                 toggle_lyrics_screen(&mut harness);
                 harness.remove_cursor();
                 harness.run_steps(16);
+            }
+            "82-lirik-alat-dua-baris" => {
+                press(&mut harness, "Tampilkan lirik setengah detik lebih lambat");
+                harness.remove_cursor();
             }
             "situs-antrean" => {
                 press(&mut harness, "Antrean");

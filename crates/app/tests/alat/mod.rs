@@ -80,6 +80,13 @@ mod painter {
         }
     }
 
+    impl Drop for Painter {
+        fn drop(&mut self) {
+            // Semua gambarnya ikut hilang bersama penggambarnya.
+            self.unused.clear();
+        }
+    }
+
     impl TestRenderer for Painter {
         fn handle_delta(&mut self, delta: &mut TexturesDelta) {
             self.gpu.free(&mut self.unused);

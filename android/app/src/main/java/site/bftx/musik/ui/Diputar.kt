@@ -4,7 +4,6 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,9 +28,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,10 +47,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,9 +58,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -69,6 +81,7 @@ import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Settings
 import site.bftx.musik.data.Song
@@ -82,16 +95,25 @@ const val NOTHING_PLAYING = "Belum ada lagu yang diputar. Pilih lagu dari Berand
 /** Halaman Sedang diputar memakai sampul lagunya yang dikaburkan sebagai latar. */
 fun overCover(settings: Settings, play: PlayState): Boolean = settings.blurredBackdrop && play.song?.thumb != null
 
+/** Halaman yang bisa digeser di Sedang diputar, dan nomor halaman Lirik. */
+private val PAGES = listOf("Lagu", "Lirik", "Antrean")
+private const val LYRICS = 1
+
+/** Baris paling atas tiap halamannya, dan tempat tombol tutup di kirinya. */
+private val TOP_ROW = 48.dp
+internal val CLOSE_SPACE = 56.dp
+
+/** Di layar mendatar mulai selebar ini, tombol pemutarnya di samping halamannya. */
+private val SIDE_BY_SIDE = 600.dp
+
 /** Halaman Sedang diputar: sampul besar, lirik, atau antrean, dan tombol pemutar di bawahnya. */
 @Composable
 fun NowPlaying(vm: AppVm, play: PlayState, error: String?, actions: Actions) {
     val settings by vm.store.settings.collectAsStateWithLifecycle()
     // Disimpan di sini, supaya tidak hilang waktu latarnya berganti.
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val pager = rememberPagerState { PAGES.size }
     var enlarged by rememberSaveable { mutableStateOf(false) }
-    val content = @Composable {
-        Playing(vm, play, error, actions, tab, { tab = it }, enlarged) { enlarged = it }
-    }
+    val content = @Composable { Playing(vm, play, error, actions, pager, enlarged) { enlarged = it } }
     val thumb = play.song?.thumb
     if (thumb != null && overCover(settings, play)) {
         Box(Modifier.fillMaxSize().background(Warna.Bayang)) {
@@ -114,22 +136,18 @@ fun NowPlaying(vm: AppVm, play: PlayState, error: String?, actions: Actions) {
     }
 }
 
-/** Nomor tab Lirik. */
-private const val LYRICS = 1
-
 @Composable
 private fun Playing(
     vm: AppVm,
     play: PlayState,
     error: String?,
     actions: Actions,
-    tab: Int,
-    onTab: (Int) -> Unit,
+    pager: PagerState,
     enlarged: Boolean,
     onEnlarge: (Boolean) -> Unit,
 ) {
     val song = play.song
-    val large = enlarged && tab == LYRICS && song != null
+    val large = enlarged && pager.currentPage == LYRICS && song != null
     // Tombol kembali mengecilkan liriknya dulu.
     BackHandler(enabled = large) { onEnlarge(false) }
     AnimatedContent(
@@ -139,10 +157,19 @@ private fun Playing(
         },
         label = "lirik besar",
     ) { shown ->
-        if (shown && song != null) {
-            LargeLyrics(vm, play, song, error) { onEnlarge(false) }
-        } else {
-            Tabs(vm, play, error, actions, tab, onTab) { onEnlarge(true) }
+        Box(Modifier.fillMaxSize().systemBarsPadding()) {
+            when {
+                song == null -> Note(NOTHING_PLAYING)
+                shown -> LargeLyrics(vm, play, song, error) { onEnlarge(false) }
+                else -> Pages(vm, play, song, error, actions, pager) { onEnlarge(true) }
+            }
+            if (!shown) {
+                Box(Modifier.size(CLOSE_SPACE, TOP_ROW), contentAlignment = Alignment.Center) {
+                    IconButton(onClick = { vm.back() }) {
+                        Icon(Ikon.Turun, contentDescription = "Tutup halaman Sedang diputar", tint = Warna.Kuat)
+                    }
+                }
+            }
         }
     }
 }
@@ -158,73 +185,112 @@ private fun LargeLyrics(vm: AppVm, play: PlayState, song: Song, error: String?, 
         view.keepScreenOn = play.playing
         onDispose { view.keepScreenOn = false }
     }
-    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+    Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) { LyricsView(vm, song, play, large = true, onResize = onShrink) }
         SmallPlayer(play, error, vm, previous = true)
     }
 }
 
+/**
+ * Sampul, lirik, dan antrean sebagai halaman yang bisa digeser ke samping. Tombol pemutar dan pilihan
+ * halamannya ada di bawah, dekat ibu jari, atau di sampingnya kalau layarnya mendatar.
+ */
 @Composable
-private fun Tabs(
+private fun Pages(
     vm: AppVm,
     play: PlayState,
+    song: Song,
     error: String?,
     actions: Actions,
-    tab: Int,
-    onTab: (Int) -> Unit,
+    pager: PagerState,
     onEnlarge: () -> Unit,
 ) {
-    val song = play.song
-    Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.back() }) {
-                Icon(Ikon.Turun, contentDescription = "Tutup halaman Sedang diputar", tint = Warna.Kuat)
-            }
-            Spacer(Modifier.weight(1f))
-            listOf("Lagu", "Lirik", "Antrean").forEachIndexed { index, label ->
-                TabPill(label, tab == index) { onTab(index) }
+    val pages = @Composable { modifier: Modifier ->
+        HorizontalPager(pager, modifier) { page ->
+            when (page) {
+                LYRICS -> LyricsView(vm, song, play, large = false, onResize = onEnlarge)
+                2 -> QueueView(vm, play, actions)
+                else -> LargeCover(song)
             }
         }
-        if (song == null) {
-            Note(NOTHING_PLAYING)
-            return@Column
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            Crossfade(targetState = tab, animationSpec = tween(Gerak.HALAMAN), label = "tab") { shown ->
-                when (shown) {
-                    LYRICS -> LyricsView(vm, song, play, large = false, onResize = onEnlarge)
-                    2 -> QueueView(vm, play, actions)
-                    else -> BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val side = min(maxWidth - 48.dp, maxHeight - 24.dp).coerceAtMost(440.dp)
-                        // Sampul lagu yang berganti memudar masuk.
-                        Crossfade(targetState = song.thumb, animationSpec = tween(Gerak.HALAMAN), label = "sampul") { thumb ->
-                            Cover(thumb, side, corner = 18.dp)
-                        }
-                    }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (maxWidth > maxHeight && maxWidth >= SIDE_BY_SIDE) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                pages(Modifier.weight(1f).fillMaxHeight())
+                Column(Modifier.weight(1f)) {
+                    Controls(vm, play, song, error, actions)
+                    PageChoice(pager)
                 }
             }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                pages(Modifier.weight(1f).fillMaxWidth())
+                Controls(vm, play, song, error, actions)
+                PageChoice(pager)
+            }
         }
-        Controls(vm, play, song, error, actions)
     }
 }
 
+/** Sampul lagu yang diputar, sebesar yang muat. */
 @Composable
-private fun TabPill(label: String, active: Boolean, onClick: () -> Unit) {
-    val back by animateColorAsState(
-        if (active) Warna.Kuat.copy(alpha = 0.16f) else Color.Transparent,
-        tween(Gerak.WARNA),
-        label = "latar tab",
-    )
-    val ink by animateColorAsState(if (active) Warna.Teks else Warna.Redup, tween(Gerak.WARNA), label = "teks tab")
-    Box(
+private fun LargeCover(song: Song) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(top = TOP_ROW), contentAlignment = Alignment.Center) {
+        val side = min(maxWidth - 48.dp, maxHeight - 16.dp).coerceIn(64.dp, 440.dp)
+        // Sampul lagu yang berganti memudar masuk.
+        Crossfade(targetState = song.thumb, animationSpec = tween(Gerak.HALAMAN), label = "sampul") { thumb ->
+            Cover(thumb, side, corner = 18.dp)
+        }
+    }
+}
+
+/** Pilihan halaman. Sorotannya mengikuti jari selagi halamannya digeser. */
+@Composable
+private fun PageChoice(pager: PagerState) {
+    val scope = rememberCoroutineScope()
+    val (strong, muted) = Warna.Kuat to Warna.Redup
+    val (back, mark) = strong.copy(alpha = 0.08f) to strong.copy(alpha = 0.17f)
+    val label = gaya(14.sp, FontWeight.SemiBold)
+    // Dibaca waktu menggambar saja, jadi menggeser halaman tidak menyusun ulang barisnya.
+    val place = { pager.currentPage + pager.currentPageOffsetFraction }
+    Row(
         Modifier
-            .padding(start = 6.dp)
+            .padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
+            .fillMaxWidth()
+            .height(44.dp)
             .clip(RoundedCornerShape(50))
             .background(back)
-            .selectable(selected = active, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .drawBehind {
+                val wide = size.width / PAGES.size
+                val edge = 4.dp.toPx()
+                val shape = Size(wide - 2 * edge, size.height - 2 * edge)
+                drawRoundRect(mark, Offset(place() * wide + edge, edge), shape, CornerRadius(shape.height / 2))
+            }
+            .selectableGroup(),
     ) {
-        Text(label, style = gaya(14.sp, FontWeight.SemiBold, ink))
+        PAGES.forEachIndexed { index, name ->
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(50))
+                    .selectable(selected = index == pager.currentPage, role = Role.Tab) {
+                        scope.launch { pager.animateScrollToPage(index) }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(
+                    name,
+                    Modifier.padding(horizontal = 8.dp),
+                    style = label,
+                    maxLines = 1,
+                    color = { lerp(strong, muted, abs(index - place()).coerceAtMost(1f)) },
+                    // Huruf HP yang diperbesar tetap muat di bagiannya.
+                    autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 14.sp),
+                )
+            }
+        }
     }
 }
 
@@ -232,8 +298,8 @@ private fun TabPill(label: String, active: Boolean, onClick: () -> Unit) {
 private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, actions: Actions) {
     val sleep by SleepTimer.state.collectAsStateWithLifecycle()
     val left = secondsLeft(sleep)
-    Column(Modifier.padding(start = 24.dp, end = 12.dp, bottom = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.padding(bottom = 14.dp)) {
+        Row(Modifier.padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(song.title, style = gaya(21.sp, FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 // Nama penyanyi membuka halaman penyanyi pertama yang punya halaman.
@@ -273,11 +339,11 @@ private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, act
             }
         }
         if (error != null) {
-            Text(error, style = Gaya.Kecil.copy(color = Warna.Peringatan))
+            Text(error, style = Gaya.Kecil.copy(color = Warna.Peringatan), modifier = Modifier.padding(horizontal = 24.dp))
         }
         SeekBar(vm)
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -425,9 +491,10 @@ private fun SeekBar(vm: AppVm) {
             disabledThumbColor = Warna.Samar,
             disabledInactiveTrackColor = Warna.Kuat.copy(alpha = 0.12f),
         ),
-        modifier = Modifier.semantics { contentDescription = "Posisi lagu" },
+        // Batangnya sendiri menjorok 2 dp.
+        modifier = Modifier.padding(horizontal = 22.dp).semantics { contentDescription = "Posisi lagu" },
     )
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         Text(clock((shown * duration / 1000).toLong()), style = Gaya.Waktu)
         Spacer(Modifier.weight(1f))
         Text(clock(duration / 1000), style = Gaya.Waktu)
@@ -436,10 +503,7 @@ private fun SeekBar(vm: AppVm) {
 
 @Composable
 private fun QueueView(vm: AppVm, play: PlayState, actions: Actions) {
-    if (play.queue.isEmpty()) {
-        Note("Antrean kosong.")
-        return
-    }
+    if (play.queue.isEmpty()) return Note("Antrean kosong.")
     // Lagu sesudah lagu yang diputar bisa dihapus sekaligus.
     val upcoming = play.queue.size - play.index - 1
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (play.index - 2).coerceAtLeast(0))
@@ -452,14 +516,14 @@ private fun QueueView(vm: AppVm, play: PlayState, actions: Actions) {
         state.scrollToItem(if (play.shuffle) 0 else (play.index - 2).coerceAtLeast(0))
     }
     Column(Modifier.fillMaxSize()) {
-        if (upcoming > 0) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("$upcoming lagu lagi", style = Gaya.Biasa, modifier = Modifier.weight(1f))
-                Pill("Hapus lagu berikutnya", look = PillLook.Quiet, description = "Hapus lagu berikutnya dari antrean") {
-                    vm.clearUpcoming()
+        BoxWithConstraints {
+            // Di layar sempit tombolnya cukup "Hapus", supaya jumlah lagu di sampingnya tetap muat.
+            val roomy = maxWidth / LocalDensity.current.fontScale >= 340.dp
+            Row(Modifier.fillMaxWidth().height(TOP_ROW).padding(start = CLOSE_SPACE, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (upcoming > 0) {
+                    Text("$upcoming lagu lagi", style = Gaya.Biasa, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    val label = if (roomy) "Hapus lagu berikutnya" else "Hapus"
+                    Pill(label, look = PillLook.Quiet, description = "Hapus lagu berikutnya dari antrean") { vm.clearUpcoming() }
                 }
             }
         }

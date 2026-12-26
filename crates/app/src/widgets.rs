@@ -919,30 +919,53 @@ pub fn chip(ui: &mut Ui, label: &str, state: ChipState, hint: &str) -> Response 
     if hint.is_empty() { response } else { response.on_hover_text(hint) }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChoiceLook<'a> {
+    /// Nilai sebuah pengaturan, yang disorot warna utama. Isinya nama
+    /// pengaturan itu, untuk pembaca layar.
+    Setting(&'a str),
+    /// Tab di atas isinya, yang disorot tembus pandang.
+    Tabs,
+}
+
 /// Pilihan berjajar di satu lonjong, untuk dua atau tiga kemungkinan.
 /// Mengembalikan urutan pilihan yang diklik.
-pub fn choices(ui: &mut Ui, rect: Rect, id: Id, title: &str, options: &[&str], selected: usize) -> Option<usize> {
+pub fn choices(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    look: ChoiceLook<'_>,
+    options: &[&str],
+    selected: usize,
+) -> Option<usize> {
+    let (fill, chosen, other, points) = match look {
+        ChoiceLook::Setting(_) => (theme::accent(), theme::on_accent(), theme::muted(), 13.0),
+        ChoiceLook::Tabs => (theme::veil(40), theme::strong(), theme::strong().gamma_multiply(0.6), 14.0),
+    };
     let radius = rect.height() / 2.0;
     ui.painter().rect_filled(rect, radius, theme::veil(16));
     let width = rect.width() / options.len().max(1) as f32;
     let mut clicked = None;
-    let place = |index: usize| {
-        Rect::from_min_size(pos2(rect.left() + index as f32 * width, rect.top()), vec2(width, rect.height()))
-    };
+    let place =
+        |index: f32| Rect::from_min_size(pos2(rect.left() + index * width, rect.top()), vec2(width, rect.height()));
     // Sorotan pilihan bergeser ke pilihan yang baru.
-    let left = ui.ctx().animate_value_with_time(id.with("sorot"), place(selected).left(), crate::gerak::SHIFT);
-    let mark = Rect::from_min_size(pos2(left, rect.top()), vec2(width, rect.height())).shrink(3.0);
-    ui.painter().rect_filled(mark, radius - 3.0, theme::accent());
+    let mark = ui.ctx().animate_value_with_time(id.with("sorot"), selected as f32, crate::gerak::SHIFT);
+    ui.painter().rect_filled(place(mark).shrink(3.0), radius - 3.0, fill);
     for (index, option) in options.iter().enumerate() {
-        let area = place(index);
+        let area = place(index as f32);
         let active = index == selected;
         let response = ui.interact(area, id.with(index), Sense::click());
-        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, active, format!("{title}: {option}")));
+        response.widget_info(|| match look {
+            ChoiceLook::Setting(title) => {
+                WidgetInfo::selected(Role::RadioButton, true, active, format!("{title}: {option}"))
+            }
+            ChoiceLook::Tabs => WidgetInfo::selected(Role::Button, true, active, *option),
+        });
         let lit = response.hovered() || response.has_focus();
         let ink = match (active, lit) {
-            (true, _) => theme::on_accent(),
+            (true, _) => chosen,
             (false, true) => theme::strong(),
-            (false, false) => theme::muted(),
+            (false, false) => other,
         };
         if response.has_focus() {
             ui.painter().rect_stroke(
@@ -952,7 +975,7 @@ pub fn choices(ui: &mut Ui, rect: Rect, id: Id, title: &str, options: &[&str], s
                 StrokeKind::Inside,
             );
         }
-        ui.painter().text(area.center(), Align2::CENTER_CENTER, option, theme::semibold(13.0), ink);
+        ui.painter().text(area.center(), Align2::CENTER_CENTER, option, theme::semibold(points), ink);
         if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
             clicked = Some(index);
         }

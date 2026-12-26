@@ -12,7 +12,7 @@ use egui::{
 
 use crate::images::Images;
 use crate::parts::{self, Cx};
-use crate::playing::{self, Clock, Extras};
+use crate::playing::{self, Clock, Extras, Switches};
 use crate::roll::{ANCHOR, Lane, Roll};
 use crate::view::{self, Action, BAR_HEIGHT, Content, Load, TOP_HEIGHT, ViewState, WindowAction};
 use crate::widgets::{self, ButtonLook, CoverShape, Icon};
@@ -253,7 +253,7 @@ fn header(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>, rect: Rect) -> bo
     let right = view::window_buttons(ui, rect, maximized, cx.actions) - 10.0;
     let shrink = Rect::from_min_size(pos2(right - 36.0, rect.center().y - 18.0), Vec2::splat(36.0));
     let row = rect.with_max_x(shrink.left() - 12.0);
-    playing::lyrics_switches(ui, cx, content, row, row.left(), row.bottom());
+    Switches::of(content).show(ui, cx, row, Align::Max);
     let id = Id::unique(("layar-lirik", "kecilkan"));
     widgets::icon_button(ui, shrink, id, Icon::Unfill, "Kecilkan lirik", ButtonLook::Soft, true).clicked()
 }

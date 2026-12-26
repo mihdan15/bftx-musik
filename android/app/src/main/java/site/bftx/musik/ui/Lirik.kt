@@ -1,5 +1,6 @@
 package site.bftx.musik.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -54,7 +56,7 @@ fun LyricsView(vm: AppVm, song: Song, play: PlayState, large: Boolean, onResize:
     }
     Column(Modifier.fillMaxSize()) {
         // Tanpa lirik tidak ada yang bisa dibesarkan, tetapi yang sudah besar tetap bisa dikecilkan.
-        if (large) Buttons { ResizeButton(large = true, onResize) }
+        if (large) Buttons(large = true, onResize) {}
         when (load) {
             null, Load.Loading -> Busy("Mencari lirik")
             is Load.Failed -> Note(
@@ -68,25 +70,29 @@ fun LyricsView(vm: AppVm, song: Song, play: PlayState, large: Boolean, onResize:
     }
 }
 
-/** Baris tombol di atas lirik, rata kanan. */
+/**
+ * Baris di atas lirik, rata kanan: [switches], lalu satu tombol untuk membesarkan lirik sampai mengisi
+ * layar dan mengecilkannya lagi. Sakelar yang tidak muat bisa digeser. Di kirinya ada tombol tutup
+ * halamannya, kecuali kalau liriknya [large].
+ */
 @Composable
-private fun Buttons(content: @Composable () -> Unit) {
+private fun Buttons(large: Boolean, onResize: () -> Unit, switches: @Composable () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp),
+        Modifier.fillMaxWidth().padding(start = if (large) 24.dp else CLOSE_SPACE, end = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
-    ) { content() }
-}
-
-/** Satu tombol untuk membesarkan lirik sampai mengisi layar, dan mengecilkannya lagi. */
-@Composable
-private fun ResizeButton(large: Boolean, onResize: () -> Unit) {
-    IconButton(onClick = onResize) {
-        Icon(
-            if (large) Ikon.Kecilkan else Ikon.Besarkan,
-            contentDescription = if (large) "Kecilkan lirik" else "Besarkan lirik",
-            tint = Warna.Kuat,
-        )
+    ) {
+        Row(
+            Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) { switches() }
+        IconButton(onClick = onResize) {
+            Icon(
+                if (large) Ikon.Kecilkan else Ikon.Besarkan,
+                contentDescription = if (large) "Kecilkan lirik" else "Besarkan lirik",
+                tint = Warna.Kuat,
+            )
+        }
     }
 }
 
@@ -131,7 +137,7 @@ private fun Words(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState, large:
         )
     }
     Column(Modifier.fillMaxSize()) {
-        Buttons {
+        Buttons(large, onResize) {
             if (lyrics.foreign) {
                 val hint = if (settings.latin) "Sembunyikan bacaan Latin" else "Tampilkan cara baca dalam huruf Latin"
                 Chip("Latin", chipState(settings.latin, latin), hint) { vm.store.update { it.copy(latin = !it.latin) } }
@@ -140,7 +146,6 @@ private fun Words(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState, large:
             Chip("Terjemahan", chipState(settings.translate, translation), hint) {
                 vm.store.update { it.copy(translate = !it.translate) }
             }
-            ResizeButton(large, onResize)
         }
         if (failure != null) {
             Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp)) {

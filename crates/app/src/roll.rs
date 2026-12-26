@@ -748,7 +748,20 @@ impl Roll {
                     };
                     unfinished |= lit.contains(&index) && singing.as_ref().is_some_and(|singing| !singing.is_done());
                     if soft.is_none() && (row.blur.at > 0.0 || singing.is_some()) {
-                        let atlas = atlas.get_or_insert_with(|| ui.ctx().fonts(|fonts| fonts.image()));
+                        let atlas = atlas.get_or_insert_with(|| {
+                            // Egui sesekali mengosongkan gambarnya, jadi huruf
+                            // baris lain yang terlihat dibuat dulu.
+                            for other in &self.rows {
+                                let top = anchor + other.y.at;
+                                if let Part::Words(line) = other.part
+                                    && top < reach.max
+                                    && top + other.height > reach.min
+                                {
+                                    lane.galley(ui.painter(), line);
+                                }
+                            }
+                            ui.ctx().fonts(|fonts| fonts.image())
+                        });
                         *soft = Soft::new(ui.ctx(), atlas, &galley, points);
                     }
                     let scale = 1.0 - SMALLER * (1.0 - row.size.at);

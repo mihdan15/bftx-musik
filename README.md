@@ -32,7 +32,7 @@ Aplikasi Windows tidak butuh Visual C++ Redistributable. Installer dan exe-nya b
 - Halaman Sedang diputar dengan lirik bertimer dari LRCLIB, atau lirik YouTube Music kalau LRCLIB tidak punya, dan antreannya.
 - Huruf liriknya menyala mengikuti nyanyian, dan memilih sebuah baris memutar lagu dari sana. Lirik bisa dibesarkan sampai mengisi layar HP, atau seluruh jendela di Windows (Ctrl+L).
 - Terjemahan lirik ke 22 bahasa dan bacaan Latin untuk huruf Jepang, Korea, Arab, dan huruf lain, lewat Google Terjemahan. Yang dikirim hanya baris liriknya, tanpa judul lagu dan akun.
-- Lima belas tema, termasuk tema terang dan tema yang mengikuti warna sampul lagu. Warna aksennya bisa diganti.
+- Sembilan belas tema, termasuk tema terang, tema bergaya Spotify, Apple Music, dan YT Music, dan tema yang mengikuti warna sampul lagu. Warna aksennya bisa diganti.
 - Equalizer 10 pita dengan 10 setelan siap pakai.
 - Timer tidur, dan antrean terakhir yang kembali saat aplikasi dibuka lagi.
 - Saran dan riwayat cari.

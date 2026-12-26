@@ -18,7 +18,7 @@ use crate::images::Images;
 use crate::pages::{CHECKING, SESSION_EXPIRED, SIGNING_IN};
 use crate::store::LyricsSize;
 use crate::view::{AccountState, Action, Content, Setting, UpdateState, ViewState};
-use crate::widgets::{self, ButtonLook, ChipState, CoverShape, Fader, Icon, PillLook};
+use crate::widgets::{self, ButtonLook, ChipState, ChoiceLook, CoverShape, Fader, Icon, PillLook};
 use crate::{gerak, paint, parts, theme};
 
 /// Alamat kode sumber aplikasi.
@@ -619,7 +619,8 @@ fn lyrics(ui: &mut Ui, dialog: &mut Dialog, content: &Content<'_>, actions: &mut
     let (rect, control) = widgets::control_row(ui, LYRICS_SIZE, "", vec2(236.0, 36.0));
     let names = LyricsSize::ALL.map(|(_, name)| name);
     let selected = LyricsSize::ALL.iter().position(|(size, _)| *size == settings.lyrics_size).unwrap_or(1);
-    let picked = widgets::choices(ui, control, Id::unique("ukuran-lirik"), LYRICS_SIZE, &names, selected);
+    let look = ChoiceLook::Setting(LYRICS_SIZE);
+    let picked = widgets::choices(ui, control, Id::unique("ukuran-lirik"), look, &names, selected);
     if let Some(index) = picked {
         actions.push(Action::Set(Setting::LyricsSize(LyricsSize::ALL[index].0)));
     }
@@ -828,8 +829,8 @@ fn look(ui: &mut Ui, dialog: &mut Dialog, content: &Content<'_>, actions: &mut V
     let (rect, control) = widgets::control_row(ui, HOME_MUSIC, detail, vec2(214.0, 36.0));
     let options = [HomeMusic::World, HomeMusic::Local];
     let selected = options.iter().position(|music| *music == settings.home_music).unwrap_or(0);
-    let id = Id::unique("musik-beranda");
-    if let Some(index) = widgets::choices(ui, control, id, HOME_MUSIC, &["Internasional", "Lokal"], selected) {
+    let (id, look) = (Id::unique("musik-beranda"), ChoiceLook::Setting(HOME_MUSIC));
+    if let Some(index) = widgets::choices(ui, control, id, look, &["Internasional", "Lokal"], selected) {
         actions.push(Action::Set(Setting::HomeMusic(options[index])));
     }
     dialog.mark(ui, HOME_MUSIC, rect);

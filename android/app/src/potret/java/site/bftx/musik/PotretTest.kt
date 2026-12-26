@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -101,7 +102,13 @@ class PotretTest {
     private lateinit var vm: AppVm
     private val shots = ArrayList<Pair<String, Bitmap>>()
 
-    private class Scene(val name: String, val screen: String = PHONE, val scale: Float = 0.5f, val draw: PotretTest.() -> Unit)
+    private class Scene(
+        val name: String,
+        val screen: String = PHONE,
+        val scale: Float = 0.5f,
+        val font: Float = 1f,
+        val draw: PotretTest.() -> Unit,
+    )
 
     private val scenes = listOf(
         Scene("1-beranda") { beranda() },
@@ -124,6 +131,10 @@ class PotretTest {
         Scene("18-lirik-besar") { lirikBesar() },
         Scene("19-lirik-berjalan", scale = 0.36f) { lirikBerjalan() },
         Scene("20-lirik-mendatar", "w860dp-h400dp-xhdpi", 0.45f) { lirikMendatar() },
+        Scene("21-halaman-digeser") { halamanDigeser() },
+        Scene("22-diputar-sempit", "w320dp-h568dp-xhdpi", 0.6f) { diputarSempit() },
+        Scene("23-tema-bergaya", scale = 0.36f) { temaBergaya() },
+        Scene("24-diputar-huruf-besar", "w320dp-h640dp-xhdpi", 0.6f, font = 1.5f) { diputarSempit() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -139,6 +150,7 @@ class PotretTest {
         for (scene in scenes) {
             if (wanted != null && wanted.none { scene.name.startsWith("$it-") }) continue
             RuntimeEnvironment.setQualifiers(scene.screen)
+            RuntimeEnvironment.setFontScale(scene.font)
             controller = Robolectric.buildActivity(MainActivity::class.java).setup()
             vm = ViewModelProvider(controller.get())[AppVm::class.java]
             settings { Settings() }
@@ -402,6 +414,91 @@ class PotretTest {
         press("Besarkan lirik")
         press("Kecilkan lirik")
         find("Antrean", SemanticsActions.OnClick)
+    }
+
+    /** Halaman yang sedang dipilih di Sedang diputar. */
+    private fun chosen(): String = nodes().first {
+        it.config.getOrNull(SemanticsProperties.Role) == Role.Tab &&
+            it.config.getOrNull(SemanticsProperties.Selected) == true &&
+            names(it).any { name -> name in listOf("Lagu", "Lirik", "Antrean") }
+    }.let { names(it).first() }
+
+    /** Sampul, lirik, dan antrean digeser dengan sentuhan sungguhan. */
+    private fun halamanDigeser() {
+        openPlaying()
+        val page = controller.get().window.decorView
+        fun swipe(from: Float, distance: Float, steps: Int = 12, held: () -> Unit = {}) {
+            val finger = Finger(page.width * from, page.height * 0.45f)
+            finger.send(MotionEvent.ACTION_DOWN)
+            finger.across(page.width * distance, steps)
+            held()
+            finger.send(MotionEvent.ACTION_UP)
+            settle()
+        }
+        check(chosen() == "Lagu") { "mulai dari ${chosen()}" }
+        swipe(0.8f, -0.45f) { shot("ditahan di tengah", wait = false) }
+        check(chosen() == "Lirik") { "digeser sekali: ${chosen()}" }
+        shot("dilepas")
+        // Geser sedikit saja kembali ke tempatnya, dan geser ke atas menggulung liriknya.
+        swipe(0.6f, -0.12f)
+        check(chosen() == "Lirik") { "digeser sedikit: ${chosen()}" }
+        val finger = Finger(page.width * 0.5f, page.height * 0.55f)
+        finger.send(MotionEvent.ACTION_DOWN)
+        finger.by(-page.height * 0.2f)
+        finger.send(MotionEvent.ACTION_UP)
+        check(chosen() == "Lirik") { "digulung: ${chosen()}" }
+        // Sapuan cepat.
+        swipe(0.7f, -0.3f, steps = 3)
+        check(chosen() == "Antrean") { "disapu cepat: ${chosen()}" }
+        shot("antrean")
+        // Di halaman terakhir tidak ada lagi yang bisa digeser.
+        swipe(0.7f, -0.3f, steps = 3)
+        check(chosen() == "Antrean") { "lewat halaman terakhir: ${chosen()}" }
+        swipe(0.3f, 0.5f)
+        check(chosen() == "Lirik") { "digeser balik: ${chosen()}" }
+        // Halamannya tetap sama sesudah layarnya diputar dan sesudah latarnya berganti.
+        settings { it.copy(blurredBackdrop = false) }
+        settle()
+        check(chosen() == "Lirik") { "sesudah latarnya berganti: ${chosen()}" }
+        press("Besarkan lirik")
+        press("Kecilkan lirik")
+        check(chosen() == "Lirik") { "sesudah lirik dikecilkan: ${chosen()}" }
+        press("Lagu")
+        settle()
+        check(chosen() == "Lagu") { "diketuk: ${chosen()}" }
+        press("Antrean")
+        settle()
+        check(chosen() == "Antrean") { "diketuk dua halaman jauhnya: ${chosen()}" }
+        pressBack()
+        check(vm.screen != Screen.Playing) { "tombol kembali tidak menutup halamannya" }
+        vm.openPlaying()
+        settle()
+        shot("dibuka lagi")
+    }
+
+    private fun diputarSempit() {
+        openPlaying()
+        shot("sampul")
+        press("Lirik")
+        settings { it.copy(translate = true, latin = true) }
+        shot("lirik")
+        press("Antrean")
+        shot("antrean")
+        play(PlayState())
+        shot("belum ada lagu")
+    }
+
+    /** Beranda dan Sedang diputar dalam tema bergaya Spotify, Apple Music, dan YT Music. */
+    private fun temaBergaya() {
+        for (theme in listOf("spotify", "apple-music", "apple-music-gelap", "yt-music")) {
+            settings { it.copy(theme = theme, blurredBackdrop = false) }
+            vm.selectTab(Tab.BERANDA)
+            play(playing())
+            shot(theme)
+            openPlaying()
+            shot("$theme, diputar")
+            vm.back()
+        }
     }
 
     /** Layar HP tidak boleh mati sendiri. */
@@ -759,7 +856,7 @@ class PotretTest {
     }
 
     /** Jari yang menyentuh layar, mulai dari ([x], [y]). */
-    private inner class Finger(private val x: Float, private var y: Float) {
+    private inner class Finger(private var x: Float, private var y: Float) {
         private val start = SystemClock.uptimeMillis()
 
         fun send(action: Int) {
@@ -771,6 +868,11 @@ class PotretTest {
 
         fun by(distance: Float, steps: Int = 12) = repeat(steps) {
             y += distance / steps
+            send(MotionEvent.ACTION_MOVE)
+        }
+
+        fun across(distance: Float, steps: Int = 12) = repeat(steps) {
+            x += distance / steps
             send(MotionEvent.ACTION_MOVE)
         }
 

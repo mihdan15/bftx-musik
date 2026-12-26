@@ -115,7 +115,7 @@ const fn day(grounds: [u32; 5], texts: [u32; 3], accents: [u32; 3], strong: u32,
 }
 
 /// Semua tema, dalam urutan tampilnya.
-pub const THEMES: [Theme; 15] = [
+pub const THEMES: [Theme; 19] = [
     theme(
         DEFAULT,
         "Malam",
@@ -126,6 +126,46 @@ pub const THEMES: [Theme; 15] = [
         ),
     ),
     Theme { id: COVER, name: "Ikut sampul", palette: None },
+    // Warna yang mengingatkan pada aplikasi musik lain. Apple Music punya
+    // tampilan terang dan gelap, jadi temanya dua.
+    theme(
+        "spotify",
+        "Spotify",
+        night(
+            [0x000000, 0x121212, 0x1F1F1F, 0x2E2E2E, 0x292929],
+            [0xFFFFFF, 0xB3B3B3, 0x7C7C7C],
+            [0x1ED760, 0x000000, 0x1ED760],
+        ),
+    ),
+    theme(
+        "apple-music",
+        "Apple Music",
+        day(
+            [0xF5F5F7, 0xFFFFFF, 0xEDEDF1, 0xE0E0E6, 0xE5E5EA],
+            [0x1D1D1F, 0x636368, 0x88888D],
+            [0xFA233B, 0xFFFFFF, 0xD60017],
+            0x000000,
+            0x161618,
+        ),
+    ),
+    theme(
+        "apple-music-gelap",
+        "Apple Music gelap",
+        night(
+            [0x161618, 0x1F1F21, 0x2C2C2E, 0x3A3A3C, 0x323234],
+            [0xF5F5F7, 0xAEAEB2, 0x7F7F85],
+            [0xFA2D48, 0xFFFFFF, 0xFA6A7A],
+        ),
+    ),
+    theme(
+        "yt-music",
+        "YT Music",
+        night(
+            [0x030303, 0x0F0F0F, 0x212121, 0x303030, 0x272727],
+            [0xF1F1F1, 0xAAAAAA, 0x757575],
+            [0xFF0033, 0xFFFFFF, 0xFF6B84],
+        ),
+    ),
     theme(
         "hitam",
         "Hitam",

@@ -12,15 +12,15 @@ use bftx_musik_core::player::{Snapshot, Status};
 use bftx_musik_core::translate::{self, Translation};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, CursorIcon, FontId, Id, Label, Layout, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Color32, CursorIcon, FontId, Id, Label, Layout, Rect, RichText, Role, ScrollArea, Sense, Ui, UiBuilder,
+    Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::paint::{self, Side};
 use crate::parts::{self, Cx, Lead, Place};
 use crate::roll::{INSET, Lane, Roll};
 use crate::view::{Action, Content, Load, Route, Setting, ViewState};
-use crate::widgets::{self, ButtonLook, ChipState, CoverShape, Icon, PillLook};
+use crate::widgets::{self, ButtonLook, ChipState, ChoiceLook, CoverShape, Icon, PillLook};
 use crate::{gerak, stage, theme};
 
 const NOTHING_PLAYING: &str = "Belum ada lagu yang diputar. Pilih lagu dari Beranda atau dari hasil pencarian.";
@@ -113,31 +113,28 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
     ui.painter().rect_filled(panel, 20, fill);
     let inside = panel.shrink2(vec2(14.0, 12.0));
     let row = Rect::from_min_size(inside.min, vec2(inside.width(), 38.0));
-    let mut tabs = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
-    tabs.spacing_mut().item_spacing.x = 8.0;
-    for (beside, label) in [(Beside::Lyrics, "Lirik"), (Beside::Queue, "Antrean")] {
-        if tab(&mut tabs, label, state.beside == beside).clicked() && state.beside != beside {
-            state.beside = beside;
-            state.beside_since = ui.input(|input| input.time);
-        }
+    // Pilihannya di tengah panel, sama jauhnya dari kedua tepinya.
+    let tabs = Rect::from_center_size(row.center(), vec2((row.width() - 80.0).min(240.0), 36.0));
+    let selected = usize::from(state.beside == Beside::Queue);
+    let id = Id::unique("samping-sampul");
+    if let Some(index) = widgets::choices(ui, tabs, id, ChoiceLook::Tabs, &["Lirik", "Antrean"], selected) {
+        state.beside = if index == 0 { Beside::Lyrics } else { Beside::Queue };
+        state.beside_since = ui.input(|input| input.time);
     }
-    let used = tabs.min_rect().right();
-    let mut top = row.bottom() + 10.0;
     if state.beside == Beside::Lyrics {
         let enlarge = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), Vec2::splat(32.0));
         let (id, look) = (Id::unique("besarkan-lirik"), ButtonLook::Switch(false));
         if widgets::icon_button(ui, enlarge, id, Icon::Fill, "Besarkan lirik", look, true).clicked() {
             stage::toggle(state, ui);
         }
-        let row = row.with_max_x(enlarge.left() - 8.0);
-        top = lyrics_switches(ui, cx, content, row, used, top);
     }
 
-    // Isi tab yang baru dipilih memudar masuk sambil naik sedikit.
+    // Isi tab yang baru dipilih memudar masuk dari sisi tabnya.
     let shown = gerak::progress(ui.ctx(), state.beside_since, gerak::PAGE);
-    let body = Rect::from_min_max(pos2(inside.left(), top), inside.max);
-    let lifted = body.translate(vec2(0.0, (1.0 - shown) * 10.0));
-    let builder = UiBuilder::new().max_rect(lifted).layout(Layout::top_down(Align::Min));
+    let body = inside.with_min_y(row.bottom() + 10.0);
+    let side = if state.beside == Beside::Queue { 28.0 } else { -28.0 };
+    let moved = body.translate(vec2((1.0 - shown) * side, 0.0));
+    let builder = UiBuilder::new().max_rect(moved).layout(Layout::top_down(Align::Min));
     let mut body_ui = ui.new_child(builder.ui_stack_info(theme::on_fill(fill)));
     if blurred {
         // Di atas gambar tidak ada satu warna latar untuk tepi yang memudar.
@@ -195,29 +192,6 @@ fn queue_view(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, queue: &[Song]) {
     });
 }
 
-/// Satu pilihan di atas panel samping halaman Sedang diputar.
-fn tab(ui: &mut Ui, label: &str, active: bool) -> Response {
-    const HEIGHT: f32 = 34.0;
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.0), theme::strong());
-    let width = galley.size().x + 32.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
-    let lit = response.hovered() || response.has_focus();
-    let painter = ui.painter();
-    let fill = match (active, lit) {
-        (true, _) => theme::veil(40),
-        (false, true) => theme::veil(18),
-        (false, false) => Color32::TRANSPARENT,
-    };
-    painter.rect_filled(rect, HEIGHT / 2.0, fill);
-    if response.has_focus() {
-        painter.rect_stroke(rect, HEIGHT / 2.0, Stroke::new(1.5, theme::strong()), StrokeKind::Inside);
-    }
-    let color = if active || lit { theme::strong() } else { theme::strong().gamma_multiply(0.6) };
-    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
-    response.on_hover_cursor(CursorIcon::PointingHand)
-}
-
 /// Lirik lagu yang diputar, kalau sudah ada dan punya kata-kata.
 pub(crate) fn words<'a>(content: &Content<'a>) -> Option<&'a Found> {
     content.lyrics?.ready()?.as_ref().filter(|found| found.lyrics != Lyrics::Instrumental)
@@ -242,53 +216,50 @@ fn chip_state<T>(on: bool, load: Option<&Load<T>>) -> ChipState {
     }
 }
 
-/// Sakelar terjemahan dan bacaan Latin, di kanan baris tab atau di baris
-/// sendiri kalau tidak muat. `used` tepi kanan tabnya, dan `top` tempat isi
-/// panel kalau sakelarnya tidak ada. Mengembalikan tempat isi panel mulai.
-pub(crate) fn lyrics_switches(
-    ui: &mut Ui,
-    cx: &mut Cx<'_>,
-    content: &Content<'_>,
-    row: Rect,
-    used: f32,
-    top: f32,
-) -> f32 {
-    const GAP: f32 = 8.0;
-    let Some(found) = words(content) else { return top };
-    let settings = content.settings;
-    let language = translate::language_name(&settings.translate_to).unwrap_or("Indonesia");
-    let translation = if settings.translate {
-        "Sembunyikan terjemahan".to_owned()
-    } else {
-        format!("Terjemahkan lirik ke bahasa {language}")
-    };
-    let mut switches = Vec::with_capacity(2);
-    if has_foreign_script(&found.lyrics) {
-        let hint = if settings.latin { "Sembunyikan bacaan Latin" } else { "Tampilkan cara baca dalam huruf Latin" };
-        let state = chip_state(settings.latin, content.latin);
-        switches.push(("Latin", state, hint.to_owned(), Setting::Latin(!settings.latin)));
-    }
-    let state = chip_state(settings.translate, content.translation);
-    switches.push(("Terjemahan", state, translation, Setting::Translate(!settings.translate)));
+/// Sakelar bacaan Latin dan terjemahan yang bisa dipakai untuk satu lirik.
+pub(crate) struct Switches(Vec<(&'static str, ChipState, String, Setting)>);
 
-    let widths: f32 = switches.iter().map(|(label, ..)| widgets::chip_width(ui, label)).sum();
-    let needed = widths + GAP * (switches.len() - 1) as f32;
-    let beside = row.right() - used - 12.0 >= needed;
-    let (area, layout, top) = if beside {
-        switches.reverse();
-        (row, Layout::right_to_left(Align::Center), top)
-    } else {
-        let below = Rect::from_min_size(pos2(row.left(), top - 2.0), vec2(row.width(), 30.0));
-        (below, Layout::left_to_right(Align::Center), below.bottom() + 10.0)
-    };
-    let mut line = ui.new_child(UiBuilder::new().max_rect(area).layout(layout));
-    line.spacing_mut().item_spacing.x = GAP;
-    for (label, state, hint, setting) in switches {
-        if widgets::chip(&mut line, label, state, &hint).clicked() {
-            cx.actions.push(Action::Set(setting));
+impl Switches {
+    const GAP: f32 = 8.0;
+
+    pub fn of(content: &Content<'_>) -> Switches {
+        let Some(found) = words(content) else { return Switches(Vec::new()) };
+        let settings = content.settings;
+        let mut switches = Vec::with_capacity(2);
+        if has_foreign_script(&found.lyrics) {
+            let hint =
+                if settings.latin { "Sembunyikan bacaan Latin" } else { "Tampilkan cara baca dalam huruf Latin" };
+            let state = chip_state(settings.latin, content.latin);
+            switches.push(("Latin", state, hint.to_owned(), Setting::Latin(!settings.latin)));
+        }
+        let hint = if settings.translate {
+            "Sembunyikan terjemahan".to_owned()
+        } else {
+            let language = translate::language_name(&settings.translate_to).unwrap_or("Indonesia");
+            format!("Terjemahkan lirik ke bahasa {language}")
+        };
+        let state = chip_state(settings.translate, content.translation);
+        switches.push(("Terjemahan", state, hint, Setting::Translate(!settings.translate)));
+        Switches(switches)
+    }
+
+    fn width(&self, ui: &Ui) -> f32 {
+        let widths: f32 = self.0.iter().map(|(label, ..)| widgets::chip_width(ui, label)).sum();
+        widths + Switches::GAP * self.0.len().saturating_sub(1) as f32
+    }
+
+    /// Menggambar sakelarnya berjajar di `row`, di ujung kiri atau kanannya.
+    pub fn show(self, ui: &mut Ui, cx: &mut Cx<'_>, row: Rect, side: Align) {
+        let place = side.align_size_within_range(self.width(ui), row.x_range());
+        let area = Rect::from_x_y_ranges(place, row.y_range());
+        let mut line = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
+        line.spacing_mut().item_spacing.x = Switches::GAP;
+        for (label, state, hint, setting) in self.0 {
+            if widgets::chip(&mut line, label, state, &hint).clicked() {
+                cx.actions.push(Action::Set(setting));
+            }
         }
     }
-    top
 }
 
 /// Lirik lagu yang sedang diputar. Liriknya diminta saat pertama kali
@@ -316,13 +287,44 @@ fn lyrics_view(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song,
         Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, .. })) => parts::notice(ui, INSTRUMENTAL, None, false),
         Load::Ready(Some(found)) => {
             let extras = Extras::of(cx, song, found, content);
+            // Barisnya mulai di garis yang sama dengan sakelar di bawahnya.
+            let rest = tools(ui, state, cx, song, found, content).shrink2(vec2(INSET, 0.0));
+            let mut above = ui.new_child(UiBuilder::new().max_rect(rest));
             match &found.lyrics {
-                Lyrics::Plain(lines) => plain_lyrics(ui, cx, song, lines, &extras),
-                Lyrics::Synced(lines) => synced_lyrics(ui, state, cx, song, found, lines, &extras),
+                Lyrics::Plain(lines) => plain_lyrics(&mut above, cx, song, lines, &extras),
+                Lyrics::Synced(lines) => synced_lyrics(&mut above, state, cx, song, found, lines, &extras),
                 Lyrics::Instrumental => {}
             }
         }
     }
+}
+
+/// Alat di bawah lirik: sakelar bacaan Latin dan terjemahan di kiri, dan
+/// penggeser waktunya di kanan. Kalau tidak muat sebaris, sakelarnya naik ke
+/// baris di atasnya. Mengembalikan tempat yang tersisa untuk liriknya.
+fn tools(
+    ui: &mut Ui,
+    state: &mut ViewState,
+    cx: &mut Cx<'_>,
+    song: &Song,
+    found: &Found,
+    content: &Content<'_>,
+) -> Rect {
+    const ROW: f32 = 30.0;
+    let whole = ui.max_rect();
+    // Panah penggesernya lurus dengan tombol untuk membesarkan lirik.
+    let mut row =
+        whole.with_min_y(whole.bottom() - ROW).with_min_x(whole.left() + INSET).with_max_x(whole.right() - 2.0);
+    let switches = Switches::of(content);
+    if let Lyrics::Synced(_) = found.lyrics {
+        let shift = Clock::read(state, cx.player, song).shift;
+        let shifter = small_shifter(ui, state, song, shift, row);
+        if row.left() + switches.width(ui) + 16.0 > shifter {
+            row = row.translate(vec2(0.0, -ROW - 6.0));
+        }
+    }
+    switches.show(ui, cx, row, Align::Min);
+    whole.with_max_y((row.top() - 8.0).max(whole.top()))
 }
 
 /// Kenapa liriknya tidak bisa dimuat.
@@ -505,8 +507,7 @@ pub(crate) fn made_for_longer(player: &Snapshot, lines: &[Line]) -> bool {
     player.duration.zip(lines.last()).is_some_and(|(length, last)| last.at > length + Duration::from_secs(2))
 }
 
-/// Lirik tersinkron, yang barisnya meluncur mengikuti lagu. Di bawahnya ada
-/// penggeser waktunya, kalau liriknya tidak pas dengan lagu.
+/// Lirik tersinkron, yang barisnya meluncur mengikuti lagu.
 fn synced_lyrics(
     ui: &mut Ui,
     state: &mut ViewState,
@@ -516,22 +517,18 @@ fn synced_lyrics(
     lines: &[Line],
     extras: &Extras<'_>,
 ) {
-    const FOOT: f32 = 30.0;
     if made_for_longer(cx.player, lines) {
         let note = "Waktu lirik ini dibuat untuk versi lagu yang lebih panjang, jadi barisnya bisa tidak pas. Geser waktunya dengan tombol di bawah lirik.";
         let text = RichText::new(note).font(theme::regular(13.0)).color(theme::strong().gamma_multiply(0.6));
         ui.add(Label::new(text).wrap());
     }
     extras.show_note(ui, cx);
-    let inside = ui.available_rect_before_wrap().shrink2(vec2(INSET, 0.0));
-    let foot = inside.with_min_y(inside.bottom() - FOOT);
-    let area = inside.with_max_y(foot.top() - 4.0);
-    let clock = Clock::read(state, cx.player, song);
+    let area = ui.available_rect_before_wrap();
     let lane = Lane {
         song,
         lyrics: &found.lyrics,
         extras,
-        clock,
+        clock: Clock::read(state, cx.player, song),
         area,
         playing: cx.player.status == Status::Playing,
         pointing: ui.rect_contains_pointer(area.expand2(vec2(INSET, 0.0))),
@@ -539,8 +536,6 @@ fn synced_lyrics(
     let mut roll = std::mem::take(&mut state.roll);
     roll.show(ui, cx.actions, &lane);
     state.roll = roll;
-
-    small_shifter(ui, state, song, clock.shift, foot);
 }
 
 /// Panjang geseran lirik untuk dibaca, misalnya "0,5".
