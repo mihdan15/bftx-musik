@@ -2467,7 +2467,7 @@ fn made_up_english() -> (Found, Translation) {
         }
     }
     translation.from = "en".to_owned();
-    (Found { lyrics: Lyrics::Synced(lines), source }, translation)
+    (Found { lyrics: Lyrics::Synced(paced(lines)), source }, translation)
 }
 
 #[test]
@@ -3652,6 +3652,8 @@ fn potret() {
     paused_long.duration = Some(Duration::from_secs(4521));
     paused_long.volume = 0.0;
     let mut english = playing(4);
+    // Di tengah barisnya, supaya hurufnya terlihat baru menyala sebagian.
+    english.position = Duration::from_millis(43_300);
     if let Some(song) = &mut english.song {
         song.title = "Evening Wind".to_owned();
     }
