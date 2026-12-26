@@ -5,6 +5,7 @@
 //! lagu, video menjadi kartu lebar, sedikit playlist menjadi ubin lebar, dan
 //! sisanya kartu bersampul.
 
+use bftx_musik_core::images::is_video_picture;
 use bftx_musik_core::model::{Card, Link, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
 use egui::text::LayoutJob;
@@ -209,6 +210,14 @@ pub fn song_list(ui: &mut Ui, cx: &mut Cx<'_>, songs: &[Song], shown: usize, lea
     });
 }
 
+/// Mulai memuat `song` begitu tombol tetikus ditekan di atasnya. Kliknya baru
+/// jadi saat tombol dilepas, sekitar sepersepuluh detik kemudian.
+fn prepare_when_pressed(ui: &Ui, cx: &mut Cx<'_>, response: &Response, song: &Song) {
+    if response.is_pointer_button_down_on() && ui.input(|input| input.pointer.primary_pressed()) {
+        cx.actions.push(Action::Prepare(song.clone()));
+    }
+}
+
 /// Satu baris lagu selebar ruang yang tersisa. Seluruh barisnya bisa diklik.
 /// Klik kanan, atau tombol tiga titik yang muncul saat baris ditunjuk, membuka
 /// menu lagu.
@@ -233,6 +242,7 @@ pub fn song_row(
     if !ui.is_rect_visible(rect) {
         return response;
     }
+    prepare_when_pressed(ui, cx, &response, song);
 
     let lit = response.hovered() || response.has_focus();
     // Latar baris yang ditunjuk muncul dan hilang perlahan.
@@ -562,11 +572,6 @@ impl<'a> CardRef<'a> {
     }
 }
 
-/// Gambar video dari YouTube: melebar, bukan sampul persegi.
-pub fn is_video_picture(url: &str) -> bool {
-    url.starts_with("https://i.ytimg.com/")
-}
-
 /// Cara menggambar sebuah rak.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Look {
@@ -672,6 +677,10 @@ fn card(ui: &mut Ui, cx: &mut Cx<'_>, card: CardRef<'_>, width: f32) -> Picked {
         return Picked::Nothing;
     }
 
+    if let CardRef::Song(song) = card {
+        prepare_when_pressed(ui, cx, &response, song);
+    }
+
     let shape = card.shape();
     let cover = Rect::from_min_size(rect.min + Vec2::splat(INSET), Vec2::splat(side));
     let hovered = response.contains_pointer() || response.has_focus();
@@ -744,6 +753,8 @@ fn video_card(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, width: f32) -> Picked {
     if !ui.is_rect_visible(rect) {
         return Picked::Nothing;
     }
+
+    prepare_when_pressed(ui, cx, &response, song);
 
     let picture = Rect::from_min_size(rect.min + Vec2::splat(INSET), vec2(picture_width, picture_height));
     let hovered = response.contains_pointer() || response.has_focus();

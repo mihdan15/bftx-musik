@@ -36,7 +36,7 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     let window = ui.max_rect();
     let player = content.player;
     let song = player.song.as_ref();
-    let url = song.and_then(|song| song.thumbnail.as_deref());
+    let url = content.cover;
 
     // Latar: sampul kabur, atau warna tema.
     let blurred = content.settings.blurred_backdrop && song.is_some();

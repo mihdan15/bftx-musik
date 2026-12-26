@@ -1,11 +1,14 @@
 //! Klien HTTP bersama untuk seluruh mesin.
 
+mod connect;
+
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ureq::config::IpFamily;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::{ConnectProxyConnector, Connector};
 use ureq::{Agent, Body};
 
 use crate::error::{Error, Result};
@@ -13,6 +16,10 @@ use crate::error::{Error, Result};
 /// User-Agent peramban desktop, dipakai untuk music.youtube.com.
 pub const UA_WEB: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// Sambungan yang menganggur disimpan selama ini untuk dipakai lagi. Bawaan
+/// ureq 15 detik, jadi hampir tiap lagu yang diklik harus menyambung ulang.
+const KEEP_IDLE: Duration = Duration::from_secs(90);
 
 /// Membuat klien HTTP. Klien ini murah untuk disalin dan aman dipakai dari
 /// beberapa utas sekaligus; koneksi yang sudah terbuka dipakai ulang.
@@ -27,22 +34,19 @@ pub fn new_agent() -> Agent {
     // lagi saat menyiapkan rilis publik.
     #[allow(deprecated)]
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::Rustls)
-        .root_certs(root_certs())
-        .unversioned_rustls_crypto_provider(crypto)
-        .build();
 
-    Agent::config_builder()
-        .tls_config(tls)
+    let config = Agent::config_builder()
         .ip_family(ip_family())
         .https_only(true)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
         .timeout_recv_body(Some(Duration::from_secs(60)))
-        .build()
-        .new_agent()
+        .max_idle_age(KEEP_IDLE)
+        .build();
+    let connector =
+        ().chain(ConnectProxyConnector::default()).chain(connect::Dialer::default()).chain(connect::Tls::new(crypto));
+    Agent::with_parts(config, connector, DefaultResolver::default())
 }
 
 /// Isi jawaban, paling besar `max` byte. `who` nama servernya, untuk pesan
@@ -90,11 +94,6 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
-}
-
-/// Pemeriksa sertifikat: milik sistem operasi, kecuali di Android.
-fn root_certs() -> RootCerts {
-    if cfg!(target_os = "android") { RootCerts::WebPki } else { RootCerts::PlatformVerifier }
 }
 
 /// Di Android hanya IPv4. Alamat audio dari YouTube terikat ke alamat IP

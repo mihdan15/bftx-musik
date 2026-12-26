@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use bftx_musik_core::decode::{AudioSource, DecodeReport};
 use bftx_musik_core::lyrics::{Found, Lyrics, Source};
-use bftx_musik_core::model::{Card, Link, Page, ResolveSource, Resolved, SearchKind, Shelf, Song, Target, is_video_id};
+use bftx_musik_core::model::{
+    Card, HomeMusic, Link, Page, ResolveSource, Resolved, SearchKind, Shelf, Song, Target, is_video_id,
+};
 use bftx_musik_core::output::Output;
 use bftx_musik_core::translate::{self, language_name};
 use bftx_musik_core::update;
@@ -21,7 +23,7 @@ Pemakaian: bftx-musik-cli <perintah> [pilihan] <lagu>
 
 Perintah:
   cari <kata kunci>           Cari lagu, album, penyanyi, atau playlist di YouTube Music
-  beranda                     Tampilkan rak-rak beranda
+  beranda [lokal]             Tampilkan rak-rak beranda, internasional atau lokal
   jelajah [suasana]           Tampilkan halaman jelajah, atau satu suasana atau jenis musiknya
   buka <ID halaman>           Buka halaman album, playlist, atau penyanyi
   alamat <lagu>               Tampilkan format audio yang dipilih untuk sebuah lagu
@@ -313,12 +315,14 @@ fn search_songs(engine: &Engine, query: &str, options: &Options) -> Outcome {
 }
 
 fn home(options: &Options) -> Outcome {
-    if !options.words.is_empty() {
-        return Err("beranda tidak butuh kata kunci".into());
-    }
+    let music = match options.words.join(" ").as_str() {
+        "" => HomeMusic::World,
+        "lokal" => HomeMusic::Local,
+        _ => return Err("beranda hanya bisa ditambah kata \"lokal\"".into()),
+    };
     let engine = Engine::new();
     let started = Instant::now();
-    let shelves = engine.home()?;
+    let shelves = engine.home(music)?;
     let took = started.elapsed();
 
     if options.json {
@@ -460,6 +464,7 @@ fn hls_check(options: &Options) -> Outcome {
     };
     let started = Instant::now();
     let (source, progress) = engine.open_hls(manifest, &resolved.user_agent)?;
+    progress.take_all();
     let stated = source.duration().map_or(0.0, |duration| duration.as_secs_f64());
     println!(
         "HLS    : {} segmen, {} menurut daftar, siap dalam {} ms",
@@ -469,7 +474,8 @@ fn hls_check(options: &Options) -> Outcome {
     );
     // Lompat maju ke tengah lagu lalu mundur ke detik 10, dengan sumber kedua
     // supaya dekode seluruh lagu di bawah tetap dari awal.
-    let (mut probe, _) = engine.open_hls(manifest, &resolved.user_agent)?;
+    let (mut probe, whole) = engine.open_hls(manifest, &resolved.user_agent)?;
+    whole.take_all();
     let middle = Duration::from_secs_f64(stated / 2.0);
     let rate = f64::from(rodio::Source::sample_rate(&probe).get()) * f64::from(rodio::Source::channels(&probe).get());
     let mut jumps = Vec::new();
@@ -631,6 +637,7 @@ fn check(options: &Options) -> Outcome {
         let opened = Instant::now();
         let (source, progress) = engine.open_audio(&resolved)?;
         let ready = opened.elapsed();
+        progress.take_all();
         let report = source.measure();
         let took = opened.elapsed();
         if !options.json {
@@ -664,6 +671,7 @@ fn play(options: &Options) -> Outcome {
 
     let opened = Instant::now();
     let (source, progress) = engine.open_audio(&resolved)?;
+    progress.take_all();
     // Dibulatkan, supaya sama dengan durasi yang ditampilkan YouTube.
     let total = source.duration().map(|total| total.as_secs_f64().round() as u64);
     let mut output = Output::open()?;

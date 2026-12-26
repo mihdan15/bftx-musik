@@ -44,6 +44,10 @@ pub fn unfolded(
 /// Mencatat ukuran jendela besar, dan dibesarkan atau tidaknya. Benar kalau
 /// catatannya berubah.
 pub fn note(settings: &mut Settings, window: &ViewportInfo) -> bool {
+    // Aplikasinya tidak dibuka lagi memenuhi layar.
+    if window.fullscreen == Some(true) {
+        return false;
+    }
     // Jendela yang dikecilkan ke bilah tugas selalu disebut tidak dibesarkan.
     // Yang diingat keadaannya sebelum itu.
     let Some(maximized) = window.maximized.filter(|_| window.minimized != Some(true)) else { return false };
@@ -180,6 +184,18 @@ mod tests {
         assert!(!settings.maximized);
         // Sesaat setelah mini player ditutup jendelanya masih kecil.
         assert!(!note(&mut settings, &window(false, false, Rect::from_min_size(area.min, MINI))));
+    }
+
+    #[test]
+    fn a_full_screen_is_not_remembered() {
+        let area = Rect::from_min_size(pos2(80.0, 40.0), vec2(1180.0, 760.0));
+        let mut settings = Settings::default();
+        note(&mut settings, &window(true, false, LAPTOP));
+        let before = settings.clone();
+        let full = ViewportInfo { fullscreen: Some(true), ..window(false, false, SECOND) };
+        assert!(!note(&mut settings, &full));
+        assert_eq!(settings, before, "dibuka lagi seperti sebelum memenuhi layar");
+        assert!(note(&mut settings, &window(false, false, area)));
     }
 
     #[test]

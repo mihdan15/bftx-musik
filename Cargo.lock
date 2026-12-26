@@ -474,10 +474,12 @@ dependencies = [
  "ring",
  "rodio",
  "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "symphonia",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4268,12 +4270,10 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots",
 ]
 
 [[package]]

@@ -121,6 +121,16 @@ pub struct Shelf {
     pub cards: Vec<Card>,
 }
 
+/// Musik yang didahulukan di beranda selama belum ada akun.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HomeMusic {
+    /// Lagu, playlist, dan penyanyi dari luar negeri.
+    #[default]
+    World,
+    /// Yang sedang ramai di negara pendengarnya, menurut letak jaringannya.
+    Local,
+}
+
 /// Satu suasana atau jenis musik di halaman jelajah, misalnya "Santai" atau
 /// "Dangdut".
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

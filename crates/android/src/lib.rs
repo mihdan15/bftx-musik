@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use bftx_musik_core::account::Session;
-use bftx_musik_core::model::SearchKind;
+use bftx_musik_core::model::{HomeMusic, SearchKind};
 use bftx_musik_core::{Engine, Error, palette, translate, update};
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
@@ -52,7 +52,10 @@ fn dispatch(method: &str, args: &str) -> Answer {
     let engine = engine();
     match method {
         "ua" => Ok(json!(bftx_musik_core::innertube::UA_VISIONOS)),
-        "home" => engine.home().map(|shelves| json!(shelves.iter().map(dto::shelf).collect::<Vec<_>>())).map_err(error),
+        "home" => engine
+            .home(HomeMusic::Local)
+            .map(|shelves| json!(shelves.iter().map(dto::shelf).collect::<Vec<_>>()))
+            .map_err(error),
         "search_songs" => {
             let query = text(&args, "query")?;
             engine.search_songs(&query).map(|songs| dto::songs(&songs)).map_err(error)

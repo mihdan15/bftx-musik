@@ -80,6 +80,12 @@ impl Queue {
         self.index + 1 >= self.songs.len()
     }
 
+    /// Lagu yang diputar sesudah lagu sekarang. Sesudah lagu terakhir, itu
+    /// lagu pertama kalau `wrap`.
+    pub fn upcoming(&self, wrap: bool) -> Option<&Song> {
+        self.songs.get(self.index + 1).or_else(|| self.songs.first().filter(|_| wrap))
+    }
+
     /// Mengganti isi antrean dan menjadikan lagu ke-`index` lagu yang sedang
     /// diputar. Selama antrean diacak, lagu itu ditaruh paling depan dan
     /// sisanya diacak. Kalau `index` di luar daftar, tidak ada yang berubah.

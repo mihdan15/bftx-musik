@@ -3,7 +3,12 @@
 //!
 //! Antarmuka tidak pernah menunggu jaringan atau perangkat suara. Ia mengirim
 //! perintah lewat [`Player`] dan membaca [`Snapshot`].
+//!
+//! Lagu berikutnya dimuat selagi lagu sekarang diputar, jadi pergantian lagu
+//! tidak menunggu jaringan. Yang diunduh lebih dulu hanya awal lagunya.
 
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -28,6 +33,18 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 /// Tombol "sebelumnya" mengulang lagu dari awal kalau lagu sudah berjalan
 /// lebih lama dari ini.
 const RESTART_AFTER: Duration = Duration::from_secs(3);
+/// Lagu yang gagal dimuat karena jaringan dicoba lagi, seluruhnya paling banyak
+/// sekian kali. Percobaan baru tidak dimulai setelah [`LOAD_WITHIN`].
+const LOAD_TRIES: u32 = 3;
+const LOAD_WITHIN: Duration = Duration::from_secs(20);
+/// Jeda sebelum mencoba lagi, berlipat dua tiap kali.
+const LOAD_PAUSE: Duration = Duration::from_millis(400);
+/// Lagu berikutnya disiapkan setelah lagu sekarang selesai diunduh, atau
+/// setelah diputar selama ini.
+const PREPARE_AFTER: Duration = Duration::from_secs(15);
+/// Lagu yang disiapkan lebih dari sejam lalu dimuat ulang. Alamat audio hanya
+/// berlaku beberapa jam.
+const PREPARED_LASTS: Duration = Duration::from_secs(3600);
 /// Volume saat aplikasi pertama dibuka.
 pub const DEFAULT_VOLUME: f32 = 0.7;
 /// Nama utas pengendali. Kalau utas ini berhenti, pemutar tidak menjalankan
@@ -161,6 +178,7 @@ pub enum Change {
 
 enum Command {
     Play { queue: Vec<Song>, index: usize },
+    Prepare(Song),
     TogglePause,
     Seek(Duration),
     SetVolume(f32),
@@ -183,10 +201,9 @@ enum Command {
 
 enum Message {
     Command(Command),
-    /// Hasil kerja utas pemuat. `generation` menandai permintaan mana yang
-    /// dijawabnya.
+    /// Hasil kerja utas pemuat untuk [`Job`] nomor `number`.
     Loaded {
-        generation: u64,
+        number: u64,
         outcome: Result<Loaded>,
     },
     /// Lagu serupa untuk lagu `for_id`, dari utas pencari.
@@ -194,6 +211,46 @@ enum Message {
         for_id: String,
         outcome: Result<Vec<Song>>,
     },
+}
+
+/// Lagu yang sedang dimuat di utas lain.
+struct Job {
+    number: u64,
+    id: String,
+    /// Hasilnya tidak ditunggu lagi, jadi tidak perlu dicoba ulang.
+    dropped: Arc<AtomicBool>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Lagu yang disiapkan sebelum diputar.
+enum Prepared {
+    Loading(Job),
+    Ready {
+        id: String,
+        loaded: Loaded,
+        since: Instant,
+    },
+    /// Gagal disiapkan. Tidak dicoba lagi sampai lagunya benar-benar diputar.
+    Failed(String),
+}
+
+impl Prepared {
+    fn id(&self) -> &str {
+        match self {
+            Prepared::Loading(job) => &job.id,
+            Prepared::Ready { id, .. } | Prepared::Failed(id) => id,
+        }
+    }
+
+    /// Lagu `id` sedang atau sudah dimuat.
+    fn holds(&self, id: &str) -> bool {
+        self.id() == id && !matches!(self, Prepared::Failed(_))
+    }
 }
 
 /// Pegangan ke pemutar. Semua fungsinya langsung kembali; pekerjaannya
@@ -244,7 +301,10 @@ impl Player {
                 on_change: Box::new(on_change),
                 announced: Instant::now(),
                 owed: false,
-                generation: 0,
+                jobs: 0,
+                job: None,
+                next: None,
+                pressed: None,
                 output: None,
                 queue: Queue::new(seed),
                 shown: Arc::new(Vec::new()),
@@ -283,6 +343,13 @@ impl Player {
     /// sesudahnya menyusul otomatis.
     pub fn play(&self, queue: Vec<Song>, index: usize) {
         self.send(Command::Play { queue, index });
+    }
+
+    /// Mulai memuat `song` tanpa memutarnya, misalnya selagi tombol tetikus
+    /// masih ditekan di lagu itu. Kalau lagu itu kemudian diputar, muatannya
+    /// dipakai. Hanya lagu terakhir yang disiapkan begini yang disimpan.
+    pub fn prepare(&self, song: Song) {
+        self.send(Command::Prepare(song));
     }
 
     /// Menjeda atau melanjutkan. Saat pemutar diam, lagu terakhir diputar
@@ -397,6 +464,26 @@ fn answered<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     guard::catch(work).unwrap_or_else(|| Err(Error::Decode("pemuatnya berhenti mendadak".to_owned())))
 }
 
+/// Hasil `load`, yang diulang kalau gagalnya karena jaringan dan hasilnya
+/// masih ditunggu.
+fn patiently<T>(load: impl Fn() -> Result<T>, wanted: impl Fn() -> bool) -> Result<T> {
+    let started = Instant::now();
+    let mut pause = LOAD_PAUSE;
+    for _ in 1..LOAD_TRIES {
+        match load() {
+            Err(err) if err.may_pass() && started.elapsed() < LOAD_WITHIN => {
+                thread::sleep(pause);
+                if !wanted() {
+                    return Err(err);
+                }
+            }
+            outcome => return outcome,
+        }
+        pause *= 2;
+    }
+    load()
+}
+
 fn lock(shared: &Mutex<Snapshot>) -> MutexGuard<'_, Snapshot> {
     shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -423,9 +510,15 @@ struct Controller {
     announced: Instant,
     /// Posisi lagu atau unduhannya berubah tapi belum dikabarkan.
     owed: bool,
-    /// Nomor permintaan muat terakhir. Hasil dengan nomor lain sudah basi.
-    generation: u64,
-    /// Perangkat suara. Dibuka saat lagu pertama siap, dan tidak pernah
+    /// Nomor muatan terakhir.
+    jobs: u64,
+    /// Lagu yang diputar begitu selesai dimuat.
+    job: Option<Job>,
+    /// Lagu berikutnya.
+    next: Option<Prepared>,
+    /// Lagu yang disiapkan lewat [`Player::prepare`].
+    pressed: Option<Prepared>,
+    /// Perangkat suara. Dibuka selagi lagu pertama dimuat, dan tidak pernah
     /// berpindah utas.
     output: Option<Output>,
     queue: Queue,
@@ -488,7 +581,7 @@ impl Controller {
             match message {
                 Some(Message::Command(Command::Shutdown)) => break,
                 Some(Message::Command(command)) => self.handle(command),
-                Some(Message::Loaded { generation, outcome }) => self.loaded(generation, outcome),
+                Some(Message::Loaded { number, outcome }) => self.loaded(number, outcome),
                 Some(Message::More { for_id, outcome }) => self.extended(&for_id, outcome),
                 None => {}
             }
@@ -519,6 +612,7 @@ impl Controller {
                     self.start_current();
                 }
             }
+            Command::Prepare(song) => self.press(song),
             Command::TogglePause => match self.status {
                 Status::Playing => {
                     if let Some(output) = &self.output {
@@ -655,41 +749,122 @@ impl Controller {
         self.ended_at = None;
         self.maybe_extend();
 
-        self.generation += 1;
-        let generation = self.generation;
-        let loader = Arc::clone(&self.loader);
-        let messages = self.messages.clone();
-        let spawned = thread::Builder::new().name("bftx-musik-muat".to_owned()).spawn(move || {
-            let outcome = answered(|| loader(&song));
-            let _ = messages.send(Message::Loaded { generation, outcome });
-        });
-        if let Err(err) = spawned {
-            self.fail(TroubleKind::Load, err.to_string());
+        let prepared = [self.pressed.take(), self.next.take()];
+        match prepared.into_iter().flatten().find(|prepared| prepared.id() == song.video_id) {
+            Some(Prepared::Ready { loaded, since, .. })
+                if since.elapsed() < PREPARED_LASTS
+                    && loaded.progress.as_ref().is_none_or(|progress| progress.error().is_none()) =>
+            {
+                return self.begin(loaded);
+            }
+            Some(Prepared::Loading(job)) => self.job = Some(job),
+            _ => match self.load(song) {
+                Ok(job) => self.job = Some(job),
+                Err(err) => return self.fail(TroubleKind::Load, err.to_string()),
+            },
+        }
+        // Membuka perangkat suara makan waktu sekitar 150 milidetik. Kalau
+        // gagal, dicoba lagi saat lagunya siap.
+        let _ = self.open_output();
+    }
+
+    /// Memuat `song` di utas lain. Hasilnya datang sebagai
+    /// [`Message::Loaded`].
+    fn load(&mut self, song: Song) -> io::Result<Job> {
+        self.jobs += 1;
+        let job = Job { number: self.jobs, id: song.video_id.clone(), dropped: Arc::default() };
+        let (number, dropped) = (job.number, Arc::clone(&job.dropped));
+        let (loader, messages) = (Arc::clone(&self.loader), self.messages.clone());
+        thread::Builder::new().name("bftx-musik-muat".to_owned()).spawn(move || {
+            let outcome = patiently(|| answered(|| loader(&song)), || !dropped.load(Ordering::Relaxed));
+            let _ = messages.send(Message::Loaded { number, outcome });
+        })?;
+        Ok(job)
+    }
+
+    /// Mulai menyiapkan `song` tanpa memutarnya.
+    fn prepared(&mut self, song: Song) -> Prepared {
+        let id = song.video_id.clone();
+        self.load(song).map_or(Prepared::Failed(id), Prepared::Loading)
+    }
+
+    /// Menyiapkan `song`, kecuali kalau sudah disiapkan atau sedang diputar.
+    fn press(&mut self, song: Song) {
+        let playing =
+            self.status != Status::Idle && self.queue.current().is_some_and(|now| now.video_id == song.video_id);
+        let held = [&self.pressed, &self.next].into_iter().flatten().any(|prepared| prepared.holds(&song.video_id));
+        if !playing && !held {
+            self.pressed = Some(self.prepared(song));
         }
     }
 
-    fn loaded(&mut self, generation: u64, outcome: Result<Loaded>) {
-        // Pengguna sudah memilih lagu lain. Hasil ini dibuang; unduhannya
-        // berhenti sendiri saat sumbernya dilepas.
-        if generation != self.generation || self.status != Status::Loading {
+    /// Menyiapkan lagu sesudah lagu yang sedang diputar, begitu lagu sekarang
+    /// tidak butuh jaringan lagi.
+    fn prepare_next(&mut self) {
+        if self.status != Status::Playing || self.stop_after_current {
             return;
         }
-        let loaded = match outcome {
-            Ok(loaded) => loaded,
-            Err(err) => return self.fail(TroubleKind::Load, err.to_string()),
+        let next = match self.repeat {
+            Repeat::One => self.queue.current(),
+            repeat => self.queue.upcoming(repeat == Repeat::All),
         };
-        if self.output.is_none() {
-            match Output::open() {
-                Ok(output) => {
-                    output.set_equalizer(self.equalizer);
-                    self.output = Some(output);
-                }
-                Err(err) => return self.fail(TroubleKind::Device, err.to_string()),
+        let Some(next) = next else { return };
+        if self.next.as_ref().is_some_and(|prepared| prepared.id() == next.video_id) {
+            return;
+        }
+        let downloaded =
+            self.progress.as_ref().is_none_or(|progress| progress.downloaded_bytes() >= progress.total_bytes());
+        if downloaded || self.position() >= PREPARE_AFTER {
+            let next = next.clone();
+            self.next = Some(self.prepared(next));
+        }
+    }
+
+    fn loaded(&mut self, number: u64, outcome: Result<Loaded>) {
+        if self.job.as_ref().is_some_and(|job| job.number == number) {
+            self.job = None;
+            return match outcome {
+                Ok(loaded) => self.begin(loaded),
+                Err(err) => self.fail(TroubleKind::Load, err.to_string()),
+            };
+        }
+        for slot in [&mut self.pressed, &mut self.next] {
+            if let Some(Prepared::Loading(job)) = slot
+                && job.number == number
+            {
+                let id = job.id.clone();
+                *slot = Some(match outcome {
+                    Ok(loaded) => Prepared::Ready { id, loaded, since: Instant::now() },
+                    Err(_) => Prepared::Failed(id),
+                });
+                return;
             }
+        }
+        // Pengguna sudah memilih lagu lain. Hasil ini dibuang; unduhannya
+        // berhenti sendiri saat sumbernya dilepas.
+    }
+
+    /// Membuka perangkat suara, kalau belum.
+    fn open_output(&mut self) -> Result<()> {
+        if self.output.is_none() {
+            let output = Output::open()?;
+            output.set_equalizer(self.equalizer);
+            self.output = Some(output);
+        }
+        Ok(())
+    }
+
+    /// Memutar lagu yang sudah dimuat.
+    fn begin(&mut self, loaded: Loaded) {
+        if let Err(err) = self.open_output() {
+            return self.fail(TroubleKind::Device, err.to_string());
         }
         self.loudness_db = loaded.loudness_db;
         self.apply_volume();
         if let Some(output) = &mut self.output {
+            if let Some(progress) = &loaded.progress {
+                progress.take_all();
+            }
             output.play(loaded.source);
             self.progress = loaded.progress;
             self.status = Status::Playing;
@@ -737,7 +912,7 @@ impl Controller {
             && self.seek.is_none()
             && self.output.as_ref().is_some_and(Output::is_finished);
         if !finished {
-            return;
+            return self.prepare_next();
         }
 
         let download_error = self.progress.as_ref().and_then(Progress::error);
@@ -847,6 +1022,8 @@ impl Controller {
         let at = self.position();
         self.reloaded = Some(id.clone());
         self.resume = Some((id, at));
+        // Lagu berikutnya yang sudah disiapkan bisa kena potongan yang sama.
+        self.next = None;
         self.start_current();
         true
     }
@@ -862,6 +1039,7 @@ impl Controller {
 
     /// Menghentikan lagu yang sedang berjalan, kalau ada.
     fn halt(&mut self) {
+        self.job = None;
         // Unduhan dibatalkan sebelum pemutaran dihentikan, supaya utas suara
         // yang sedang menunggu data langsung terbebas.
         if let Some(progress) = self.progress.take() {
@@ -945,6 +1123,42 @@ mod tests {
     fn a_panicking_loader_still_answers() {
         assert_eq!(answered(|| Ok(7)).unwrap(), 7);
         assert!(matches!(answered(|| -> Result<u32> { panic!("dibuat panik") }), Err(Error::Decode(_))));
+    }
+
+    #[test]
+    fn network_failures_are_tried_again() {
+        let tries = std::cell::Cell::new(0);
+        let load = |outcomes: fn(u32) -> Result<u32>| {
+            tries.set(0);
+            patiently(
+                || {
+                    tries.set(tries.get() + 1);
+                    outcomes(tries.get())
+                },
+                || true,
+            )
+        };
+        let lost = || Error::Network("putus".to_owned());
+        assert_eq!(
+            load(|count| if count < 3 { Err(Error::Network("putus".to_owned())) } else { Ok(count) }).unwrap(),
+            3
+        );
+        assert!(load(|_| Err(Error::Network("putus".to_owned()))).is_err());
+        assert_eq!(tries.get(), LOAD_TRIES);
+        // Lagu yang memang tidak bisa diputar tidak dicoba lagi.
+        assert!(load(|_| Err(Error::NoAudioFormat)).is_err());
+        assert_eq!(tries.get(), 1);
+        // Begitu juga lagu yang sudah ditinggalkan.
+        tries.set(0);
+        let dropped = patiently(
+            || {
+                tries.set(tries.get() + 1);
+                Err::<(), _>(lost())
+            },
+            || false,
+        );
+        assert!(dropped.is_err());
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]

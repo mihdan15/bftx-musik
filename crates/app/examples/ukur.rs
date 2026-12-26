@@ -3,12 +3,13 @@
 //! Program ini membuka jendela aplikasi yang sebenarnya di luar layar, tanpa
 //! fokus dan tanpa tombol di bilah tugas, dengan folder data sementara dan
 //! volume 0. Yang diukur: lama membuka sampai berandanya tampil, lalu memori,
-//! CPU, dan jumlah bingkai yang digambar di empat keadaan, yaitu beranda yang
-//! diam, beranda selama lagu berjalan, halaman Sedang diputar, dan jendela
-//! yang tersembunyi di baki. Semuanya selesai dalam kira-kira satu menit.
+//! CPU, dan jumlah bingkai yang digambar di lima keadaan, yaitu beranda yang
+//! diam, beranda selama lagu berjalan, halaman Sedang diputar, layar lirik,
+//! dan jendela yang tersembunyi di baki. Semuanya selesai dalam kira-kira
+//! satu menit. Lagunya lagu pertama di beranda.
 //!
 //! ```text
-//! cargo run --release -p bftx-musik-app --example ukur -- <kata kunci lagu>
+//! cargo run --release -p bftx-musik-app --example ukur
 //! ```
 //!
 //! Memori yang dicetak pertama sama dengan kolom Memory di Task Manager.
@@ -32,18 +33,16 @@ fn main() -> ExitCode {
 mod windows_check {
     use std::mem::size_of;
     use std::process::ExitCode;
-    use std::sync::mpsc::{self, Receiver, Sender};
-    use std::thread;
+    use std::sync::mpsc::{self, Sender};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use bftx_musik_app::App;
     use bftx_musik_app::store::{Settings, Store};
     use bftx_musik_app::view::{Load, Route};
     use bftx_musik_app::window::{self, Frame, Program};
-    use bftx_musik_core::Engine;
-    use bftx_musik_core::model::Song;
+    use bftx_musik_core::model::{Card, Song};
     use bftx_musik_core::player::Status;
-    use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
@@ -138,16 +137,15 @@ mod windows_check {
     enum Stage {
         Opening,
         Idle,
-        Fetching,
         HomePlaying,
         PagePlaying,
+        LyricsPlaying,
         Hidden,
         Back,
     }
 
     struct Probe {
         app: App,
-        query: String,
         stage: Stage,
         /// Sejak kapan keadaannya siap diukur, dan catatan awalnya.
         settled: Option<Instant>,
@@ -159,7 +157,6 @@ mod windows_check {
         first_frame: Option<Duration>,
         home_loaded: Option<Duration>,
         clicks: Vec<Event>,
-        songs: Option<Receiver<Result<Vec<Song>, String>>>,
         lines: Vec<String>,
         done: bool,
         outcome: Sender<Result<Vec<String>, String>>,
@@ -255,20 +252,15 @@ mod windows_check {
                 }
                 Stage::Idle => {
                     if self.measure("Beranda diam", true) {
-                        let query = self.query.clone();
-                        let (sender, songs) = mpsc::channel();
-                        thread::spawn(move || {
-                            let _ = sender.send(Engine::new().search_songs(&query).map_err(|err| err.to_string()));
-                        });
-                        self.songs = Some(songs);
-                        self.go(Stage::Fetching);
-                    }
-                }
-                Stage::Fetching => {
-                    if let Some(answer) = self.songs.as_ref().and_then(|songs| songs.try_recv().ok()) {
-                        let songs = answer.map_err(|err| format!("pencarian gagal: {err}"))?;
+                        let shelves = self.app.home().ready().map(Vec::as_slice).unwrap_or_default();
+                        let song = |card: &Card| match card {
+                            Card::Song(song) => Some(song.clone()),
+                            Card::Link(_) => None,
+                        };
+                        let songs: Vec<Song> =
+                            shelves.iter().flat_map(|shelf| &shelf.cards).filter_map(song).take(20).collect();
                         if songs.is_empty() {
-                            return Err("pencarian tidak menemukan lagu".to_owned());
+                            return Err("tidak ada lagu di beranda".to_owned());
                         }
                         self.app.player().set_volume(0.0);
                         self.app.player().play(songs, 0);
@@ -289,6 +281,18 @@ mod windows_check {
                         return Err("halaman Sedang diputar tidak terbuka".to_owned());
                     }
                     if self.measure("Sedang diputar", playing && there) {
+                        let (key, modifiers) = (Key::L, Modifiers::COMMAND);
+                        self.clicks =
+                            vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+                        self.go(Stage::LyricsPlaying);
+                    }
+                }
+                Stage::LyricsPlaying => {
+                    let there = self.app.shows_lyrics();
+                    if !there && self.entered.elapsed() > Duration::from_secs(5) {
+                        return Err("layar lirik tidak terbuka".to_owned());
+                    }
+                    if self.measure("Layar lirik", playing && there) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         self.go(Stage::Hidden);
                     }
@@ -349,12 +353,6 @@ mod windows_check {
     }
 
     pub fn main() -> ExitCode {
-        let query = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
-        if query.trim().is_empty() {
-            eprintln!("Pemakaian: cargo run --release -p bftx-musik-app --example ukur -- <kata kunci lagu>");
-            return ExitCode::from(2);
-        }
-
         // Folder data sementara dengan volume 0, supaya pengaturan dan koleksi
         // pengguna tidak tersentuh dan tidak ada suara.
         let folder = std::env::temp_dir().join(format!("bftx-musik-ukur-{}", std::process::id()));
@@ -364,7 +362,7 @@ mod windows_check {
             eprintln!("Folder data sementara tidak bisa ditulis: {err}");
             return ExitCode::FAILURE;
         }
-        let outcome = check(query, store);
+        let outcome = check(store);
         let _ = std::fs::remove_dir_all(&folder);
         match outcome {
             Ok(lines) => {
@@ -380,7 +378,7 @@ mod windows_check {
         }
     }
 
-    fn check(query: String, store: Store) -> Result<Vec<String>, String> {
+    fn check(store: Store) -> Result<Vec<String>, String> {
         let mut options = bftx_musik_app::options_for(&store);
         // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
         options.viewport = options.viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
@@ -390,7 +388,6 @@ mod windows_check {
             app.player().set_volume(0.0);
             Box::new(Probe {
                 app,
-                query,
                 stage: Stage::Opening,
                 settled: None,
                 first: None,
@@ -401,7 +398,6 @@ mod windows_check {
                 first_frame: None,
                 home_loaded: None,
                 clicks: Vec::new(),
-                songs: None,
                 lines: Vec::new(),
                 done: false,
                 outcome,

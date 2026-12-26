@@ -36,8 +36,10 @@ use crate::account::{ORIGIN, Session};
 use crate::error::{Error, Result};
 use crate::http::{self, UA_WEB};
 use crate::model::{
-    Account, AccountLibrary, Explore, Link, Mood, Page, Resolved, SearchKind, Shelf, Song, Target, is_video_id,
+    Account, AccountLibrary, Explore, HomeMusic, Link, Mood, Page, Resolved, SearchKind, Shelf, Song, Target,
+    is_video_id,
 };
+use crate::recording;
 
 pub use browse::{parse_feed, parse_moods, parse_page};
 pub use library::{library_continuation, parse_account, parse_library_links, parse_library_songs};
@@ -55,6 +57,9 @@ const CLOCK_SLACK: i64 = 30;
 /// Jeda sebelum sesi yang tidak dikenali ditanyakan lagi. Kalau pertanyaan
 /// yang terakhir pun dijawab sama, sesinya dianggap berakhir.
 const CONFIRM_WAITS: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(4)];
+
+/// Batas menunggu YouTube mulai menjawab. Biasanya kurang dari sedetik.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
 /// Saringan "Lagu" pada pencarian YouTube Music.
 const FILTER_SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
@@ -85,11 +90,22 @@ const BROWSE_HISTORY: &str = "FEmusic_history";
 const MAX_LIBRARY_PAGES: usize = 8;
 
 /// Paling banyak rak di beranda.
-const MAX_HOME_SHELVES: usize = 10;
-/// Umpan beranda tidak dilanjutkan lagi kalau raknya sudah sebanyak ini.
+const MAX_HOME_SHELVES: usize = 12;
+/// Umpan beranda tanpa akun tidak dilanjutkan lagi kalau raknya sudah sebanyak
+/// ini.
 const ENOUGH_FEED_SHELVES: usize = 5;
-/// Paling banyak lanjutan umpan beranda yang diminta.
-const MAX_FEED_CONTINUATIONS: usize = 2;
+/// Paling banyak lanjutan umpan beranda yang diminta. Tiap lanjutan berisi
+/// sekitar tiga rak.
+const MAX_FEED_CONTINUATIONS: usize = 4;
+
+/// Playlist "Pop Certified" susunan YouTube Music, sumber lagu di beranda yang
+/// mendahulukan musik luar negeri.
+const WORLD_SONGS: &str = "VLRDCLAK5uy_lBNUteBRencHzKelu5iDHwLF6mYqjL-JU";
+const WORLD_SONGS_TITLE: &str = "Lagu internasional";
+/// Negara asal tangga lagu di beranda itu, dan namanya. Tangga lagu seluruh
+/// dunia tidak dipakai: isinya hampir semua dari India, yang penonton
+/// YouTube-nya paling banyak.
+const WORLD_CHARTS: (&str, &str) = ("US", "Amerika Serikat");
 
 const VISIONOS_NAME: &str = "VISIONOS";
 const VISIONOS_NAME_ID: &str = "101";
@@ -105,8 +121,9 @@ pub struct Client {
     agent: Agent,
     hl: String,
     gl: String,
-    /// Pengenal pengunjung anonim dari YouTube. Diisi oleh jawaban pertama
-    /// `player` dan dipakai ulang selama aplikasi berjalan.
+    /// Pengenal pengunjung anonim dari YouTube, untuk meminta alamat audio.
+    /// Diminta sekali lewat [`Client::greet`] dan dipakai ulang selama
+    /// aplikasi berjalan.
     visitor: Mutex<Option<String>>,
     /// Sesi akun Google, kalau pengguna sudah masuk.
     session: RwLock<Option<Held>>,
@@ -120,9 +137,10 @@ pub struct Client {
     /// Kuki sesinya diperbarui YouTube sejak terakhir ditanya lewat
     /// [`Client::take_refreshed`].
     refreshed: AtomicBool,
-    /// Alamat API YouTube Music, dan jeda pemeriksaan sesi. Hanya berbeda di
-    /// pengujian.
+    /// Alamat API YouTube Music dan YouTube, dan jeda pemeriksaan sesi. Hanya
+    /// berbeda di pengujian.
     music_api: String,
+    youtube_api: String,
     confirm_waits: [Duration; 2],
 }
 
@@ -182,6 +200,7 @@ impl Client {
             doubted: AtomicBool::new(false),
             refreshed: AtomicBool::new(false),
             music_api: MUSIC_API.to_owned(),
+            youtube_api: YOUTUBE_API.to_owned(),
             confirm_waits: CONFIRM_WAITS,
         }
     }
@@ -369,33 +388,88 @@ impl Client {
         Ok(parse_search_links(&answer, kind))
     }
 
-    /// Rak-rak beranda YouTube Music untuk pengunjung tanpa akun.
+    /// Rak-rak beranda, paling banyak dua belas.
     ///
-    /// Umpan beranda tanpa akun hanya berisi beberapa rak, jadi halaman
-    /// jelajah dan tangga lagu ikut diminta, bersamaan. Rak dari ketiganya
-    /// diambil bergiliran sampai paling banyak sepuluh. Sumber yang gagal
-    /// dilewati. Galat hanya dikembalikan kalau tidak ada rak sama sekali.
-    pub fn home(&self) -> Result<Vec<Shelf>> {
-        let sources = thread::scope(|scope| {
-            let explore = scope.spawn(|| self.feed(BROWSE_EXPLORE));
-            let charts = scope.spawn(|| self.feed(BROWSE_CHARTS));
-            let feed = self.home_feed();
-            [feed, joined(explore), joined(charts)]
-        });
-
-        let mut failure = None;
-        let mut found = Vec::new();
-        for source in sources {
-            match source {
-                Ok(shelves) => found.push(shelves),
-                Err(err) => failure = failure.or(Some(err)),
+    /// Dengan akun, isinya umpan akun itu. Umpan yang masih pendek, misalnya
+    /// punya akun baru, dilengkapi seperti beranda tanpa akun.
+    ///
+    /// Tanpa akun, YouTube Music menyusun umpannya menurut letak jaringan
+    /// pendengarnya. Negara yang dikirim aplikasi tidak dipakai, kecuali di
+    /// halaman tangga lagu. Jadi `music` yang menentukan apa yang didahulukan:
+    /// musik luar negeri, atau yang sedang ramai di negara itu.
+    ///
+    /// Sumber yang gagal dilewati. Galat hanya dikembalikan kalau tidak ada
+    /// rak sama sekali.
+    pub fn home(&self, music: HomeMusic) -> Result<Vec<Shelf>> {
+        if !self.signed_in() {
+            return self.home_for_visitors(music);
+        }
+        let own = self.home_feed(|shelves| shelves.len() >= MAX_HOME_SHELVES).unwrap_or_default();
+        let more = if own.len() < ENOUGH_FEED_SHELVES { self.home_for_visitors(music) } else { Ok(Vec::new()) };
+        match more {
+            Err(err) if own.is_empty() => Err(err),
+            more => {
+                let all = own.into_iter().chain(more.unwrap_or_default());
+                Ok(browse::arrange(vec![all.collect()], MAX_HOME_SHELVES))
             }
         }
-        let shelves = browse::arrange(found, MAX_HOME_SHELVES);
+    }
+
+    fn home_for_visitors(&self, music: HomeMusic) -> Result<Vec<Shelf>> {
+        let mut failure = None;
+        let mut or_none = |source: Result<Vec<Shelf>>| {
+            source.unwrap_or_else(|err| {
+                failure.get_or_insert(err);
+                Vec::new()
+            })
+        };
+        let shelves = match music {
+            HomeMusic::World => {
+                let (feed, songs, charts) = thread::scope(|scope| {
+                    let songs = scope.spawn(|| self.open(&Target::Playlist(WORLD_SONGS.to_owned())));
+                    let charts = scope.spawn(|| self.charts(WORLD_CHARTS.0));
+                    let enough = |shelves: &[Shelf]| {
+                        shelves.len() >= ENOUGH_FEED_SHELVES && shelves.iter().any(browse::is_world)
+                    };
+                    (self.home_feed(enough), joined(songs), joined(charts))
+                });
+                let songs = songs.map(|page| browse::songs_shelf(page, WORLD_SONGS_TITLE).into_iter().collect());
+                let charts = browse::country_shelves(or_none(charts), WORLD_CHARTS.1);
+                browse::world_first(or_none(feed), or_none(songs).pop(), charts, MAX_HOME_SHELVES)
+            }
+            // Umpan, jelajah, dan tangga lagu diambil bergiliran.
+            HomeMusic::Local => {
+                let sources = thread::scope(|scope| {
+                    let explore = scope.spawn(|| self.feed(BROWSE_EXPLORE));
+                    let charts = scope.spawn(|| self.feed(BROWSE_CHARTS));
+                    let feed = self.home_feed(|shelves| shelves.len() >= ENOUGH_FEED_SHELVES);
+                    [feed, joined(explore), joined(charts)]
+                });
+                browse::arrange(sources.map(or_none).into(), MAX_HOME_SHELVES)
+            }
+        };
         if shelves.is_empty() {
             return Err(failure.unwrap_or_else(|| Error::Parse("beranda tidak memuat rak yang dikenal".to_owned())));
         }
         Ok(shelves)
+    }
+
+    /// Rekaman album lagu `song` yang berupa video musik, dicari dengan judul
+    /// dan penyanyinya. `None` kalau tidak ada yang sama.
+    ///
+    /// Pencariannya selalu tanpa akun, supaya kata kunci yang tidak diketik
+    /// pengguna tidak masuk riwayat pencarian akunnya.
+    pub fn album_recording(&self, song: &Song) -> Result<Option<Song>> {
+        let Some(query) = recording::query(song) else { return Ok(None) };
+        let request = self.web_request("search", None, json!({ "query": query, "params": FILTER_SONGS }));
+        let answer = self.post(&request.url, &request.headers(), &request.body, "pencarian")?;
+        Ok(recording::pick(song, parse_search_songs(&answer)))
+    }
+
+    /// Rak-rak halaman tangga lagu sebuah negara, dari kode dua hurufnya.
+    fn charts(&self, country: &str) -> Result<Vec<Shelf>> {
+        let fields = json!({ "browseId": BROWSE_CHARTS, "formData": { "selectedValues": [country] } });
+        Ok(parse_feed(&self.music("browse", None, fields, "tangga lagu")?))
     }
 
     /// Halaman jelajah: suasana dan jenis musik, rilis baru, lagu yang sedang
@@ -484,18 +558,17 @@ impl Client {
         Ok(links)
     }
 
-    /// Umpan beranda, ditambah lanjutannya selama raknya masih sedikit.
-    fn home_feed(&self) -> Result<Vec<Shelf>> {
+    /// Umpan beranda, ditambah lanjutannya sampai isinya `enough`.
+    fn home_feed(&self, enough: impl Fn(&[Shelf]) -> bool) -> Result<Vec<Shelf>> {
         let mut answer = self.browse(BROWSE_HOME, "beranda")?;
         let mut shelves = parse_feed(&answer);
 
         // Lanjutan hanya dijawab kalau permintaannya membawa pengenal
         // pengunjung anonim dari jawaban pertama. Pengenal itu dipakai untuk
         // lanjutan umpan ini saja dan tidak disimpan.
-        let visitor = answer.pointer("/responseContext/visitorData").and_then(Value::as_str).map(str::to_owned);
-        let Some(visitor) = visitor else { return Ok(shelves) };
+        let Some(visitor) = visitor_data(&answer) else { return Ok(shelves) };
         for _ in 0..MAX_FEED_CONTINUATIONS {
-            if shelves.len() >= ENOUGH_FEED_SHELVES {
+            if enough(&shelves) {
                 break;
             }
             let Some(token) = browse::next_continuation(&answer).map(str::to_owned) else { break };
@@ -635,35 +708,58 @@ impl Client {
         if clock.abs() < CLOCK_SLACK { 0 } else { clock }
     }
 
+    /// Meminta pengenal pengunjung anonim, kalau belum punya, dan
+    /// mengembalikannya. YouTube menolak permintaan alamat audio pertama dari
+    /// pengunjung yang tidak dikenalnya, jadi pengenal ini diminta selagi
+    /// aplikasi baru dibuka. Pemanggil lain selama itu menunggu jawaban yang
+    /// sama.
+    pub fn greet(&self) -> Result<String> {
+        let mut visitor = self.visitor.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(known) = &*visitor {
+            return Ok(known.clone());
+        }
+        let answer = self.ask_visionos("visitor_id", None, json!({}), "pengenal pengunjung")?;
+        let given = visitor_data(&answer)
+            .ok_or_else(|| Error::Parse("jawaban YouTube tidak memuat pengenal pengunjung".to_owned()))?;
+        *visitor = Some(given.clone());
+        Ok(given)
+    }
+
     /// Meminta alamat audio sebuah lagu.
     ///
-    /// YouTube menolak permintaan yang tidak membawa `visitorData` yang
+    /// YouTube menolak permintaan yang tidak membawa pengenal pengunjung yang
     /// dikenalnya dengan status `LOGIN_REQUIRED`, tetapi jawaban penolakan itu
-    /// membawa `visitorData` baru. Permintaan kedua dengan nilai itu diterima.
-    /// Jadi permintaan pertama sejak aplikasi dibuka butuh dua kali jalan,
-    /// sesudahnya satu kali.
+    /// membawa pengenal baru. Permintaan kedua dengan pengenal itu diterima.
+    /// Lebih dari dua kali tidak pernah diminta.
     pub fn player(&self, video_id: &str) -> Result<Resolved> {
         if !is_video_id(video_id) {
             return Err(Error::BadVideoId(video_id.to_owned()));
         }
 
-        let known = self.visitor();
+        let known = match self.greet() {
+            Ok(visitor) => Some(visitor),
+            Err(err @ (Error::Network(_) | Error::Io(_))) => return Err(err),
+            Err(_) => None,
+        };
         let mut answer = self.player_request(video_id, known.as_deref())?;
 
-        if playability_status(&answer) == Some("LOGIN_REQUIRED") {
-            let fresh = answer.pointer("/responseContext/visitorData").and_then(Value::as_str).map(str::to_owned);
-            if let Some(fresh) = fresh
-                && known.as_deref() != Some(fresh.as_str())
-            {
-                answer = self.player_request(video_id, Some(fresh.as_str()))?;
-                self.set_visitor(Some(fresh));
-            }
+        if playability_status(&answer) == Some("LOGIN_REQUIRED")
+            && let Some(fresh) = visitor_data(&answer).filter(|fresh| known.as_deref() != Some(fresh.as_str()))
+        {
+            answer = self.player_request(video_id, Some(fresh.as_str()))?;
+            *self.visitor.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
         }
 
         parse_player(&answer, video_id)
     }
 
     fn player_request(&self, video_id: &str, visitor: Option<&str>) -> Result<Value> {
+        let fields = json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true });
+        self.ask_visionos("player", visitor, fields, "alamat audio")
+    }
+
+    /// Mengirim permintaan sebagai klien visionOS, selalu tanpa akun.
+    fn ask_visionos(&self, endpoint: &str, visitor: Option<&str>, fields: Value, what: &'static str) -> Result<Value> {
         let mut client = json!({
             "clientName": VISIONOS_NAME,
             "clientVersion": VISIONOS_VERSION,
@@ -685,14 +781,10 @@ impl Client {
             client["visitorData"] = Value::from(visitor);
             headers.push(("X-Goog-Visitor-Id", visitor));
         }
-        let body = json!({
-            "context": { "client": client },
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true,
-        });
-        let url = format!("{YOUTUBE_API}/player?prettyPrint=false");
-        self.post(&url, &headers, &body, "alamat audio")
+        let mut body = fields;
+        body["context"] = json!({ "client": client });
+        let url = format!("{}/{endpoint}?prettyPrint=false", self.youtube_api);
+        self.post(&url, &headers, &body, what)
     }
 
     fn post(&self, url: &str, headers: &[(&str, &str)], body: &Value, what: &'static str) -> Result<Value> {
@@ -700,10 +792,23 @@ impl Client {
         reply.body.ok_or(Error::Status { code: reply.code, what })
     }
 
-    /// Mengirim permintaan dan membaca jawabannya, dengan status apa pun. Jam
-    /// server dari jawaban itu dicatat.
+    /// Mengirim permintaan dan membaca jawabannya, dengan status apa pun.
+    ///
+    /// Sambungan yang putus sebelum dijawab dicoba sekali lagi. Itu terjadi
+    /// kalau server baru saja menutup sambungan lama yang dipakai ulang, atau
+    /// komputernya baru bangun dari tidur. Semua permintaan di sini hanya
+    /// membaca, jadi aman dikirim dua kali.
     fn send(&self, url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Reply> {
-        let mut request = self.agent.post(url);
+        let reply = match self.exchange(url, headers, body) {
+            Err(ureq::Error::Io(_) | ureq::Error::ConnectionFailed) => self.exchange(url, headers, body),
+            answer => answer,
+        };
+        Ok(reply?)
+    }
+
+    /// Satu permintaan dan jawabannya. Jam server dari jawaban itu dicatat.
+    fn exchange(&self, url: &str, headers: &[(&str, &str)], body: &Value) -> std::result::Result<Reply, ureq::Error> {
+        let mut request = self.agent.post(url).config().timeout_recv_response(Some(ANSWER_WITHIN)).build();
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
@@ -717,14 +822,6 @@ impl Client {
         let cookies = cookies.iter().filter_map(|cookie| cookie.to_str().ok()).map(str::to_owned).collect();
         let body = if code == 200 { Some(response.body_mut().read_json::<Value>()?) } else { None };
         Ok(Reply { code, cookies, body })
-    }
-
-    fn visitor(&self) -> Option<String> {
-        self.visitor.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
-    }
-
-    fn set_visitor(&self, visitor: Option<String>) {
-        *self.visitor.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = visitor;
     }
 }
 
@@ -745,6 +842,11 @@ fn logged_in(answer: &Value) -> Option<bool> {
 /// Jam komputer ini, dalam detik sejak 1970.
 fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
+}
+
+/// Pengenal pengunjung yang diberikan YouTube di jawabannya.
+fn visitor_data(answer: &Value) -> Option<String> {
+    answer.pointer("/responseContext/visitorData").and_then(Value::as_str).map(str::to_owned)
 }
 
 fn playability_status(answer: &Value) -> Option<&str> {
@@ -793,6 +895,8 @@ mod tests {
         path: String,
         cookie: String,
         authorization: String,
+        visitor: String,
+        body: Value,
     }
 
     impl Asked {
@@ -828,11 +932,14 @@ mod tests {
                     match name.to_ascii_lowercase().as_str() {
                         "cookie" => asked.cookie = value.to_owned(),
                         "authorization" => asked.authorization = value.to_owned(),
+                        "x-goog-visitor-id" => asked.visitor = value.to_owned(),
                         "content-length" => length = value.parse().unwrap(),
                         _ => {}
                     }
                 }
-                reader.read_exact(&mut vec![0; length]).unwrap();
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                asked.body = serde_json::from_slice(&body).unwrap_or_default();
                 let order = seen.lock().unwrap().len();
                 seen.lock().unwrap().push(asked.clone());
                 let (code, headers, body) = answer(order, &asked);
@@ -848,6 +955,7 @@ mod tests {
         let agent = Agent::config_builder().http_status_as_error(false).build().new_agent();
         let mut client = Client::new(agent);
         client.music_api = format!("http://{address}");
+        client.youtube_api = client.music_api.clone();
         client.confirm_waits = [Duration::from_millis(5); 2];
         let session =
             Session::new(vec![("SAPISID".to_owned(), "kunci/abc".to_owned()), ("SIDCC".to_owned(), "lama".to_owned())]);
@@ -1015,6 +1123,252 @@ mod tests {
         assert_eq!(log[0].path, "/account/account_menu?prettyPrint=false");
         assert_eq!(log[1].path, "/browse?prettyPrint=false");
         assert!(log[1].cookie.is_empty() && log[1].authorization.is_empty(), "tanpa akun tidak membawa sesi");
+    }
+
+    /// Satu rak kartu. Yang dibuka tiap kartunya menurut awalan ID-nya.
+    fn carousel(title: &str, ids: &[&str]) -> Value {
+        let card = |id: &&str| {
+            json!({ "musicTwoRowItemRenderer": {
+                "title": { "runs": [{ "text": format!("Isi {id}") }] },
+                "navigationEndpoint": { "browseEndpoint": { "browseId": id } },
+            } })
+        };
+        json!({ "musicCarouselShelfRenderer": {
+            "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": title }] } } },
+            "contents": ids.iter().map(card).collect::<Vec<_>>(),
+        } })
+    }
+
+    /// Halaman umpan berisi rak-rak `shelves`, dengan lanjutan `next` kalau
+    /// ada.
+    fn feed(shelves: Vec<Value>, next: Option<&str>) -> Value {
+        let mut list = json!({ "contents": shelves });
+        if let Some(token) = next {
+            list["continuations"] = json!([{ "nextContinuationData": { "continuation": token } }]);
+        }
+        json!({
+            "responseContext": { "visitorData": "pengunjung" },
+            "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [
+                { "tabRenderer": { "content": { "sectionListRenderer": list } } },
+            ] } },
+        })
+    }
+
+    fn continued(shelves: Vec<Value>, next: Option<&str>) -> Value {
+        let list = &feed(shelves, next)["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]
+            ["sectionListRenderer"];
+        json!({ "continuationContents": { "sectionListContinuation": list } })
+    }
+
+    /// Halaman playlist dengan lagu-lagu `ids`.
+    fn playlist(ids: &[&str]) -> Value {
+        let row = |id: &&str| {
+            json!({ "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": id },
+                "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": { "runs": [{ "text": format!("Lagu {id}") }] },
+                } }],
+            } })
+        };
+        json!({ "contents": { "twoColumnBrowseResultsRenderer": {
+            "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+                { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Playlist" }] } } },
+            ] } } } }],
+            "secondaryContents": { "sectionListRenderer": { "contents": [
+                { "musicPlaylistShelfRenderer": { "contents": ids.iter().map(row).collect::<Vec<_>>() } },
+            ] } },
+        } } })
+    }
+
+    /// Beranda tiruan. Umpannya tiga halaman, dan rak internasionalnya baru ada
+    /// di halaman kedua.
+    fn fake_home(asked: &Asked) -> Value {
+        let body = &asked.body;
+        if let Some(token) = body["continuation"].as_str() {
+            let page = match token {
+                "dua" => vec![carousel("Rilis baru", &["MPREb_a"]), carousel("Hits Internasional", &["VLpop"])],
+                _ => vec![carousel("Hits Sepanjang Masa", &["VLlama"]), carousel("Pesta", &["VLpesta"])],
+            };
+            return continued(page, (token == "dua").then_some("tiga"));
+        }
+        match body["browseId"].as_str().unwrap_or("") {
+            BROWSE_HOME => {
+                let shelves = ["Mix lagu", "Hits Indonesia", "Hujan"].map(|title| carousel(title, &["VLlokal"]));
+                feed(shelves.into(), Some("dua"))
+            }
+            BROWSE_EXPLORE => feed(vec![carousel("Album terbaru", &["MPREb_b"])], None),
+            BROWSE_CHARTS => {
+                let country = body["formData"]["selectedValues"][0].as_str().unwrap_or("ID");
+                let artist = format!("UC{country}");
+                let podcast = carousel("Podcast", &["MPSPx"]);
+                feed(
+                    vec![carousel("Tangga lagu", &["VLtop"]), carousel("Artis teratas", &[artist.as_str()]), podcast],
+                    None,
+                )
+            }
+            WORLD_SONGS => playlist(&["_BJpBN9ZReQ", "DPEodkHzH-s"]),
+            _ => json!({}),
+        }
+    }
+
+    /// Satu baris lagu dengan judul, penyanyi, dan gambar.
+    fn song_row(id: &str, title: &str, artist: &str, picture: &str) -> Value {
+        let column = |text: &str| json!({ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": text }] } } });
+        json!({ "musicResponsiveListItemRenderer": {
+            "playlistItemData": { "videoId": id },
+            "flexColumns": [column(title), column(artist)],
+            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": picture, "width": 400 }] } } },
+        } })
+    }
+
+    fn search_answer(rows: Vec<Value>) -> Value {
+        json!({ "contents": { "tabbedSearchResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+            "sectionListRenderer": { "contents": [{ "musicShelfRenderer": { "contents": rows } }] },
+        } } }] } } })
+    }
+
+    const STILL: &str = "https://i.ytimg.com/vi/_BJpBN9ZReQ/hqdefault.jpg";
+    const COVER: &str = "https://lh3.googleusercontent.com/sampul=w120-h120-l90-rj";
+
+    fn titles(shelves: &[Shelf]) -> Vec<&str> {
+        shelves.iter().map(|shelf| shelf.title.as_str()).collect()
+    }
+
+    #[test]
+    fn home_starts_with_music_from_abroad() {
+        let (client, log) = fake_youtube(|_, asked| (200, vec![], fake_home(asked)));
+        client.set_session(None);
+        let shelves = client.home(HomeMusic::World).unwrap();
+        let first = ["Lagu internasional", "Hits Internasional", "Artis teratas di Amerika Serikat"];
+        assert_eq!(titles(&shelves)[..3], first);
+        assert_eq!(
+            titles(&shelves)[3..],
+            ["Tangga lagu di Amerika Serikat", "Mix lagu", "Hits Indonesia", "Hujan", "Rilis baru"]
+        );
+        assert!(shelves[0].cards.iter().all(|card| matches!(card, crate::model::Card::Song(_))));
+        assert_eq!(shelves[0].cards.len(), 2);
+        assert_eq!(shelves[2].cards[0].title(), "Isi UCUS", "penyanyi dari tangga lagu Amerika");
+        // Lanjutan kedua tidak diminta: raknya sudah lima, dan yang
+        // internasional sudah ada.
+        assert_eq!(log.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn album_recordings_are_looked_up_without_the_account() {
+        let (client, log) = fake_youtube(|_, _| {
+            let rows = vec![
+                song_row("aaaaaaaaaa1", "Kota Hujan (Live)", "Rara", COVER),
+                song_row("aaaaaaaaaa2", "Kota Hujan", "Rara", COVER),
+            ];
+            (200, vec![], search_answer(rows))
+        });
+        let rows = search_answer(vec![song_row("bbbbbbbbbb1", "Kota Hujan (Official Video)", "Rara", STILL)]);
+        let video = parse_search_songs(&rows).remove(0);
+        assert!(client.signed_in());
+        assert_eq!(client.album_recording(&video).unwrap().unwrap().video_id, "aaaaaaaaaa2");
+        let other = Song { title: "Lagu Lain".to_owned(), ..video };
+        assert_eq!(client.album_recording(&other).unwrap(), None);
+        let log = log.lock().unwrap();
+        assert_eq!(log[0].body["query"], "Kota Hujan Rara");
+        assert!(log.iter().all(|asked| asked.cookie.is_empty() && asked.authorization.is_empty()));
+    }
+
+    #[test]
+    fn home_can_start_with_what_is_popular_nearby() {
+        let (client, _) = fake_youtube(|_, asked| (200, vec![], fake_home(asked)));
+        client.set_session(None);
+        let shelves = client.home(HomeMusic::Local).unwrap();
+        assert_eq!(titles(&shelves)[..4], ["Mix lagu", "Album terbaru", "Tangga lagu", "Hits Indonesia"]);
+        assert!(!titles(&shelves).contains(&"Lagu internasional"));
+        assert_eq!(shelves.iter().find(|shelf| shelf.title == "Artis teratas").unwrap().cards[0].title(), "Isi UCID");
+    }
+
+    #[test]
+    fn home_of_an_account_is_its_own_feed() {
+        let (client, log) = fake_youtube(|_, asked| (200, vec![], fake_home(asked)));
+        let shelves = client.home(HomeMusic::World).unwrap();
+        assert_eq!(titles(&shelves)[..3], ["Mix lagu", "Hits Indonesia", "Hujan"], "urutannya dari YouTube");
+        assert_eq!(shelves.len(), 7);
+        assert_eq!(log.lock().unwrap().len(), 3, "umpannya saja, sampai habis");
+
+        // Umpan akun baru yang hanya berisi satu rak dilengkapi.
+        let (client, _) = fake_youtube(|_, asked| {
+            let own = asked.body["browseId"] == BROWSE_HOME && !asked.cookie.is_empty();
+            let short = || feed(vec![carousel("Putar lagi", &["VLsendiri"])], None);
+            (200, vec![], if own { short() } else { fake_home(asked) })
+        });
+        let shelves = client.home(HomeMusic::World).unwrap();
+        assert_eq!(titles(&shelves)[..3], ["Putar lagi", "Lagu internasional", "Artis teratas di Amerika Serikat"]);
+    }
+
+    #[test]
+    fn home_leaves_out_what_does_not_load() {
+        let (client, _) = fake_youtube(|_, asked| {
+            let fine = asked.body["browseId"] == BROWSE_HOME || asked.body["continuation"].is_string();
+            if fine { (200, vec![], fake_home(asked)) } else { (500, vec![], json!({})) }
+        });
+        client.set_session(None);
+        let shelves = client.home(HomeMusic::World).unwrap();
+        assert_eq!(titles(&shelves)[..2], ["Hits Internasional", "Mix lagu"]);
+
+        let (client, _) = fake_youtube(|_, _| (500, vec![], json!({})));
+        client.set_session(None);
+        for music in [HomeMusic::World, HomeMusic::Local] {
+            assert!(matches!(client.home(music), Err(Error::Status { code: 500, .. })));
+        }
+    }
+
+    /// Jawaban `player` atau `visitor_id` tiruan yang memberi pengenal
+    /// `visitor`.
+    fn greeted(visitor: &str, status: &str) -> Value {
+        json!({ "responseContext": { "visitorData": visitor }, "playabilityStatus": { "status": status } })
+    }
+
+    #[test]
+    fn songs_are_asked_for_once_after_a_greeting() {
+        let (client, log) = fake_youtube(|_, _| (200, vec![], greeted("pengunjung", "UNPLAYABLE")));
+        assert_eq!(client.greet().unwrap(), "pengunjung");
+        for _ in 0..2 {
+            assert!(matches!(client.player("_BJpBN9ZReQ"), Err(Error::Unplayable { .. })));
+        }
+        let asked = log.lock().unwrap().clone();
+        let paths: Vec<&str> = asked.iter().map(|asked| asked.path.split('?').next().unwrap()).collect();
+        assert_eq!(paths, ["/visitor_id", "/player", "/player"], "salamnya hanya sekali");
+        assert_eq!(asked[2].visitor, "pengunjung");
+        assert!(asked.iter().all(|asked| asked.cookie.is_empty() && asked.authorization.is_empty()), "tanpa akun");
+    }
+
+    #[test]
+    fn a_refused_visitor_is_replaced_once() {
+        let (client, log) = fake_youtube(|order, _| match order {
+            0 => (404, vec![], json!({})),
+            order => (200, vec![], greeted(&format!("baru{order}"), "LOGIN_REQUIRED")),
+        });
+        // Tanpa salam pun tetap bisa, tetapi tidak pernah lebih dari dua kali.
+        assert!(
+            matches!(client.player("_BJpBN9ZReQ"), Err(Error::Unplayable { status, .. }) if status == "LOGIN_REQUIRED")
+        );
+        let visitors: Vec<String> = log.lock().unwrap().iter().map(|asked| asked.visitor.clone()).collect();
+        assert_eq!(visitors, ["", "", "baru1"]);
+        assert_eq!(client.greet().unwrap(), "baru1");
+    }
+
+    #[test]
+    fn a_dropped_connection_is_tried_once_more() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicU64::new(0));
+        let seen = Arc::clone(&count);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let mut client = Client::new(Agent::config_builder().build().new_agent());
+        client.youtube_api = format!("http://{address}");
+        assert!(matches!(client.player("_BJpBN9ZReQ"), Err(Error::Network(_))));
+        assert_eq!(count.load(Ordering::Relaxed), 2);
     }
 
     #[test]

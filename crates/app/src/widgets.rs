@@ -75,6 +75,12 @@ pub enum Icon {
     Mini,
     /// Panah ke dua sudut, untuk kembali ke jendela besar.
     Expand,
+    /// Mikrofon, untuk layar lirik.
+    Mic,
+    /// Empat sudut yang membuka keluar, untuk memenuhi layar, dan yang
+    /// menutup ke dalam, untuk meninggalkan layar penuh.
+    Fill,
+    Unfill,
     /// Jendela dengan bilah judulnya.
     Window,
     Folder,
@@ -442,6 +448,28 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.add(Shape::line(vec![at(0.44, 0.84), at(0.16, 0.84), at(0.16, 0.56)], stroke));
             painter.line_segment([at(0.84, 0.16), at(0.58, 0.42)], stroke);
             painter.line_segment([at(0.16, 0.84), at(0.42, 0.58)], stroke);
+        }
+        Icon::Mic => {
+            let capsule = Rect::from_min_max(at(0.36, 0.08), at(0.64, 0.58));
+            painter.rect_stroke(capsule, capsule.width() / 2.0, stroke, StrokeKind::Middle);
+            let cradle = (0..=16)
+                .map(|step| {
+                    let angle = PI * step as f32 / 16.0;
+                    at(0.5 + 0.30 * angle.cos(), 0.46 + 0.28 * angle.sin())
+                })
+                .collect();
+            painter.add(Shape::line(cradle, stroke));
+            painter.line_segment([at(0.5, 0.74), at(0.5, 0.90)], stroke);
+            painter.line_segment([at(0.34, 0.90), at(0.66, 0.90)], stroke);
+        }
+        Icon::Fill | Icon::Unfill => {
+            // Ujung siku tiap sudut di tepi kotak kalau membuka, dan di dalam
+            // kalau menutup.
+            let (tip, end) = if icon == Icon::Fill { (0.14, 0.38) } else { (0.38, 0.14) };
+            for (right, bottom) in [(false, false), (true, false), (true, true), (false, true)] {
+                let corner = |x: f32, y: f32| at(if right { 1.0 - x } else { x }, if bottom { 1.0 - y } else { y });
+                painter.add(Shape::line(vec![corner(end, tip), corner(tip, tip), corner(tip, end)], stroke));
+            }
         }
         Icon::Window => {
             let outer = Rect::from_min_max(at(0.12, 0.20), at(0.88, 0.80));

@@ -21,7 +21,7 @@ use std::{fs, thread};
 
 use bftx_musik_core::account;
 use bftx_musik_core::equalizer::{self, Gains};
-use bftx_musik_core::model::{Account, Link, Song, Target};
+use bftx_musik_core::model::{Account, HomeMusic, Link, Song, Target};
 use bftx_musik_core::palette;
 use bftx_musik_core::queue::Repeat;
 use serde::de::DeserializeOwned;
@@ -49,6 +49,8 @@ const PORTABLE_MARK: &str = "portabel.txt";
 const HISTORY_KEPT: usize = 200;
 /// Halaman yang diingat di daftar Baru dibuka.
 const RECENT_KEPT: usize = 12;
+/// Sampul album yang diingat.
+const COVERS_KEPT: usize = 500;
 
 /// Ukuran tulisan lirik.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +110,8 @@ pub struct Settings {
     pub blurred_backdrop: bool,
     /// Sampul lagu yang diputar tampil besar di dasar sisi kiri.
     pub side_cover: bool,
+    /// Musik yang didahulukan di beranda selama belum masuk dengan akun Google.
+    pub home_music: HomeMusic,
     /// Equalizer menyala.
     pub equalizer: bool,
     /// Penguatan tiap pita equalizer, dalam dB.
@@ -150,6 +154,7 @@ impl Default for Settings {
             accent: None,
             blurred_backdrop: true,
             side_cover: true,
+            home_music: HomeMusic::World,
             equalizer: false,
             gains: equalizer::FLAT,
             translate: false,
@@ -187,9 +192,32 @@ pub struct Library {
     pub recent: Vec<Link>,
     /// Kata kunci yang baru dicari, tanpa kembar.
     pub searches: Vec<String>,
+    /// Sampul album untuk lagu yang gambarnya cuplikan video, yang terbaru
+    /// dicari lebih dulu.
+    pub covers: Vec<FoundCover>,
+}
+
+/// Sampul album yang ketemu untuk sebuah lagu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundCover {
+    pub video_id: String,
+    /// Alamat gambarnya.
+    pub cover: String,
 }
 
 impl Library {
+    /// Sampul album lagu `video_id`, kalau pernah ketemu.
+    pub fn cover_of(&self, video_id: &str) -> Option<&str> {
+        self.covers.iter().find(|found| found.video_id == video_id).map(|found| found.cover.as_str())
+    }
+
+    /// Mencatat sampul album lagu `video_id`.
+    pub fn found_cover(&mut self, video_id: String, cover: String) {
+        self.covers.retain(|found| found.video_id != video_id);
+        self.covers.insert(0, FoundCover { video_id, cover });
+        self.covers.truncate(COVERS_KEPT);
+    }
+
     pub fn is_liked(&self, video_id: &str) -> bool {
         self.liked.iter().any(|song| song.video_id == video_id)
     }
@@ -554,6 +582,13 @@ mod tests {
         library.opened(link("5"));
         assert_eq!(library.recent.len(), RECENT_KEPT);
         assert_eq!(library.recent[0].title, "Album 5");
+
+        for number in 0..COVERS_KEPT + 5 {
+            library.found_cover(number.to_string(), format!("sampul {number}"));
+        }
+        library.found_cover("7".to_owned(), "sampul baru".to_owned());
+        assert_eq!(library.covers.len(), COVERS_KEPT);
+        assert_eq!((library.cover_of("7"), library.cover_of("0")), (Some("sampul baru"), None));
     }
 
     #[test]
@@ -578,6 +613,7 @@ mod tests {
             theme: "laut".to_owned(),
             accent: Some("hijau".to_owned()),
             blurred_backdrop: false,
+            home_music: HomeMusic::Local,
             side_cover: false,
             equalizer: true,
             gains: equalizer::PRESETS[1].1,
@@ -598,6 +634,7 @@ mod tests {
         library.toggle_like(&song("a"));
         library.toggle_save(&link("x"));
         library.played(&song("b"));
+        library.found_cover("b".to_owned(), "https://contoh/sampul".to_owned());
         store.save_settings(&settings).unwrap();
         store.save_library(&library).unwrap();
         let mut playlists = Playlists::default();

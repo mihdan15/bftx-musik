@@ -15,8 +15,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # HTTP. TLS memakai rustls dengan penyedia kripto ring, bukan aws-lc-rs bawaan
-# ureq, karena aws-lc-rs butuh NASM untuk dibangun di Windows. Pemeriksa
-# sertifikatnya dipilih di crates/core menurut sistem operasinya.
+# ureq, karena aws-lc-rs butuh NASM untuk dibangun di Windows. Sambungan dan
+# pemeriksa sertifikatnya buatan sendiri, lihat crates/core/src/http/connect.rs.
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 

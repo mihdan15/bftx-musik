@@ -20,6 +20,7 @@ pub mod palette;
 #[cfg(feature = "playback")]
 pub mod player;
 pub mod queue;
+pub mod recording;
 #[cfg(feature = "playback")]
 pub mod stream;
 pub mod translate;
@@ -32,6 +33,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 #[cfg(feature = "playback")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "playback")]
+use std::sync::mpsc;
+#[cfg(feature = "playback")]
+use std::thread;
 use std::time::{Duration, Instant};
 
 use ureq::Agent;
@@ -41,26 +46,55 @@ pub use crate::error::{Error, Result};
 use crate::account::Session;
 #[cfg(feature = "playback")]
 use crate::decode::AudioSource;
-use crate::model::{Account, AccountLibrary, Explore, Link, Mood, Page, Resolved, SearchKind, Shelf, Song, Target};
+use crate::model::{
+    Account, AccountLibrary, Explore, HomeMusic, Link, Mood, Page, Resolved, SearchKind, Shelf, Song, Target,
+};
 #[cfg(feature = "playback")]
 use crate::stream::{Progress, RangeReader};
 
 /// Posisi byte yang diminta untuk memeriksa potongan berkas utuh: di luar
 /// bagian yang selalu dilayani (704 KiB) dan di luar batas potongannya
-/// (sekitar 1 MiB). Lihat bagian Batasan di README.
+/// (sekitar 1 MiB).
 #[cfg(feature = "playback")]
 const CUT_PROBE_AT: u64 = 1_200_000;
-/// Setelah Google Terjemahan menolak, terjemahan tidak diminta lagi selama
-/// ini. Bertanya terus hanya memperpanjang penolakannya.
-const TRANSLATE_REST: Duration = Duration::from_secs(10 * 60);
+/// Setelah berkas utuhnya siap, hasil pemeriksaan potongan masih ditunggu
+/// selama ini.
+#[cfg(feature = "playback")]
+const PROBE_GRACE: Duration = Duration::from_millis(300);
+/// Setelah sebuah layanan menolak permintaan yang bukan keharusan, layanan itu
+/// tidak ditanya lagi selama ini. Bertanya terus hanya memperpanjang
+/// penolakannya.
+const REFUSED_REST: Duration = Duration::from_secs(10 * 60);
+
+/// Kapan sebuah layanan terakhir menolak permintaan.
+#[derive(Default)]
+struct Refusal(Mutex<Option<Instant>>);
+
+impl Refusal {
+    /// Menjalankan `ask`, kecuali layanannya baru saja menolak.
+    fn unless_refused<T>(&self, what: &'static str, ask: impl FnOnce() -> Result<T>) -> Result<T> {
+        let refused = || self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if refused().is_some_and(|at| at.elapsed() < REFUSED_REST) {
+            return Err(Error::Status { code: 429, what });
+        }
+        let answer = ask();
+        if matches!(answer, Err(Error::Status { code: 403 | 429 | 503, .. })) {
+            *refused() = Some(Instant::now());
+        }
+        answer
+    }
+}
 
 /// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
 pub struct Engine {
     agent: Agent,
     innertube: innertube::Client,
     ytdlp: Option<PathBuf>,
-    /// Saat Google Terjemahan terakhir menolak.
-    translate_refused: Mutex<Option<Instant>>,
+    /// Penolakan Google Terjemahan.
+    translate_refused: Refusal,
+    /// Penolakan YouTube untuk pencarian rekaman album. Pencarian yang diketik
+    /// pengguna tetap dikirim.
+    recording_refused: Refusal,
     /// Server memotong berkas utuh di sesi ini: ketahuan dari pemeriksaan,
     /// atau dari unduhan yang ditolak dengan 403. Sesudahnya lagu diputar
     /// lewat HLS.
@@ -68,7 +102,7 @@ pub struct Engine {
     cut: Arc<AtomicBool>,
     /// Pemeriksaan potongan sudah dijalankan sekali.
     #[cfg(feature = "playback")]
-    cut_checked: AtomicBool,
+    cut_checked: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -79,11 +113,12 @@ impl Engine {
             innertube: innertube::Client::new(agent.clone()),
             agent,
             ytdlp: ytdlp::find(),
-            translate_refused: Mutex::new(None),
+            translate_refused: Refusal::default(),
+            recording_refused: Refusal::default(),
             #[cfg(feature = "playback")]
             cut: Arc::new(AtomicBool::new(false)),
             #[cfg(feature = "playback")]
-            cut_checked: AtomicBool::new(false),
+            cut_checked: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -149,10 +184,10 @@ impl Engine {
         self.innertube.library()
     }
 
-    /// Rak-rak beranda YouTube Music, untuk akun yang dipakai atau untuk
-    /// pengunjung tanpa akun.
-    pub fn home(&self) -> Result<Vec<Shelf>> {
-        self.innertube.home()
+    /// Rak-rak beranda YouTube Music untuk akun yang dipakai. Tanpa akun,
+    /// `music` menentukan apa yang didahulukan.
+    pub fn home(&self, music: HomeMusic) -> Result<Vec<Shelf>> {
+        self.innertube.home(music)
     }
 
     /// Membuka halaman album, playlist, atau penyanyi.
@@ -170,6 +205,17 @@ impl Engine {
     /// YouTube Music. Lagu itu sendiri biasanya ada di urutan pertama.
     pub fn radio(&self, video_id: &str) -> Result<Vec<Song>> {
         self.innertube.radio(video_id)
+    }
+
+    /// Rekaman album dari lagu yang berupa video musik (lihat
+    /// [`recording::is_video`]). `None` kalau tidak ada yang judul dan
+    /// penyanyinya sama.
+    ///
+    /// Tiap lagu butuh satu pencarian, dan YouTube menahan pencarian dari
+    /// jaringan yang mengirimnya terlalu banyak. Jadi panggil hanya untuk lagu
+    /// yang benar-benar diputar, dan simpan hasilnya.
+    pub fn album_recording(&self, song: &Song) -> Result<Option<Song>> {
+        self.recording_refused.unless_refused("rekaman album", || self.innertube.album_recording(song))
     }
 
     /// Lirik YouTube Music saja untuk lagu `video_id`: teks tanpa waktu dan
@@ -218,31 +264,25 @@ impl Engine {
     /// Menerjemahkan baris-baris lirik ke bahasa `to`, salah satu kode di
     /// [`translate::LANGUAGES`].
     pub fn translate_lyrics(&self, lines: &[String], to: &str) -> Result<translate::Translation> {
-        self.unless_refused(|| translate::translate(&self.agent, lines, to))
+        self.translate_refused.unless_refused("terjemahan", || translate::translate(&self.agent, lines, to))
     }
 
     /// Bacaan Latin baris-baris lirik. `None` untuk baris yang sudah berhuruf
     /// Latin.
     pub fn romanize_lyrics(&self, lines: &[String]) -> Result<Vec<Option<String>>> {
-        self.unless_refused(|| translate::romanize(&self.agent, lines))
-    }
-
-    /// Menjalankan `ask` kecuali Google Terjemahan baru saja menolak.
-    fn unless_refused<T>(&self, ask: impl FnOnce() -> Result<T>) -> Result<T> {
-        let refused = || self.translate_refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if refused().is_some_and(|at| at.elapsed() < TRANSLATE_REST) {
-            return Err(Error::Status { code: 429, what: "terjemahan" });
-        }
-        let answer = ask();
-        if matches!(answer, Err(Error::Status { code: 403 | 429 | 503, .. })) {
-            *refused() = Some(Instant::now());
-        }
-        answer
+        self.translate_refused.unless_refused("terjemahan", || translate::romanize(&self.agent, lines))
     }
 
     /// Versi rilis terbaru di GitHub, misalnya "0.4.0".
     pub fn latest_version(&self) -> Result<String> {
         update::latest(&self.agent)
+    }
+
+    /// Menyiapkan permintaan lagu pertama: menyambung ke YouTube dan meminta
+    /// pengenal pengunjung. Dipanggil di latar saat aplikasi dibuka. Kalau
+    /// gagal, lagu pertama mengerjakannya sendiri.
+    pub fn warm_up(&self) {
+        let _ = self.innertube.greet();
     }
 
     /// Mencari alamat audio sebuah lagu.
@@ -286,7 +326,8 @@ impl Engine {
     }
 
     /// Membuka audio sebuah lagu sampai siap diputar. Mengembalikan sumber
-    /// audionya dan pegangan untuk melihat kemajuan unduhan.
+    /// audionya dan pegangan untuk melihat kemajuan unduhan. Hanya awal
+    /// lagunya yang diunduh sampai [`Progress::take_all`] dipanggil.
     ///
     /// Biasanya berkas utuh yang diambil. Kalau server memotong berkas utuh di
     /// sesi ini, versi HLS lagu yang sama yang diputar: format yang dikirim
@@ -294,12 +335,27 @@ impl Engine {
     /// Kalau HLS gagal dibuka, berkas utuh tetap dicoba.
     #[cfg(feature = "playback")]
     pub fn open_audio(&self, resolved: &Resolved) -> Result<(AudioSource, Progress)> {
-        if let Some(manifest) = resolved.hls_manifest.as_deref()
-            && self.progressive_is_cut(resolved)
+        let Some(manifest) = resolved.hls_manifest.as_deref() else { return self.open_file(resolved) };
+        if self.cut.load(Ordering::Relaxed)
             && let Ok(opened) = self.open_hls(manifest, &resolved.user_agent)
         {
             return Ok(opened);
         }
+        // Berkasnya dibuka selagi potongannya diperiksa, supaya lagu pertama
+        // tidak menunggu keduanya bergantian.
+        let probe = self.probe_cut(resolved);
+        let opened = self.open_file(resolved);
+        if probe.is_some_and(|probe| probe.recv_timeout(PROBE_GRACE) == Ok(true))
+            && let Ok(opened) = self.open_hls(manifest, &resolved.user_agent)
+        {
+            return Ok(opened);
+        }
+        opened
+    }
+
+    /// Membuka berkas utuh.
+    #[cfg(feature = "playback")]
+    fn open_file(&self, resolved: &Resolved) -> Result<(AudioSource, Progress)> {
         let reader = RangeReader::open_watched(
             self.agent.clone(),
             &resolved.format.url,
@@ -307,7 +363,7 @@ impl Engine {
             Some(Arc::clone(&self.cut)),
         )?;
         let progress = reader.progress();
-        let source = AudioSource::open(Box::new(reader))?;
+        let source = AudioSource::open(Box::new(reader)).map_err(|err| blame_network(err, &progress))?;
         Ok((source, progress))
     }
 
@@ -316,8 +372,9 @@ impl Engine {
     pub fn open_hls(&self, manifest: &str, user_agent: &str) -> Result<(AudioSource, Progress)> {
         let opened = hls::open(self.agent.clone(), manifest, user_agent)?;
         let progress = opened.reader.progress();
-        let source = AudioSource::open_as(Box::new(opened.reader), "aac")?.with_duration(opened.duration);
-        Ok((source, progress))
+        let source =
+            AudioSource::open_as(Box::new(opened.reader), "aac").map_err(|err| blame_network(err, &progress))?;
+        Ok((source.with_duration(opened.duration), progress))
     }
 
     /// Benar kalau server memotong berkas utuh di sesi ini. Potongan itu
@@ -327,23 +384,40 @@ impl Engine {
     /// menandai sesi ini terpotong.
     #[cfg(feature = "playback")]
     pub fn progressive_is_cut(&self, resolved: &Resolved) -> bool {
-        if self.cut.load(Ordering::Relaxed) {
-            return true;
+        self.cut.load(Ordering::Relaxed) || self.probe_cut(resolved).is_some_and(|probe| probe.recv() == Ok(true))
+    }
+
+    /// Memeriksa potongan di utas lain. Kosong kalau tidak perlu: sudah pernah
+    /// diperiksa, atau berkasnya lebih pendek dari batas potongannya.
+    #[cfg(feature = "playback")]
+    fn probe_cut(&self, resolved: &Resolved) -> Option<mpsc::Receiver<bool>> {
+        let long = resolved.format.content_length.is_some_and(|length| length > CUT_PROBE_AT);
+        if !long || self.cut_checked.load(Ordering::Relaxed) {
+            return None;
         }
-        if self.cut_checked.load(Ordering::Relaxed) {
-            return false;
-        }
-        // Berkas yang lebih pendek dari batasnya tidak terkena potongan.
-        if resolved.format.content_length.is_none_or(|length| length <= CUT_PROBE_AT) {
-            return false;
-        }
-        let refused = stream::probe_refused(&self.agent, &resolved.format.url, &resolved.user_agent, CUT_PROBE_AT);
-        let Some(refused) = refused else { return false };
-        self.cut_checked.store(true, Ordering::Relaxed);
-        if refused {
-            self.cut.store(true, Ordering::Relaxed);
-        }
-        refused
+        let (cut, checked) = (Arc::clone(&self.cut), Arc::clone(&self.cut_checked));
+        let (agent, url, user_agent) = (self.agent.clone(), resolved.format.url.clone(), resolved.user_agent.clone());
+        let (answer, probe) = mpsc::channel();
+        let check = move || {
+            let Some(refused) = stream::probe_refused(&agent, &url, &user_agent, CUT_PROBE_AT) else { return };
+            checked.store(true, Ordering::Relaxed);
+            if refused {
+                cut.store(true, Ordering::Relaxed);
+            }
+            let _ = answer.send(refused);
+        };
+        thread::Builder::new().name("bftx-musik-periksa".to_owned()).spawn(check).ok()?;
+        Some(probe)
+    }
+}
+
+/// Galat saat membuka audio. Kalau datanya memang tidak datang, itu galat
+/// jaringan dan boleh dicoba lagi, bukan berkas yang rusak.
+#[cfg(feature = "playback")]
+fn blame_network(err: Error, progress: &Progress) -> Error {
+    match progress.error().or_else(|| progress.trouble()) {
+        Some(detail) => Error::Network(detail),
+        None => err,
     }
 }
 

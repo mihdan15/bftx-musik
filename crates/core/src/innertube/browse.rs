@@ -103,6 +103,45 @@ pub(super) fn arrange(sources: Vec<Vec<Shelf>>, limit: usize) -> Vec<Shelf> {
     shelves
 }
 
+/// Umpan beranda dengan rak musik luar negeri di depan: lagunya, playlist
+/// internasional dari umpannya, lalu rak-rak dari tangga lagu luar negeri.
+pub(super) fn world_first(feed: Vec<Shelf>, songs: Option<Shelf>, charts: Vec<Shelf>, limit: usize) -> Vec<Shelf> {
+    let (world, rest): (Vec<Shelf>, Vec<Shelf>) = feed.into_iter().partition(is_world);
+    let all = songs.into_iter().chain(world).chain(charts).chain(rest);
+    arrange(vec![all.collect()], limit)
+}
+
+/// Rak playlist hits dari luar negeri di umpan beranda, misalnya "Hits
+/// Internasional".
+pub(super) fn is_world(shelf: &Shelf) -> bool {
+    let title = shelf.title.to_lowercase();
+    ["internasional", "international"].iter().any(|word| title.contains(word))
+}
+
+/// Rak berisi lagu-lagu pertama sebuah playlist.
+pub(super) fn songs_shelf(page: Page, title: &str) -> Option<Shelf> {
+    let cards: Vec<Card> = page.songs.into_iter().take(MAX_CARDS).map(Card::Song).collect();
+    (!cards.is_empty()).then(|| Shelf { title: title.to_owned(), cards })
+}
+
+/// Penyanyi teratas dan playlist tangga lagu dari halaman tangga lagu sebuah
+/// negara, dengan nama negaranya di judul raknya.
+pub(super) fn country_shelves(charts: Vec<Shelf>, country: &str) -> Vec<Shelf> {
+    let is_all = |shelf: &Shelf, wanted: fn(&Target) -> bool| {
+        shelf.cards.iter().all(|card| matches!(card, Card::Link(link) if wanted(&link.target)))
+    };
+    let (mut artists, mut playlists) = (None, None);
+    for shelf in charts {
+        if is_all(&shelf, |target| matches!(target, Target::Artist(_))) {
+            artists.get_or_insert(shelf);
+        } else if is_all(&shelf, |target| matches!(target, Target::Playlist(_))) {
+            playlists.get_or_insert(shelf);
+        }
+    }
+    let named = |shelf: Shelf| Shelf { title: format!("{} di {country}", shelf.title), ..shelf };
+    [artists, playlists].into_iter().flatten().map(named).collect()
+}
+
 /// Membaca halaman album, playlist, atau penyanyi dari jawaban `browse`.
 ///
 /// Jawaban yang bentuknya tidak dikenal menjadi galat, begitu juga jawaban

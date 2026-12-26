@@ -12,6 +12,8 @@ serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 rustls.workspace = true
+# Daftar sertifikat Mozilla, lihat src/http/connect.rs.
+webpki-roots = "1"
 # Dekode dan keluaran suara, hanya untuk pemutar desktop (fitur playback).
 # Versi Android memutar lagu dengan Media3, jadi keduanya tidak ikut.
 symphonia = { workspace = true, optional = true }
@@ -26,13 +28,8 @@ default = ["playback"]
 # Pemutar desktop: unduh, dekode, keluaran suara, dan pengendali pemutar.
 playback = ["dep:symphonia", "dep:rodio"]
 
-# Sertifikat diperiksa lewat penyimpanan sertifikat sistem operasi, supaya
-# aplikasi tetap jalan di komputer yang antivirusnya memeriksa lalu lintas
-# HTTPS.
+# Pemeriksa sertifikat sistem operasi, untuk komputer yang antivirusnya
+# memeriksa lalu lintas HTTPS. Di Android ia butuh bagian Java tersendiri, jadi
+# tidak ikut.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-ureq = { workspace = true, features = ["platform-verifier"] }
-
-# Di Android, sertifikat dibaca dari daftar Mozilla yang ikut di program,
-# karena pemeriksa sertifikat sistem butuh bagian Java tersendiri.
-[target.'cfg(target_os = "android")'.dependencies]
-ureq = { workspace = true, features = ["rustls-webpki-roots"] }
+rustls-platform-verifier = "0.7"

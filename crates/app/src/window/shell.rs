@@ -21,7 +21,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
 use winit::monitor::MonitorHandle;
-use winit::platform::windows::{CornerPreference, WindowExtWindows};
+use winit::platform::windows::{Color, CornerPreference, WindowExtWindows};
 use winit::window::{Icon, Window, WindowId};
 
 use super::{Error, Frame, Options, Program};
@@ -391,8 +391,22 @@ impl Open {
             commands
         };
         let stays = commands.contains(&ViewportCommand::CancelClose);
+        let full = commands.iter().rev().find_map(|command| match command {
+            ViewportCommand::Fullscreen(on) => Some(*on),
+            _ => None,
+        });
         egui_winit::process_viewport_commands(&self.ctx, &mut self.info, commands, &self.window, &mut self.actions);
+        if let Some(full) = full {
+            self.trim(full);
+        }
         close_asked && !stays
+    }
+
+    /// Jendela yang memenuhi layar bersudut siku dan tanpa garis tepi.
+    fn trim(&self, full: bool) {
+        let corners = if full { CornerPreference::DoNotRound } else { CornerPreference::Round };
+        self.window.set_corner_preference(corners);
+        self.window.set_border_color((!full).then_some(Color::SYSTEM_DEFAULT));
     }
 
     /// Menjalankan pekerjaan program tanpa menggambar.

@@ -2,6 +2,9 @@
 
 use std::fmt;
 
+/// Sebutan untuk berkas audio di [`Error::Status`].
+pub(crate) const AUDIO_FILE: &str = "berkas audio";
+
 /// Galat yang bisa muncul dari mesin.
 #[derive(Debug)]
 pub enum Error {
@@ -51,6 +54,18 @@ impl fmt::Display for Error {
             Error::Output(msg) => write!(f, "perangkat suara gagal dibuka: {msg}"),
             Error::SignedOut => write!(f, "YouTube tidak mengenali sesi akun Google ini"),
             Error::Io(err) => write!(f, "galat baca tulis: {err}"),
+        }
+    }
+}
+
+impl Error {
+    /// Mencoba lagi bisa menolong: jaringannya tersendat, servernya sedang
+    /// sibuk, atau alamat audionya kedaluwarsa.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Error::Network(_) | Error::Io(_) => true,
+            Error::Status { code, what } => matches!(code, 408 | 500..=599) || (*code == 403 && *what == AUDIO_FILE),
+            _ => false,
         }
     }
 }

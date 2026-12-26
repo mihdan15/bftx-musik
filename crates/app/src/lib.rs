@@ -9,6 +9,7 @@
 //! media Windows, dan ikon baki, dijalankan di [`App::tick`]. Bagian itu tetap
 //! jalan selama jendelanya disembunyikan ke baki.
 
+mod awake;
 pub mod browser;
 mod checkup;
 #[cfg(windows)]
@@ -35,6 +36,7 @@ pub mod playlists;
 mod profile;
 mod settings;
 pub mod single;
+mod stage;
 pub mod store;
 pub mod theme;
 pub mod tray;
@@ -51,11 +53,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bftx_musik_core::account::Session;
 use bftx_musik_core::lyrics::Found;
-use bftx_musik_core::model::{Account, AccountLibrary, Explore, Link, Mood, Page, SearchKind, Shelf, Song, Target};
+use bftx_musik_core::model::{
+    Account, AccountLibrary, Explore, HomeMusic, Link, Mood, Page, SearchKind, Shelf, Song, Target,
+};
 use bftx_musik_core::player::{Change, Player, Snapshot, Status};
 use bftx_musik_core::translate::Translation;
-use bftx_musik_core::{Engine, Error, equalizer, guard, palette, update};
+use bftx_musik_core::{Engine, Error, equalizer, guard, palette, recording, update};
 
+use crate::awake::Awake;
 use crate::checkup::Checkups;
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
@@ -162,7 +167,11 @@ const UNNAMED: &str = "Akun Google";
 /// Yang diminta ke mesin. Dijalankan di utas tersendiri.
 #[derive(Clone)]
 enum Request {
-    Home,
+    /// `home` membedakan permintaan beranda yang sudah disusul yang lain.
+    Home {
+        home: u64,
+        music: HomeMusic,
+    },
     Songs {
         search: u64,
         query: String,
@@ -202,6 +211,9 @@ enum Request {
     },
     Explore,
     Mood(Mood),
+    /// Rekaman album dari lagu yang gambarnya cuplikan video, untuk
+    /// sampulnya.
+    Recording(Song),
     /// Terjemahan baris-baris lirik `lines` ke bahasa `to`.
     Translate {
         video_id: String,
@@ -219,7 +231,10 @@ enum Request {
 
 /// Jawaban sebuah [`Request`].
 enum Arrival {
-    Home(Load<Vec<Shelf>>),
+    Home {
+        home: u64,
+        shelves: Load<Vec<Shelf>>,
+    },
     Songs {
         search: u64,
         songs: Load<Vec<Song>>,
@@ -262,6 +277,10 @@ enum Arrival {
         params: String,
         shelves: Load<Vec<Shelf>>,
     },
+    Recording {
+        video_id: String,
+        found: Result<Option<Song>, Error>,
+    },
     Translate {
         video_id: String,
         to: String,
@@ -278,7 +297,7 @@ impl Request {
     /// Menjalankan permintaan. Boleh menunggu jaringan.
     fn run(self, engine: &Engine) -> Arrival {
         match self {
-            Request::Home => Arrival::Home(loaded(engine.home())),
+            Request::Home { home, music } => Arrival::Home { home, shelves: loaded(engine.home(music)) },
             Request::Songs { search, query } => Arrival::Songs { search, songs: loaded(engine.search_songs(&query)) },
             Request::Links { search, kind, query } => {
                 Arrival::Links { search, kind, links: loaded(engine.search_links(&query, kind)) }
@@ -315,6 +334,10 @@ impl Request {
                 let shelves = loaded(engine.mood(&mood));
                 Arrival::Mood { params: mood.params, shelves }
             }
+            Request::Recording(song) => {
+                let found = engine.album_recording(&song);
+                Arrival::Recording { video_id: song.video_id, found }
+            }
             Request::Translate { video_id, to, lines } => {
                 let found = translated(engine.translate_lyrics(&lines, &to));
                 Arrival::Translate { video_id, to, found }
@@ -330,7 +353,7 @@ impl Request {
     /// Jawaban untuk permintaan yang tidak sempat dijalankan.
     fn failed(self, detail: &str) -> Arrival {
         match self {
-            Request::Home => Arrival::Home(failed(detail)),
+            Request::Home { home, .. } => Arrival::Home { home, shelves: failed(detail) },
             Request::Songs { search, .. } => Arrival::Songs { search, songs: failed(detail) },
             Request::Links { search, kind, .. } => Arrival::Links { search, kind, links: failed(detail) },
             Request::Page(target) => Arrival::Page { target, page: failed(detail) },
@@ -348,6 +371,9 @@ impl Request {
             }
             Request::Explore => Arrival::Explore(failed(detail)),
             Request::Mood(mood) => Arrival::Mood { params: mood.params, shelves: failed(detail) },
+            Request::Recording(song) => {
+                Arrival::Recording { video_id: song.video_id, found: Err(Error::Network(detail.to_owned())) }
+            }
             Request::Translate { video_id, to, .. } => Arrival::Translate { video_id, to, found: failed(detail) },
             Request::Latin { video_id, .. } => Arrival::Latin { video_id, found: failed(detail) },
             Request::Update => Arrival::Update(Err(Error::Network(detail.to_owned()))),
@@ -427,6 +453,13 @@ fn minutes_text(minutes: u32) -> String {
     if minutes.is_multiple_of(60) { format!("{} jam", minutes / 60) } else { format!("{minutes} menit") }
 }
 
+/// Gambar lagu yang sedang diputar: sampul albumnya, atau gambar lagunya
+/// sendiri kalau albumnya belum ketemu.
+fn cover_of<'a>(library: &'a Library, player: &'a Snapshot) -> Option<&'a str> {
+    let song = player.song.as_ref()?;
+    library.cover_of(&song.video_id).or(song.thumbnail.as_deref())
+}
+
 /// Judul jendela: lagu yang sedang dimuat atau diputar, supaya terbaca dari
 /// bilah tugas. Tanpa lagu, nama aplikasi.
 fn window_title(player: &Snapshot) -> String {
@@ -454,6 +487,14 @@ struct BigWindow {
     maximized: bool,
 }
 
+/// Jendela sebelum memenuhi layar.
+#[derive(Debug, Clone, Copy)]
+struct Unfilled {
+    /// Letaknya, dalam piksel layar.
+    outer: Option<egui::Rect>,
+    maximized: bool,
+}
+
 pub struct App {
     engine: Arc<Engine>,
     player: Player,
@@ -477,6 +518,8 @@ pub struct App {
     playlists: Playlists,
     /// Lagu terakhir yang dicatat di riwayat putar.
     last_played: Option<String>,
+    /// Lagu terakhir yang sampul albumnya sudah diurus.
+    cover_sought: Option<String>,
     /// Lirik per ID lagu.
     lyrics: HashMap<String, Load<Option<Found>>>,
     /// Terjemahan lirik per ID lagu dan bahasa tujuan.
@@ -492,6 +535,9 @@ pub struct App {
     update_due: Instant,
     /// Jendela besar yang ditinggalkan selama mini player dipakai.
     mini: Option<BigWindow>,
+    /// Jendela sebelum liriknya memenuhi layar, selama layarnya penuh.
+    full: Option<Unfilled>,
+    awake: Awake,
     /// Akun Google dan pustaka YouTube Music-nya.
     account: AccountState,
     /// Bertambah tiap kali sesi akun berganti, supaya jawaban untuk sesi
@@ -524,6 +570,8 @@ pub struct App {
     /// Halaman yang lagunya diputar begitu halamannya selesai dimuat.
     play_when_loaded: Option<Target>,
     home: Load<Vec<Shelf>>,
+    /// Nomor permintaan beranda yang terakhir.
+    home_id: u64,
     search: Option<SearchResults>,
     /// Nomor urut pencarian terakhir.
     search_id: u64,
@@ -626,6 +674,7 @@ impl App {
             library,
             playlists,
             last_played: None,
+            cover_sought: None,
             lyrics: HashMap::new(),
             translations: HashMap::new(),
             latin: HashMap::new(),
@@ -634,6 +683,8 @@ impl App {
             update,
             update_due,
             mini: None,
+            full: None,
+            awake: Awake::default(),
             account,
             account_generation: 0,
             checkups: Checkups::default(),
@@ -649,6 +700,7 @@ impl App {
             drawn: false,
             play_when_loaded: None,
             home: Load::Loading,
+            home_id: 0,
             search: None,
             search_id: 0,
             pages: HashMap::new(),
@@ -667,9 +719,19 @@ impl App {
             #[cfg(test)]
             sent: Vec::new(),
         };
-        app.send(Request::Home);
+        app.greet();
+        app.load_home();
         app.ask_account();
         app
+    }
+
+    /// Menyambung ke YouTube selagi jendelanya baru dibuka, supaya lagu
+    /// pertama tidak menunggunya.
+    fn greet(&self) {
+        if cfg!(not(test)) {
+            let engine = Arc::clone(&self.engine);
+            let _ = thread::Builder::new().name("bftx-musik-salam".to_owned()).spawn(move || engine.warm_up());
+        }
     }
 
     pub fn player(&self) -> &Player {
@@ -775,6 +837,16 @@ impl App {
         self.mini.is_some()
     }
 
+    /// Layar lirik sedang terbuka.
+    pub fn shows_lyrics(&self) -> bool {
+        self.view.stage.is_some()
+    }
+
+    /// Liriknya sedang memenuhi layar.
+    pub fn is_full(&self) -> bool {
+        self.full.is_some()
+    }
+
     pub fn images(&self) -> &Images {
         &self.images
     }
@@ -800,15 +872,19 @@ impl App {
             self.title = title;
         }
         self.record_play(&snapshot);
+        self.find_cover(&snapshot);
         if !self.hidden {
             self.follow_window(ctx);
         }
+        let minimized = ctx.input(|input| input.viewport().minimized.unwrap_or(false));
+        let read = self.full.is_some() && !self.hidden && !minimized;
+        self.awake.keep(read && snapshot.status == Status::Playing);
         let commands = self.media.as_ref().map(MediaControls::commands).unwrap_or_default();
         for command in commands {
             self.media_command(command, &snapshot);
         }
         if let Some(media) = &mut self.media {
-            media.update(&snapshot);
+            media.update(&snapshot, cover_of(&self.library, &snapshot));
         }
         self.tray_tick(ctx, &snapshot);
         self.close_to_tray(ctx);
@@ -1008,6 +1084,7 @@ impl App {
             update: &self.update,
             mini: self.mini.is_some(),
             player: &snapshot,
+            cover: cover_of(&self.library, &snapshot),
             suggestions: self.suggestions.as_ref(),
             sleep: self.sleep(),
             notice: self.notice.as_ref().map(|(text, _)| text.as_str()),
@@ -1045,6 +1122,7 @@ impl App {
                 self.radio_waiting = None;
                 self.player.play(songs, index);
             }
+            Action::Prepare(song) => self.player.prepare(song),
             Action::JumpTo(position) => {
                 self.radio_waiting = None;
                 self.player.jump_to(position);
@@ -1299,15 +1377,17 @@ impl App {
                 }
             }
             // Yang gagal dibuang, lalu halaman liriknya memintanya lagi.
+            Action::RetryLyrics => {
+                if let Some(song) = self.player.snapshot().song {
+                    self.lyrics.remove(&song.video_id);
+                }
+            }
             Action::RetryTranslation => {
                 self.translations.retain(|_, found| found.failure().is_none());
                 self.latin.retain(|_, found| found.failure().is_none());
             }
             Action::Retry => match self.route.clone() {
-                Route::Home => {
-                    self.home = Load::Loading;
-                    self.send(Request::Home);
-                }
+                Route::Home => self.load_home(),
                 Route::Search => {
                     if let Some(query) = self.search.as_ref().map(|search| search.query.clone()) {
                         self.start_search(query);
@@ -1316,20 +1396,15 @@ impl App {
                 Route::Page(target) => self.load_page(target),
                 Route::Explore => self.load_explore(),
                 Route::Mood(mood) => self.load_mood(mood),
-                // Lirik yang gagal dimuat diminta lagi oleh halamannya.
-                Route::Playing => {
-                    if let Some(song) = self.player.snapshot().song {
-                        self.lyrics.remove(&song.video_id);
-                    }
-                }
                 Route::Library => {
                     if let AccountState::SignedIn { library, .. } = &mut self.account {
                         *library = Load::Loading;
                         self.ask_account();
                     }
                 }
-                Route::Own(_) => {}
+                Route::Playing | Route::Own(_) => {}
             },
+            Action::Window(WindowAction::Fullscreen(on)) => self.fill_screen(on),
             Action::Window(action) => {
                 let command = match action {
                     WindowAction::Minimize => egui::ViewportCommand::Minimized(true),
@@ -1340,6 +1415,7 @@ impl App {
                     WindowAction::Close => egui::ViewportCommand::Close,
                     WindowAction::Drag => egui::ViewportCommand::StartDrag,
                     WindowAction::Resize(direction) => egui::ViewportCommand::BeginResize(direction),
+                    WindowAction::Fullscreen(on) => egui::ViewportCommand::Fullscreen(on),
                 };
                 self.ctx.send_viewport_cmd(command);
             }
@@ -1354,6 +1430,13 @@ impl App {
             Setting::Accent(id) => settings.accent = id.map(str::to_owned),
             Setting::BlurredBackdrop(on) => settings.blurred_backdrop = on,
             Setting::SideCover(on) => settings.side_cover = on,
+            Setting::HomeMusic(music) => {
+                settings.home_music = music;
+                // Beranda sebuah akun tidak bergantung pada pilihan ini.
+                if !self.engine.signed_in() {
+                    self.load_home();
+                }
+            }
             Setting::Equalizer(on) => {
                 settings.equalizer = on;
                 self.player.set_equalizer(settings.applied_gains());
@@ -1402,6 +1485,38 @@ impl App {
         }
     }
 
+    /// Letak jendela sekarang dalam piksel layar, dan dibesarkan atau
+    /// tidaknya.
+    fn window_now(&self) -> Unfilled {
+        self.ctx.input(|input| {
+            let (window, scale) = (input.viewport(), input.pixels_per_point());
+            Unfilled {
+                outer: window.outer_rect.map(|outer| outer * scale),
+                maximized: window.maximized.unwrap_or(false),
+            }
+        })
+    }
+
+    /// Memenuhi layar dengan jendelanya, atau mengembalikannya seperti semula.
+    fn fill_screen(&mut self, on: bool) {
+        use egui::ViewportCommand as Command;
+        if on && self.full.is_none() && self.mini.is_none() {
+            let now = self.window_now();
+            // Windows menyisakan bilah tugas di bawah jendela yang sedang
+            // dibesarkan, jadi jendelanya dipulihkan dulu.
+            if now.maximized {
+                self.ctx.send_viewport_cmd(Command::Maximized(false));
+            }
+            self.ctx.send_viewport_cmd(Command::Fullscreen(true));
+            self.full = Some(now);
+        } else if !on && let Some(before) = self.full.take() {
+            self.ctx.send_viewport_cmd(Command::Fullscreen(false));
+            if before.maximized {
+                self.ctx.send_viewport_cmd(Command::Maximized(true));
+            }
+        }
+    }
+
     /// Mengecilkan jendela menjadi mini player, atau mengembalikan jendela
     /// besarnya ke ukuran dan tempat semula.
     fn toggle_mini(&mut self) {
@@ -1414,12 +1529,13 @@ impl App {
             send(Command::Resizable(on));
             send(Command::EnableButtons { close: true, minimized: true, maximize: on });
         };
-        let (outer, maximized, scale) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (viewport.outer_rect, viewport.maximized.unwrap_or(false), input.pixels_per_point())
-        });
-        // Dalam piksel layar.
-        let now = outer.map(|outer| outer * scale);
+        let scale = ctx.pixels_per_point();
+        // Layar penuhnya ditinggalkan dulu. Yang diingat jendela sebelum itu.
+        let full = self.full.take();
+        if full.is_some() {
+            send(Command::Fullscreen(false));
+        }
+        let Unfilled { outer: now, maximized } = full.unwrap_or_else(|| self.window_now());
         if let Some(big) = self.mini.take() {
             snaps(true);
             send(Command::WindowLevel(egui::WindowLevel::Normal));
@@ -1577,11 +1693,16 @@ impl App {
         self.reload();
     }
 
+    fn load_home(&mut self) {
+        self.home = Load::Loading;
+        self.home_id += 1;
+        self.send(Request::Home { home: self.home_id, music: self.settings.home_music });
+    }
+
     /// Memuat ulang beranda dan halaman yang tersimpan, karena isinya
     /// bergantung pada akun.
     fn reload(&mut self) {
-        self.home = Load::Loading;
-        self.send(Request::Home);
+        self.load_home();
         self.pages.clear();
         self.explore = None;
         self.moods.clear();
@@ -1757,6 +1878,19 @@ impl App {
         }
     }
 
+    /// Mencari sampul album lagu yang baru dimuat, kalau gambarnya cuplikan
+    /// video. Yang gagal dicari dicoba lagi waktu lagunya diputar lain kali.
+    fn find_cover(&mut self, snapshot: &Snapshot) {
+        let Some(song) = &snapshot.song else { return };
+        if self.cover_sought.as_ref() == Some(&song.video_id) {
+            return;
+        }
+        self.cover_sought = Some(song.video_id.clone());
+        if recording::is_video(song) && self.library.cover_of(&song.video_id).is_none() {
+            self.send(Request::Recording(song.clone()));
+        }
+    }
+
     /// Mencatat ukuran dan letak jendelanya, untuk dibuka seperti itu lain
     /// kali.
     fn follow_window(&mut self, ctx: &egui::Context) {
@@ -1895,6 +2029,18 @@ impl App {
         self.run(request);
     }
 
+    /// Menyiapkan lagu sesi terakhir, supaya tombol putar langsung berbunyi.
+    /// Dikerjakan setelah berandanya datang, jadi tidak berebut jaringan.
+    fn prepare_last_song(&self) {
+        let snapshot = self.player.snapshot();
+        if let Some(song) = snapshot.song
+            && snapshot.status == Status::Idle
+            && cfg!(not(test))
+        {
+            self.player.prepare(song);
+        }
+    }
+
     #[cfg_attr(test, allow(dead_code))]
     fn run(&mut self, request: Request) {
         let engine = Arc::clone(&self.engine);
@@ -1919,7 +2065,12 @@ impl App {
     /// disusul, atau halaman yang sudah dibuang, dilewati.
     fn accept(&mut self, arrival: Arrival) {
         match arrival {
-            Arrival::Home(home) => self.home = home,
+            Arrival::Home { home, shelves } => {
+                if home == self.home_id {
+                    self.home = shelves;
+                    self.prepare_last_song();
+                }
+            }
             Arrival::Songs { search, songs } => {
                 if let Some(results) = self.search.as_mut().filter(|results| results.id == search) {
                     results.songs = songs;
@@ -1972,6 +2123,12 @@ impl App {
             Arrival::Mood { params, shelves } => {
                 if let Some(slot) = self.moods.get_mut(&params) {
                     *slot = shelves;
+                }
+            }
+            Arrival::Recording { video_id, found } => {
+                if let Ok(Some(Song { thumbnail: Some(cover), .. })) = found {
+                    self.library.found_cover(video_id, cover);
+                    self.save_library();
                 }
             }
             Arrival::Translate { video_id, to, found } => {
@@ -2079,10 +2236,11 @@ mod tests {
         /// Permintaan sejak terakhir ditanya, menurut namanya.
         fn sent(&mut self) -> Vec<&'static str> {
             let name = |request: Request| match request {
-                Request::Home => "beranda",
+                Request::Home { .. } => "beranda",
                 Request::Account { .. } => "akun",
                 Request::SignIn => "jendela masuk",
                 Request::Recognize { .. } => "periksa",
+                Request::Recording(_) => "sampul",
                 _ => "lain",
             };
             self.app.sent.drain(..).map(name).collect()
@@ -2363,6 +2521,48 @@ mod tests {
             thumbnail: None,
             explicit: false,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_music_video_gets_its_album_cover() {
+        const STILL: &str = "https://i.ytimg.com/vi/bbbbbbbbbb1/hqdefault.jpg";
+        const COVER: &str = "https://lh3.googleusercontent.com/sampul=w120-h120-l90-rj";
+        let mut desk = Desk::new("sampul");
+        desk.sent();
+        let shown = |id: &str, picture: &str| {
+            let song = Song { thumbnail: Some(picture.to_owned()), ..named_song(id) };
+            Snapshot { song: Some(song), ..Snapshot::default() }
+        };
+        let (video, album) = (shown("bbbbbbbbbb1", STILL), shown("aaaaaaaaaa1", COVER));
+
+        desk.app.find_cover(&album);
+        assert!(desk.sent().is_empty(), "sampulnya sudah dari albumnya");
+        for _ in 0..3 {
+            desk.app.find_cover(&video);
+        }
+        assert_eq!(desk.sent(), ["sampul"], "dicari sekali saja");
+        assert_eq!(cover_of(&desk.app.library, &video), Some(STILL), "selama dicari, gambar videonya");
+
+        // Gagal dicari: dicoba lagi waktu lagunya diputar lain kali.
+        let video_id = "bbbbbbbbbb1".to_owned();
+        let failed = Err(Error::Network("putus".to_owned()));
+        desk.app.accept(Arrival::Recording { video_id: video_id.clone(), found: failed });
+        desk.app.find_cover(&video);
+        assert!(desk.sent().is_empty());
+        desk.app.find_cover(&album);
+        desk.app.find_cover(&video);
+        assert_eq!(desk.sent(), ["sampul"]);
+
+        desk.app.accept(Arrival::Recording { video_id, found: Ok(album.song.clone()) });
+        assert_eq!(cover_of(&desk.app.library, &video), Some(COVER));
+        // Tetap diingat setelah aplikasinya dibuka lagi.
+        let mut later = Desk::reopened(desk.store.clone());
+        later.sent();
+        later.app.find_cover(&video);
+        assert!(later.sent().is_empty());
+        assert_eq!(cover_of(&later.app.library, &video), Some(COVER));
+        assert_eq!(cover_of(&later.app.library, &Snapshot::default()), None);
     }
 
     #[test]

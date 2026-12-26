@@ -12,19 +12,23 @@ use bftx_musik_core::player::{Snapshot, Status};
 use bftx_musik_core::translate::{self, Translation};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, CursorIcon, FontId, Label, Layout, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke,
+    Align, Color32, CursorIcon, FontId, Id, Label, Layout, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::paint::{self, Side};
 use crate::parts::{self, Cx, Lead, Place};
 use crate::view::{Action, Content, Load, Route, Setting, ViewState};
-use crate::widgets::{self, ChipState, CoverShape, PillLook};
-use crate::{gerak, theme};
+use crate::widgets::{self, ButtonLook, ChipState, CoverShape, Icon, PillLook};
+use crate::{gerak, stage, theme};
 
 const NOTHING_PLAYING: &str = "Belum ada lagu yang diputar. Pilih lagu dari Beranda atau dari hasil pencarian.";
 const TRANSLATE_OFFLINE: &str =
     "Tidak bisa terhubung ke Google Terjemahan. Periksa sambungan internet, lalu coba lagi.";
+pub(crate) const SEARCHING: &str = "Mencari lirik";
+pub(crate) const NO_LYRICS: &str = "LRCLIB dan YouTube Music belum punya lirik lagu ini.";
+pub(crate) const INSTRUMENTAL: &str = "Lagu ini instrumental, tanpa lirik.";
+pub(crate) const UNTIMED: &str = "Lirik ini tanpa waktu, jadi tidak mengikuti lagu.";
 
 /// Yang tampil di samping sampul besar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41,7 +45,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         return parts::notice(ui, NOTHING_PLAYING, None, false);
     };
     let area = ui.max_rect();
-    let url = song.thumbnail.as_deref();
+    let url = content.cover;
     let color = url.and_then(|url| cx.images.color(url)).unwrap_or(theme::accent());
 
     // Latar: sampul kabur memenuhi lembar isi, atau warna tema saja.
@@ -119,6 +123,12 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
     let used = tabs.min_rect().right();
     let mut top = row.bottom() + 10.0;
     if state.beside == Beside::Lyrics {
+        let enlarge = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), Vec2::splat(32.0));
+        let (id, look) = (Id::unique("besarkan-lirik"), ButtonLook::Switch(false));
+        if widgets::icon_button(ui, enlarge, id, Icon::Fill, "Besarkan lirik", look, true).clicked() {
+            stage::toggle(state, ui, cx.actions);
+        }
+        let row = row.with_max_x(enlarge.left() - 8.0);
         top = lyrics_switches(ui, cx, content, row, used, top);
     }
 
@@ -205,7 +215,7 @@ fn tab(ui: &mut Ui, label: &str, active: bool) -> Response {
 }
 
 /// Lirik lagu yang diputar, kalau sudah ada dan punya kata-kata.
-fn words<'a>(content: &Content<'a>) -> Option<&'a Found> {
+pub(crate) fn words<'a>(content: &Content<'a>) -> Option<&'a Found> {
     content.lyrics?.ready()?.as_ref().filter(|found| found.lyrics != Lyrics::Instrumental)
 }
 
@@ -231,7 +241,14 @@ fn chip_state<T>(on: bool, load: Option<&Load<T>>) -> ChipState {
 /// Sakelar terjemahan dan bacaan Latin, di kanan baris tab atau di baris
 /// sendiri kalau tidak muat. `used` tepi kanan tabnya, dan `top` tempat isi
 /// panel kalau sakelarnya tidak ada. Mengembalikan tempat isi panel mulai.
-fn lyrics_switches(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>, row: Rect, used: f32, top: f32) -> f32 {
+pub(crate) fn lyrics_switches(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    content: &Content<'_>,
+    row: Rect,
+    used: f32,
+    top: f32,
+) -> f32 {
     const GAP: f32 = 8.0;
     let Some(found) = words(content) else { return top };
     let settings = content.settings;
@@ -275,30 +292,24 @@ fn lyrics_switches(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>, row: Rec
 fn lyrics_view(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song, content: &Content<'_>) {
     let Some(lyrics) = content.lyrics else {
         cx.actions.push(Action::NeedLyrics { song: song.clone(), length: cx.player.duration });
-        return parts::notice(ui, "Mencari lirik", None, true);
+        return parts::notice(ui, SEARCHING, None, true);
     };
     match lyrics {
-        Load::Loading => parts::notice(ui, "Mencari lirik", None, true),
+        Load::Loading => parts::notice(ui, SEARCHING, None, true),
         Load::Failed { offline, detail } => {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.3).max(16.0));
-                let text = if *offline {
-                    "Tidak bisa terhubung ke LRCLIB. Periksa sambungan internet, lalu coba lagi."
-                } else {
-                    "Lirik tidak bisa dimuat."
-                };
+                let text = failure_text(*offline);
                 ui.add(Label::new(RichText::new(text).font(theme::regular(15.0)).color(theme::muted())).wrap());
                 ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::faint()));
                 ui.add_space(12.0);
                 if widgets::pill_button(ui, None, "Coba lagi", "Coba lagi", PillLook::Quiet).clicked() {
-                    cx.actions.push(Action::Retry);
+                    cx.actions.push(Action::RetryLyrics);
                 }
             });
         }
-        Load::Ready(None) => parts::notice(ui, "LRCLIB dan YouTube Music belum punya lirik lagu ini.", None, false),
-        Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, .. })) => {
-            parts::notice(ui, "Lagu ini instrumental, tanpa lirik.", None, false)
-        }
+        Load::Ready(None) => parts::notice(ui, NO_LYRICS, None, false),
+        Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, .. })) => parts::notice(ui, INSTRUMENTAL, None, false),
         Load::Ready(Some(found)) => {
             let extras = Extras::of(cx, song, found, content);
             match &found.lyrics {
@@ -310,20 +321,29 @@ fn lyrics_view(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song,
     }
 }
 
+/// Kenapa liriknya tidak bisa dimuat.
+pub(crate) fn failure_text(offline: bool) -> &'static str {
+    if offline {
+        "Tidak bisa terhubung ke LRCLIB. Periksa sambungan internet, lalu coba lagi."
+    } else {
+        "Lirik tidak bisa dimuat."
+    }
+}
+
 /// Isi tambahan di bawah tiap baris lirik, dan ukuran tulisannya.
-struct Extras<'a> {
-    translation: Option<&'a Translation>,
-    latin: Option<&'a [Option<String>]>,
+pub(crate) struct Extras<'a> {
+    pub translation: Option<&'a Translation>,
+    pub latin: Option<&'a [Option<String>]>,
     /// Ukuran huruf baris liriknya.
-    points: f32,
+    pub points: f32,
     /// Keterangan di atas lirik: kenapa terjemahannya tidak ada. Isi keduanya
     /// benar kalau bisa dicoba lagi.
-    note: Option<(String, bool)>,
+    pub note: Option<(String, bool)>,
 }
 
 impl<'a> Extras<'a> {
     /// Isi tambahan yang sedang dinyalakan. Yang belum ada diminta.
-    fn of(cx: &mut Cx<'_>, song: &Song, found: &Found, content: &Content<'a>) -> Extras<'a> {
+    pub fn of(cx: &mut Cx<'_>, song: &Song, found: &Found, content: &Content<'a>) -> Extras<'a> {
         let settings = content.settings;
         let mut extras = Extras { translation: None, latin: None, points: settings.lyrics_size.points(), note: None };
         let failure = |(offline, detail): (bool, &str)| {
@@ -357,7 +377,7 @@ impl<'a> Extras<'a> {
 
     /// Teks baris ke-`index`: liriknya, lalu bacaan Latin dan terjemahannya
     /// dengan huruf yang lebih kecil.
-    fn job(&self, index: usize, line: &str, font: FontId, ink: Color32) -> LayoutJob {
+    pub fn job(&self, index: usize, line: &str, font: FontId, ink: Color32) -> LayoutJob {
         let small = (font.size * 0.62).round().max(13.0);
         let mut job = LayoutJob::default();
         job.append(line, 0.0, TextFormat::simple(font, ink));
@@ -409,8 +429,7 @@ impl<'a> Extras<'a> {
 fn plain_lyrics(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, lines: &[String], source: &Source, extras: &Extras<'_>) {
     ScrollArea::vertical().id_salt(("lirik", song.video_id.as_str())).auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let note = "Lirik ini tanpa waktu, jadi tidak mengikuti lagu.";
-        ui.label(RichText::new(note).font(theme::regular(13.0)).color(theme::strong().gamma_multiply(0.55)));
+        ui.label(RichText::new(UNTIMED).font(theme::regular(13.0)).color(theme::strong().gamma_multiply(0.55)));
         ui.add_space(10.0);
         extras.show_note(ui, cx);
         let ink = theme::strong().gamma_multiply(0.85);
@@ -428,13 +447,46 @@ fn plain_lyrics(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, lines: &[String], sou
 
 /// Langkah tombol geser lirik, dalam sepersepuluh detik.
 const SHIFT_STEP: i32 = 5;
+const EARLIER: &str = "Tampilkan lirik setengah detik lebih cepat";
+const LATER: &str = "Tampilkan lirik setengah detik lebih lambat";
+const UNSHIFTED: &str = "Kembalikan waktu lirik";
 
-/// Letak lagu di lirik bertimer, dengan geseran waktu pilihan pengguna.
-pub struct Timing {
+/// Posisi lagu menurut liriknya: posisi dari pemutar, dengan geseran waktu
+/// pilihan pengguna.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Clock {
     /// Geseran dalam sepersepuluh detik: positif berarti baris tampil lebih
     /// cepat.
-    shift: i32,
-    moved: Duration,
+    pub shift: i32,
+    pub position: Duration,
+}
+
+impl Clock {
+    pub fn read(state: &ViewState, player: &Snapshot, song: &Song) -> Clock {
+        let shift = match &state.lyrics_shift {
+            Some((id, tenths)) if *id == song.video_id => *tenths,
+            _ => 0,
+        };
+        let moved = Clock::length(shift);
+        // Baris tampil lebih cepat: anggap lagunya sudah lebih jauh.
+        let position = if shift >= 0 { player.position + moved } else { player.position.saturating_sub(moved) };
+        Clock { shift, position }
+    }
+
+    fn length(shift: i32) -> Duration {
+        Duration::from_millis(u64::from(shift.unsigned_abs()) * 100)
+    }
+
+    /// Posisi lagu saat baris berwaktu `at` tampil.
+    pub fn song_time(self, at: Duration) -> Duration {
+        let moved = Clock::length(self.shift);
+        if self.shift >= 0 { at.saturating_sub(moved) } else { at + moved }
+    }
+}
+
+/// Letak lagu di lirik bertimer.
+pub struct Timing {
+    clock: Clock,
     /// Baris yang sedang dinyanyikan.
     pub current: Option<usize>,
 }
@@ -442,21 +494,21 @@ pub struct Timing {
 /// Mencari baris yang sedang dinyanyikan, dan meminta bingkai berikutnya saat
 /// baris sesudahnya mulai.
 pub fn timing(ui: &Ui, state: &ViewState, player: &Snapshot, song: &Song, lines: &[Line]) -> Timing {
-    let shift = match &state.lyrics_shift {
-        Some((id, tenths)) if *id == song.video_id => *tenths,
-        _ => 0,
-    };
-    let moved = Duration::from_millis(u64::from(shift.unsigned_abs()) * 100);
-    // Baris tampil lebih cepat: anggap lagunya sudah lebih jauh.
-    let position = if shift >= 0 { player.position + moved } else { player.position.saturating_sub(moved) };
-    let current = lines.iter().rposition(|line| line.at <= position);
+    let clock = Clock::read(state, player, song);
+    let current = lines.iter().rposition(|line| line.at <= clock.position);
     if player.status == Status::Playing
         && let Some(next) = lines.get(current.map_or(0, |index| index + 1))
     {
-        let wait = next.at.saturating_sub(position).max(Duration::from_millis(40));
+        let wait = next.at.saturating_sub(clock.position).max(Duration::from_millis(40));
         ui.ctx().request_repaint_after(wait);
     }
-    Timing { shift, moved, current }
+    Timing { clock, current }
+}
+
+/// Lirik ini dibuat untuk versi lagu yang lebih panjang: baris terakhirnya
+/// sesudah lagu selesai.
+pub(crate) fn made_for_longer(player: &Snapshot, lines: &[Line]) -> bool {
+    player.duration.zip(lines.last()).is_some_and(|(length, last)| last.at > length + Duration::from_secs(2))
 }
 
 /// Lirik tersinkron: baris yang sedang dinyanyikan terang, dan daftarnya
@@ -472,11 +524,8 @@ fn synced_lyrics(
     source: &Source,
     extras: &Extras<'_>,
 ) {
-    let Timing { shift, moved, current } = timing(ui, state, cx.player, song, lines);
-    // Baris terakhir sesudah lagu selesai: waktunya dibuat untuk versi lagu
-    // yang lebih panjang.
-    let other_version =
-        cx.player.duration.zip(lines.last()).is_some_and(|(length, last)| last.at > length + Duration::from_secs(2));
+    let Timing { clock, current } = timing(ui, state, cx.player, song, lines);
+    let other_version = made_for_longer(cx.player, lines);
 
     ScrollArea::vertical().id_salt(("lirik", song.video_id.as_str())).auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -512,19 +561,28 @@ fn synced_lyrics(
                 }
             }
             if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                // Lompat ke saat baris itu tampil, dengan geserannya.
-                let target = if shift >= 0 { line.at.saturating_sub(moved) } else { line.at + moved };
-                cx.actions.push(Action::Seek(target));
+                cx.actions.push(Action::Seek(clock.song_time(line.at)));
             }
         }
         lyrics_source(ui, source, extras);
-        lyrics_shifter(ui, state, song, shift);
+        lyrics_shifter(ui, state, song, clock.shift);
     });
+}
+
+/// Panjang geseran lirik untuk dibaca, misalnya "0,5".
+fn seconds(tenths: i32) -> String {
+    format!("{},{}", tenths.abs() / 10, tenths.abs() % 10)
+}
+
+/// Menggeser lirik lagu ini menjadi `tenths` sepersepuluh detik, paling jauh
+/// sepuluh detik.
+fn set_shift(state: &mut ViewState, song: &Song, tenths: i32) {
+    state.lyrics_shift = Some((song.video_id.clone(), tenths.clamp(-100, 100)));
+    state.lyrics_line = None;
 }
 
 /// Tombol untuk menggeser waktu lirik, dan geseran yang sedang dipakai.
 fn lyrics_shifter(ui: &mut Ui, state: &mut ViewState, song: &Song, shift: i32) {
-    let seconds = |tenths: i32| format!("{},{}", tenths.abs() / 10, tenths.abs() % 10);
     let note = match shift {
         0 => "Kalau lirik tidak pas dengan lagu, geser waktunya:".to_owned(),
         shift if shift > 0 => format!("Lirik digeser {} detik lebih cepat.", seconds(shift)),
@@ -534,29 +592,77 @@ fn lyrics_shifter(ui: &mut Ui, state: &mut ViewState, song: &Song, shift: i32) {
     ui.add_space(6.0);
     let mut changed = None;
     ui.horizontal(|ui| {
-        let earlier = "Tampilkan lirik setengah detik lebih cepat";
-        if widgets::pill_button(ui, None, "Lebih cepat", earlier, PillLook::Quiet).clicked() {
+        if widgets::pill_button(ui, None, "Lebih cepat", EARLIER, PillLook::Quiet).clicked() {
             changed = Some(shift + SHIFT_STEP);
         }
-        let later = "Tampilkan lirik setengah detik lebih lambat";
-        if widgets::pill_button(ui, None, "Lebih lambat", later, PillLook::Quiet).clicked() {
+        if widgets::pill_button(ui, None, "Lebih lambat", LATER, PillLook::Quiet).clicked() {
             changed = Some(shift - SHIFT_STEP);
         }
-        if shift != 0
-            && widgets::pill_button(ui, None, "Kembalikan", "Kembalikan waktu lirik", PillLook::Quiet).clicked()
-        {
+        if shift != 0 && widgets::pill_button(ui, None, "Kembalikan", UNSHIFTED, PillLook::Quiet).clicked() {
             changed = Some(0);
         }
     });
     if let Some(tenths) = changed {
-        state.lyrics_shift = Some((song.video_id.clone(), tenths.clamp(-100, 100)));
-        state.lyrics_line = None;
+        set_shift(state, song, tenths);
     }
     ui.add_space(12.0);
 }
 
+/// Seperti [`lyrics_shifter`] dalam satu baris rata kanan di `rect`: dua siku
+/// yang mengapit geseran yang sedang dipakai. Mengembalikan tepi kirinya.
+pub(crate) fn small_shifter(ui: &mut Ui, state: &mut ViewState, song: &Song, shift: i32, rect: Rect) -> f32 {
+    const BUTTON: f32 = 28.0;
+    let text = match shift {
+        0 => "Waktu lirik".to_owned(),
+        shift if shift > 0 => format!("{} detik lebih cepat", seconds(shift)),
+        shift => format!("{} detik lebih lambat", seconds(shift)),
+    };
+    let galley = ui.painter().layout_no_wrap(text, theme::semibold(12.5), Color32::PLACEHOLDER);
+    let button =
+        |right: f32| Rect::from_min_size(pos2(right - BUTTON, rect.center().y - BUTTON / 2.0), Vec2::splat(BUTTON));
+    let id = |salt: &str| Id::unique(("geser-lirik", salt));
+    let look = ButtonLook::Switch(false);
+    let mut changed = None;
+    let earlier = button(rect.right());
+    if widgets::icon_button(ui, earlier, id("cepat"), Icon::Right, EARLIER, look, true).clicked() {
+        changed = Some(shift + SHIFT_STEP);
+    }
+    // Mengeklik geserannya mengembalikannya.
+    let label = Rect::from_min_max(
+        pos2(earlier.left() - 6.0 - galley.size().x, rect.top()),
+        pos2(earlier.left() - 6.0, rect.bottom()),
+    );
+    let sense = if shift == 0 { Sense::hover() } else { Sense::click() };
+    let response = ui.interact(label, id("sekarang"), sense);
+    let (role, name) = if shift == 0 { (Role::Label, "Waktu lirik") } else { (Role::Button, UNSHIFTED) };
+    response.widget_info(|| WidgetInfo::labeled(role, true, name));
+    let ink = theme::strong().gamma_multiply(if shift != 0 && response.hovered() { 1.0 } else { 0.6 });
+    let at = pos2(label.left(), label.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, ink);
+    if shift != 0 && response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(UNSHIFTED).clicked() {
+        changed = Some(0);
+    }
+    let later = button(label.left() - 6.0);
+    if widgets::icon_button(ui, later, id("lambat"), Icon::Left, LATER, look, true).clicked() {
+        changed = Some(shift - SHIFT_STEP);
+    }
+    if let Some(tenths) = changed {
+        set_shift(state, song, tenths);
+    }
+    later.left()
+}
+
 /// Sumber lirik dan terjemahannya, di bawah lirik.
 fn lyrics_source(ui: &mut Ui, source: &Source, extras: &Extras<'_>) {
+    ui.add_space(24.0);
+    let text = source_text(source, extras);
+    let text = RichText::new(text).font(theme::regular(12.5)).color(theme::strong().gamma_multiply(0.45));
+    ui.add(Label::new(text).wrap());
+    ui.add_space(12.0);
+}
+
+/// Dari mana lirik dan terjemahannya.
+pub(crate) fn source_text(source: &Source, extras: &Extras<'_>) -> String {
     let mut text = match source {
         Source::Lrclib => "Lirik dari LRCLIB".to_owned(),
         Source::YouTube { credit: Some(credit) } => format!("Lirik dari YouTube Music. {credit}"),
@@ -565,8 +671,5 @@ fn lyrics_source(ui: &mut Ui, source: &Source, extras: &Extras<'_>) {
     if let Some(credit) = extras.credit() {
         text = format!("{}. {credit}.", text.trim_end_matches('.'));
     }
-    ui.add_space(24.0);
-    let text = RichText::new(text).font(theme::regular(12.5)).color(theme::strong().gamma_multiply(0.45));
-    ui.add(Label::new(text).wrap());
-    ui.add_space(12.0);
+    text
 }

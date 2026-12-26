@@ -6,6 +6,7 @@ use ureq::Agent;
 
 use crate::error::{Error, Result};
 use crate::http::UA_WEB;
+use crate::model::is_video_id;
 
 /// Batas ukuran satu gambar. Sampul 544 piksel sekitar 60 KB, jadi batas ini
 /// hanya menahan jawaban yang salah.
@@ -17,6 +18,10 @@ const HOSTS: [&str; 3] = ["googleusercontent.com", "ggpht.com", "ytimg.com"];
 
 /// Sisi gambar paling besar yang diminta dari server.
 const MAX_SIDE: u32 = 2048;
+
+/// Gambar video yang disebut YouTube selebar 400x225. Untuk permintaan sampai
+/// sebesar ini gambar itu masih cukup, di atasnya dipakai yang 1280x720.
+const SMALL_VIDEO_PICTURE: u32 = 384;
 
 /// Alamat gambar yang sama, dengan lebar dan tinggi paling besar `pixels`.
 ///
@@ -49,6 +54,31 @@ pub fn covering(url: &str, pixels: u32) -> String {
     let scale =
         |value: u32| (u64::from(value) * u64::from(pixels) / u64::from(shorter)).clamp(1, u64::from(MAX_SIDE)) as u32;
     rewrite(url, |side, value| if side == "s" { pixels } else { scale(value) })
+}
+
+/// Alamat-alamat untuk mengambil gambar `url` dengan sisi terpendek `pixels`,
+/// dicoba berurutan.
+///
+/// Gambar video punya versi 1280x720 di alamat lain. Video lama tidak selalu
+/// memilikinya, jadi alamat aslinya tetap yang terakhir.
+pub fn addresses(url: &str, pixels: u32) -> Vec<String> {
+    let large = (pixels > SMALL_VIDEO_PICTURE)
+        .then(|| video_of(url))
+        .flatten()
+        .map(|id| format!("https://i.ytimg.com/vi/{id}/hq720.jpg"));
+    large.into_iter().chain([covering(url, pixels)]).collect()
+}
+
+/// Gambar cuplikan video dari YouTube: melebar, bukan sampul persegi.
+pub fn is_video_picture(url: &str) -> bool {
+    url.starts_with("https://i.ytimg.com/")
+}
+
+/// ID video pada alamat gambar `https://i.ytimg.com/vi/<id>/...`.
+fn video_of(url: &str) -> Option<&str> {
+    let path = url.strip_prefix("https://i.ytimg.com/")?;
+    let id = path.strip_prefix("vi/").or_else(|| path.strip_prefix("vi_webp/"))?.split('/').next()?;
+    is_video_id(id).then_some(id)
 }
 
 /// Mengganti angka ukuran (`w`, `h`, `s`) di ujung alamat gambar Google.
@@ -174,6 +204,26 @@ mod tests {
             covering("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg", 176),
             "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"
         );
+    }
+
+    #[test]
+    fn large_video_pictures_come_from_another_address() {
+        let small = "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg?sqp=-oaymwEWCJADEOEB&rs=AMzJL3k";
+        assert_eq!(addresses(small, 384), [small]);
+        assert_eq!(addresses(small, 385), ["https://i.ytimg.com/vi/abcdefghijk/hq720.jpg", small]);
+        // Alamat yang bukan gambar video YouTube tidak punya versi lain.
+        for url in [
+            "https://i.ytimg.com/vi/bukan-id/hqdefault.jpg",
+            "https://i.ytimg.com/an/abcdefghijk/x.jpg",
+            "https://yt3.ggpht.com/vi/abcdefghijk/hqdefault.jpg",
+        ] {
+            assert_eq!(addresses(url, 1024), [url]);
+        }
+        assert_eq!(
+            addresses("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", 1024),
+            ["https://lh3.googleusercontent.com/abc=w1024-h1024-l90-rj"]
+        );
+        assert!(is_video_picture(small) && !is_video_picture("https://lh3.googleusercontent.com/abc=w120-h120"));
     }
 
     #[test]

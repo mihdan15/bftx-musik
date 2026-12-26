@@ -65,7 +65,7 @@ mod windows_check {
                 println!("Kontrol media : {}", if self.media.is_some() { "terdaftar" } else { "gagal" });
             }
             if let Some(media) = &mut self.media {
-                media.update(&self.player);
+                media.update(&self.player, None);
             }
             if !self.reported && self.started.elapsed() > Duration::from_secs(3) {
                 self.reported = true;

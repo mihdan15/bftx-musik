@@ -5,6 +5,7 @@
 //! berlaku, jadi tidak ada tombol simpan.
 
 use bftx_musik_core::equalizer::{self, BANDS, Gains};
+use bftx_musik_core::model::HomeMusic;
 use bftx_musik_core::palette::{self, ACCENTS, Palette, THEMES};
 use bftx_musik_core::{translate, update};
 use egui::{
@@ -43,6 +44,7 @@ const THEME: &str = "Tema";
 const ACCENT: &str = "Warna aksen";
 const BACKDROP: &str = "Latar dari sampul lagu";
 const SIDE_COVER: &str = "Sampul di sisi kiri";
+const HOME_MUSIC: &str = "Musik di beranda";
 const OPEN_MINI: &str = "Buka mini player";
 const MINI_ON_TOP: &str = "Tetap di atas jendela lain";
 const MINI_LYRICS: &str = "Baris lirik di mini player";
@@ -117,7 +119,7 @@ impl Section {
 
 /// Yang bisa dicari: bagiannya, judul barisnya, dan kata lain yang mungkin
 /// diketik orang untuk mencarinya.
-const ENTRIES: [(Section, &str, &str); 25] = [
+const ENTRIES: [(Section, &str, &str); 26] = [
     (Section::Playback, AUTOPLAY, "autoplay radio otomatis lanjut"),
     (Section::Playback, NORMALIZE, "normalisasi volume nyaring loudness"),
     (Section::Equalizer, EQUALIZER, "eq nada suara"),
@@ -130,6 +132,7 @@ const ENTRIES: [(Section, &str, &str); 25] = [
     (Section::Theme, ACCENT, "pink merah oranye kuning hijau biru ungu"),
     (Section::Look, BACKDROP, "blur kabur gambar"),
     (Section::Look, SIDE_COVER, "gambar album"),
+    (Section::Look, HOME_MUSIC, "fyp internasional luar negeri barat kpop lokal indonesia"),
     (Section::Mini, OPEN_MINI, "jendela kecil"),
     (Section::Mini, MINI_ON_TOP, "always on top"),
     (Section::Mini, MINI_LYRICS, "jendela kecil"),
@@ -819,6 +822,17 @@ fn look(ui: &mut Ui, dialog: &mut Dialog, content: &Content<'_>, actions: &mut V
     if switch(ui, dialog, SIDE_COVER, detail, settings.side_cover) {
         actions.push(Action::Set(Setting::SideCover(!settings.side_cover)));
     }
+
+    let detail =
+        "Yang tampil lebih dulu selama belum masuk dengan akun Google. Setelah masuk, isinya mengikuti akun Anda.";
+    let (rect, control) = widgets::control_row(ui, HOME_MUSIC, detail, vec2(214.0, 36.0));
+    let options = [HomeMusic::World, HomeMusic::Local];
+    let selected = options.iter().position(|music| *music == settings.home_music).unwrap_or(0);
+    let id = Id::unique("musik-beranda");
+    if let Some(index) = widgets::choices(ui, control, id, HOME_MUSIC, &["Internasional", "Lokal"], selected) {
+        actions.push(Action::Set(Setting::HomeMusic(options[index])));
+    }
+    dialog.mark(ui, HOME_MUSIC, rect);
 }
 
 fn mini(ui: &mut Ui, dialog: &mut Dialog, content: &Content<'_>, actions: &mut Vec<Action>) {
@@ -955,13 +969,15 @@ fn history_row(
 }
 
 /// Tombol papan ketik yang berlaku di jendela, dan gunanya.
-const KEYS: [(&str, &[&str]); 9] = [
+const KEYS: [(&str, &[&str]); 11] = [
     ("Putar atau jeda", &["Spasi"]),
     ("Lagu berikutnya", &["Ctrl", "Kanan"]),
     ("Lagu sebelumnya", &["Ctrl", "Kiri"]),
     ("Pindah ke kolom cari", &["Ctrl", "F"]),
     ("Halaman sebelumnya", &["Alt", "Kiri"]),
     ("Halaman berikutnya", &["Alt", "Kanan"]),
+    ("Buka atau tutup layar lirik", &["Ctrl", "L"]),
+    ("Lirik memenuhi layar", &["F11"]),
     ("Buka atau tutup mini player", &["Ctrl", "M"]),
     ("Buka pengaturan", &["Ctrl", "Koma"]),
     ("Cari pengaturan", &["/"]),

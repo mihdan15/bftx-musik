@@ -26,6 +26,7 @@ pub enum Command {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Shown {
     song: Option<String>,
+    cover: Option<String>,
     status: Option<Status>,
     next: bool,
     previous: bool,
@@ -35,10 +36,11 @@ struct Shown {
 }
 
 impl Shown {
-    fn of(player: &Snapshot) -> Shown {
+    fn of(player: &Snapshot, cover: Option<&str>) -> Shown {
         let active = matches!(player.status, Status::Playing | Status::Paused);
         Shown {
             song: player.song.as_ref().map(|song| song.video_id.clone()),
+            cover: cover.map(str::to_owned),
             status: player.song.as_ref().map(|_| player.status),
             next: player.has_next(),
             previous: player.has_previous() || active,
@@ -76,7 +78,7 @@ impl MediaControls {
         Err("kontrol media hanya ada di Windows".to_owned())
     }
 
-    pub fn update(&mut self, _player: &Snapshot) {}
+    pub fn update(&mut self, _player: &Snapshot, _cover: Option<&str>) {}
 }
 
 #[cfg(windows)]
@@ -88,11 +90,11 @@ impl MediaControls {
         attach(window, Arc::new(wake)).map_err(|err| err.message())
     }
 
-    /// Mengirim keadaan pemutar ke Windows: lagu, jeda atau berjalan, tombol
-    /// yang bisa dipakai, dan posisi. Kalau Windows menolak, kontrolnya hanya
-    /// tidak diperbarui.
-    pub fn update(&mut self, player: &Snapshot) {
-        let now = Shown::of(player);
+    /// Mengirim keadaan pemutar ke Windows: lagu dan sampulnya, jeda atau
+    /// berjalan, tombol yang bisa dipakai, dan posisi. Kalau Windows menolak,
+    /// kontrolnya hanya tidak diperbarui.
+    pub fn update(&mut self, player: &Snapshot, cover: Option<&str>) {
+        let now = Shown::of(player, cover);
         if now == self.shown {
             return;
         }
@@ -165,7 +167,7 @@ fn show(
     use windows::Storage::Streams::RandomAccessStreamReference;
     use windows::core::HSTRING;
 
-    if now.song != before.song {
+    if now.song != before.song || now.cover != before.cover {
         let updater = controls.DisplayUpdater()?;
         updater.ClearAll()?;
         if let Some(song) = &player.song {
@@ -177,8 +179,8 @@ fn show(
                 music.SetAlbumTitle(&HSTRING::from(album.name.as_str()))?;
             }
             // Windows mengambil sampulnya sendiri dari alamat ini.
-            if let Some(url) = song.thumbnail.as_deref().filter(|url| url.starts_with("https://")) {
-                let uri = Uri::CreateUri(&HSTRING::from(bftx_musik_core::images::sized(url, 300)))?;
+            if let Some(url) = now.cover.as_deref().filter(|url| url.starts_with("https://")) {
+                let uri = Uri::CreateUri(&HSTRING::from(bftx_musik_core::images::sized(url, 544)))?;
                 updater.SetThumbnail(&RandomAccessStreamReference::CreateFromUri(&uri)?)?;
             }
         }
@@ -245,20 +247,24 @@ mod tests {
 
     #[test]
     fn only_changes_are_sent() {
-        let first = Shown::of(&snapshot("aaaaaaaaaa1", Status::Playing, 10));
+        let of = |id: &str, position: u64| Shown::of(&snapshot(id, Status::Playing, position), None);
+        let first = of("aaaaaaaaaa1", 10);
         assert_eq!(first.status, Some(Status::Playing));
         assert!(first.next && first.previous);
 
         // Berjalan biasa: posisi tidak dikirim tiap detik.
-        let later = Shown::of(&snapshot("aaaaaaaaaa1", Status::Playing, 13));
+        let later = of("aaaaaaaaaa1", 13);
         assert!(!later.timeline_moved(&first));
         // Melompat maju jauh, mundur, atau ganti lagu: dikirim.
-        assert!(Shown::of(&snapshot("aaaaaaaaaa1", Status::Playing, 60)).timeline_moved(&first));
-        assert!(Shown::of(&snapshot("aaaaaaaaaa1", Status::Playing, 2)).timeline_moved(&first));
-        assert!(Shown::of(&snapshot("aaaaaaaaaa2", Status::Playing, 10)).timeline_moved(&first));
+        assert!(of("aaaaaaaaaa1", 60).timeline_moved(&first));
+        assert!(of("aaaaaaaaaa1", 2).timeline_moved(&first));
+        assert!(of("aaaaaaaaaa2", 10).timeline_moved(&first));
+        // Sampul albumnya baru ketemu: dikirim, tanpa mengubah posisinya.
+        let covered = Shown::of(&snapshot("aaaaaaaaaa1", Status::Playing, 10), Some("https://contoh/sampul"));
+        assert!(covered != first && !covered.timeline_moved(&first));
 
         // Tanpa lagu: tidak ada keadaan pemutar untuk Windows.
-        let empty = Shown::of(&Snapshot::default());
+        let empty = Shown::of(&Snapshot::default(), None);
         assert_eq!((empty.song, empty.status), (None, None));
     }
 }

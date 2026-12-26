@@ -19,6 +19,7 @@ use ureq::Agent;
 use crate::error::{Error, Result};
 use crate::http;
 use crate::model::Song;
+use crate::recording;
 
 const API: &str = "https://lrclib.net/api";
 /// LRCLIB meminta tiap aplikasi menyebut nama dan versinya di `User-Agent`.
@@ -117,7 +118,10 @@ pub fn find(agent: &Agent, song: &Song, length: Option<Duration>) -> Result<Opti
         }
     }
 
-    let found = get(agent, "search", &[("track_name", title), ("artist_name", artist)])?;
+    // Judul video musik sering memuat "(Official Video)", yang tidak ada di
+    // LRCLIB.
+    let title = recording::plain_title(song);
+    let found = get(agent, "search", &[("track_name", title.as_str()), ("artist_name", artist)])?;
     let picked = found.as_ref().and_then(|found| pick(found, seconds)).and_then(lyrics_of);
     Ok(match (picked, exact) {
         (Some(Lyrics::Synced(lines)), _) => Some(Lyrics::Synced(lines)),

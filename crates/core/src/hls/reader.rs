@@ -21,6 +21,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(40);
 /// Jeda sebelum mencoba lagi segmen yang gagal, berlipat dua sampai batasnya.
 const RETRY_FIRST: Duration = Duration::from_millis(400);
 const RETRY_MAX: Duration = Duration::from_secs(5);
+/// Selama lagunya belum diputar, hanya segmen sebanyak ini yang diunduh, atau
+/// sekitar 20 detik pertama.
+const START_SEGMENTS: usize = 4;
 /// Segmen yang lebih besar dari ini ditolak.
 const MAX_SEGMENT: u64 = 8 * 1024 * 1024;
 /// Seluruh lagu ditampung di memori, paling banyak sebesar ini.
@@ -33,6 +36,8 @@ struct State {
     done: usize,
     /// Semua segmen sudah terunduh.
     finished: bool,
+    /// Lagunya diputar, jadi semua segmen boleh diunduh.
+    playing: bool,
     /// Galat yang menghentikan pengunduh.
     error: Option<String>,
     /// Gangguan terakhir yang masih dicoba ulang.
@@ -65,6 +70,15 @@ impl Tracker for Shared {
 
     fn error(&self) -> Option<String> {
         self.lock().error.clone()
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.lock().trouble.clone()
+    }
+
+    fn take_all(&self) {
+        self.lock().playing = true;
+        self.wake.notify_all();
     }
 
     fn cancel(&self) {
@@ -110,6 +124,7 @@ pub fn open(agent: Agent, manifest: &str, user_agent: &str) -> Result<Opened> {
             data: audio.to_vec(),
             done: 1,
             finished: list.len() == 1,
+            playing: false,
             error: None,
             trouble: None,
             closed: false,
@@ -166,6 +181,10 @@ impl Read for HlsReader {
                     None => "segmen audio tidak kunjung datang".to_owned(),
                 };
                 return Err(io::Error::new(io::ErrorKind::TimedOut, message));
+            }
+            if !state.playing {
+                state.playing = true;
+                shared.wake.notify_all();
             }
             let (guard, _) =
                 shared.wake.wait_timeout(state, deadline - now).unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -245,6 +264,11 @@ impl Fetcher {
 fn download_rest(shared: &Shared, fetcher: &Fetcher, rest: &[Segment]) {
     for segment in rest {
         let mut wait = RETRY_FIRST;
+        let mut state = shared.lock();
+        while !state.closed && !state.playing && state.done >= START_SEGMENTS {
+            state = shared.wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        drop(state);
         loop {
             if shared.lock().closed {
                 return;
@@ -314,6 +338,7 @@ mod tests {
                 data: vec![1, 2, 3],
                 done: 1,
                 finished: false,
+                playing: false,
                 error: None,
                 trouble: None,
                 closed: false,
