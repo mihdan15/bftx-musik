@@ -125,6 +125,7 @@ class MasukTest {
             JSONObject.NULL
         }
         answers["session_news"] = { news() }
+        answers["warm_up"] = { JSONObject.NULL }
         answers["home"] = { JSONArray() }
         answers["account"] = { Json.accountJson(ACCOUNT) }
         answers["library"] = { JSONObject() }

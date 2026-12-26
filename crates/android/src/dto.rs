@@ -8,9 +8,13 @@
 //! - Kartu rak: `{"song": lagu}` atau `{"link": tautan}`
 //! - Rak: `{"title", "cards"}`
 //! - Halaman: `{"kind", "id", "title", "subtitle", "thumb", "songs", "shelves"}`
-//! - Lirik: `{"kind": "synced" | "plain" | "instrumental", "lines": [{"ms", "text"}],
+//! - Lirik: `{"kind": "synced" | "plain" | "instrumental", "lines": [baris],
 //!   "source": "lrclib" | "youtube", "credit", "foreign"}`. `foreign` benar
 //!   kalau ada baris yang bisa diberi bacaan Latin.
+//! - Baris lirik: `{"ms", "text"}`. Yang bertimer juga punya `words`, yaitu
+//!   waktu dan huruf pertama tiap katanya bergantian dalam satu daftar, dan
+//!   `until`, kapan kata terakhirnya selesai. Hurufnya dihitung dalam satuan
+//!   UTF-16 seperti di Kotlin.
 //! - Terjemahan: `{"from": bahasa asalnya | null, "lines": [teks | null]}`.
 //!   Bacaan Latin hanya daftar barisnya.
 //! - Suasana: `{"title", "params", "color"}`
@@ -19,8 +23,10 @@
 //! - Tema: semua warna [`Palette`], ditambah `picture` untuk isi di atas
 //!   gambar, atau null kalau warnanya sama saja.
 
+use std::time::Duration;
+
 use bftx_musik_core::equalizer::{BANDS, MAX_GAIN, PRESETS};
-use bftx_musik_core::lyrics::{Found, Lyrics, Source};
+use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
 use bftx_musik_core::model::{
     Account, AccountLibrary, Card, Explore, Link, Mood, Named, Page, Resolved, Shelf, Song, Target, is_video_id,
 };
@@ -113,10 +119,7 @@ pub fn page(page: &Page) -> Value {
 
 pub fn lyrics(found: &Found) -> Value {
     let (kind, lines) = match &found.lyrics {
-        Lyrics::Synced(lines) => (
-            "synced",
-            lines.iter().map(|line| json!({ "ms": line.at.as_millis() as u64, "text": line.text })).collect(),
-        ),
+        Lyrics::Synced(lines) => ("synced", lines.iter().map(timed_line).collect()),
         Lyrics::Plain(lines) => {
             ("plain", lines.iter().map(|text| json!({ "ms": Value::Null, "text": text })).collect())
         }
@@ -128,6 +131,32 @@ pub fn lyrics(found: &Found) -> Value {
     };
     let foreign = found.lyrics.texts().iter().any(|line| translate::needs_latin(line));
     json!({ "kind": kind, "lines": lines, "source": source, "credit": credit, "foreign": foreign })
+}
+
+fn milliseconds(time: Duration) -> u64 {
+    time.as_millis() as u64
+}
+
+/// Sebaris lirik bertimer dengan waktu tiap katanya.
+fn timed_line(line: &Line) -> Value {
+    let mut letters = line.text.chars();
+    let (mut counted, mut place) = (0, 0);
+    let words: Vec<u64> = line
+        .words
+        .iter()
+        .flat_map(|word| {
+            let passed = letters.by_ref().take(word.from.saturating_sub(counted));
+            place += passed.map(|letter| letter.len_utf16() as u64).sum::<u64>();
+            counted = word.from;
+            [milliseconds(word.at), place]
+        })
+        .collect();
+    json!({
+        "ms": milliseconds(line.at),
+        "text": line.text,
+        "words": words,
+        "until": line.until.map(milliseconds),
+    })
 }
 
 /// Bahasa asalnya dikirim sebagai nama yang bisa ditampilkan. Kosong kalau
@@ -304,9 +333,7 @@ pub fn pairs(value: &Value) -> Option<Vec<(String, String)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use bftx_musik_core::lyrics::Line;
+    use bftx_musik_core::lyrics::Word;
 
     use super::*;
 
@@ -360,7 +387,8 @@ mod tests {
         };
         let value = lyrics(&found);
         assert_eq!(value["kind"], "synced");
-        assert_eq!(value["lines"][0]["ms"], 10_500);
+        let bare = json!({ "ms": 10_500, "text": "Baris rekaan", "words": [], "until": null });
+        assert_eq!(value["lines"][0], bare, "belum ada waktu katanya");
         assert_eq!(value["source"], "youtube");
         assert_eq!(value["credit"], "Sumber: Contoh");
         let plain = lyrics(&Found { lyrics: Lyrics::Plain(vec!["a".to_owned()]), source: Source::Lrclib });
@@ -369,6 +397,21 @@ mod tests {
         assert_eq!(plain["foreign"], false);
         let kana = lyrics(&Found { lyrics: Lyrics::Plain(vec!["あ".to_owned()]), source: Source::Lrclib });
         assert_eq!(kana["foreign"], true);
+    }
+
+    #[test]
+    fn words_are_placed_like_kotlin_counts_letters() {
+        // Tanda musik ini dua satuan UTF-16, tetapi satu huruf di Rust.
+        let word = |ms: u64, from: usize| Word { at: Duration::from_millis(ms), from };
+        let line = Line {
+            words: vec![word(1_000, 0), word(1_400, 2), word(2_000, 8)],
+            until: Some(Duration::from_millis(2_600)),
+            ..Line::new(Duration::from_secs(1), "\u{1D11E} lampu kota")
+        };
+        let found = Found { lyrics: Lyrics::Synced(vec![line]), source: Source::Lrclib };
+        let value = lyrics(&found)["lines"][0].clone();
+        assert_eq!(value["words"], json!([1_000, 0, 1_400, 3, 2_000, 9]));
+        assert_eq!(value["until"], 2_600);
     }
 
     #[test]

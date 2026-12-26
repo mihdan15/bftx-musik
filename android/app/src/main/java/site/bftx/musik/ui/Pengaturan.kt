@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import site.bftx.musik.data.COVER_THEME
+import site.bftx.musik.data.HomeMusic
 import site.bftx.musik.data.Looks
 import site.bftx.musik.data.LyricsSize
 import site.bftx.musik.data.Repo
@@ -119,6 +120,7 @@ private const val LYRICS_SIZE = "Ukuran tulisan lirik"
 private const val THEME = "Tema"
 private const val ACCENT = "Warna aksen"
 private const val BACKDROP = "Latar dari sampul lagu"
+private const val HOME_MUSIC = "Musik di beranda"
 private const val GOOGLE = "Akun Google"
 private const val PLAY_HISTORY = "Riwayat putar"
 private const val SEARCH_HISTORY = "Riwayat pencarian"
@@ -132,6 +134,7 @@ enum class Section(val title: String) {
     EQUALIZER("Equalizer"),
     LYRICS("Lirik"),
     THEME("Tema"),
+    HOME("Beranda"),
     ACCOUNT("Akun Google"),
     DATA("Data"),
     ABOUT("Tentang"),
@@ -143,6 +146,7 @@ enum class Section(val title: String) {
             EQUALIZER -> Ikon.Penyama
             LYRICS -> Ikon.Lirik
             THEME -> Ikon.Palet
+            HOME -> Ikon.Beranda
             ACCOUNT -> Ikon.Penyanyi
             DATA -> Ikon.Folder
             ABOUT -> Ikon.Info
@@ -152,7 +156,7 @@ enum class Section(val title: String) {
 /** Bagian-bagian di daftar Pengaturan, menurut kelompoknya. */
 val SETTING_GROUPS = listOf(
     "Mendengarkan" to listOf(Section.PLAYBACK, Section.EQUALIZER, Section.LYRICS),
-    "Tampilan" to listOf(Section.THEME),
+    "Tampilan" to listOf(Section.THEME, Section.HOME),
     "Akun" to listOf(Section.ACCOUNT),
     "Aplikasi" to listOf(Section.DATA, Section.ABOUT),
 )
@@ -175,6 +179,7 @@ val SETTING_ENTRIES = listOf(
     SettingEntry(Section.THEME, ACCENT, "pink merah oranye kuning hijau biru ungu"),
     SettingEntry(Section.THEME, THEME, "warna gelap terang dark light mode"),
     SettingEntry(Section.THEME, BACKDROP, "blur kabur gambar"),
+    SettingEntry(Section.HOME, HOME_MUSIC, "fyp internasional luar negeri barat kpop lokal indonesia"),
     SettingEntry(Section.ACCOUNT, GOOGLE, "masuk login keluar youtube"),
     SettingEntry(Section.DATA, PLAY_HISTORY, "hapus"),
     SettingEntry(Section.DATA, SEARCH_HISTORY, "hapus cari"),
@@ -535,6 +540,10 @@ private fun summary(vm: AppVm, section: Section, settings: Settings): String = w
         val theme = (looks.themes.firstOrNull { it.id == settings.theme } ?: looks.themes.first()).name
         if (accent == null) theme else "$theme, aksen ${accent.name.lowercase()}"
     }
+    Section.HOME -> when {
+        vm.account is AccountUi.SignedIn -> "Mengikuti akun Google"
+        else -> "Musik ${settings.homeMusic.label.lowercase()}"
+    }
     Section.ACCOUNT -> when (val account = vm.account) {
         is AccountUi.SignedIn -> account.account.name
         AccountUi.Checking -> "Memeriksa sesi Google"
@@ -576,6 +585,7 @@ private fun Body(vm: AppVm, section: Section, finder: Finder, columns: Int) {
             Section.EQUALIZER -> EqualizerSection(vm, settings, finder)
             Section.LYRICS -> LyricsSection(vm, settings, finder)
             Section.THEME -> ThemeSection(vm, settings, finder, columns)
+            Section.HOME -> HomeSection(vm, settings, finder)
             Section.ACCOUNT -> Column(Modifier.mark(GOOGLE, finder)) { AccountSection(vm) }
             Section.DATA -> DataSection(vm, finder)
             Section.ABOUT -> AboutSection(vm, settings, finder)
@@ -755,26 +765,58 @@ private fun LyricsSection(vm: AppVm, settings: Settings, finder: Finder) {
         finder,
     ) { on -> vm.store.update { it.copy(latin = on) } }
 
-    Column(Modifier.mark(LYRICS_SIZE, finder).card().padding(horizontal = 16.dp, vertical = 14.dp)) {
-        Text(LYRICS_SIZE, style = Gaya.Utama)
+    Choices(LYRICS_SIZE, null, LyricsSize.entries, settings.lyricsSize, { it.label }, finder) { size ->
+        vm.store.update { it.copy(lyricsSize = size) }
+    }
+}
+
+/** Kartu pengaturan dengan beberapa pilihan yang bersebelahan. [detail] keterangan di bawah judulnya. */
+@Composable
+private fun <T> Choices(
+    title: String,
+    detail: String?,
+    options: List<T>,
+    chosen: T,
+    label: (T) -> String,
+    finder: Finder,
+    onChoose: (T) -> Unit,
+) {
+    Column(Modifier.mark(title, finder).card().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Text(title, style = Gaya.Utama)
+        if (detail != null) {
+            Spacer(Modifier.height(2.dp))
+            Text(detail, style = Gaya.Kecil)
+        }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Warna.Panel).padding(3.dp)) {
-            for (size in LyricsSize.entries) {
-                val on = size == settings.lyricsSize
+            for (option in options) {
+                val on = option == chosen
                 Box(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(50))
                         .background(if (on) Warna.Aksen else Color.Transparent)
-                        .selectable(selected = on, role = Role.RadioButton) { vm.store.update { it.copy(lyricsSize = size) } }
+                        .selectable(selected = on, role = Role.RadioButton) { onChoose(option) }
                         .padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(size.label, style = gaya(14.sp, FontWeight.SemiBold, if (on) Warna.DiAksen else Warna.Redup))
+                    Text(label(option), style = gaya(14.sp, FontWeight.SemiBold, if (on) Warna.DiAksen else Warna.Redup))
                 }
             }
         }
     }
+}
+
+@Composable
+private fun HomeSection(vm: AppVm, settings: Settings, finder: Finder) {
+    Choices(
+        HOME_MUSIC,
+        "Yang tampil lebih dulu selama belum masuk dengan akun Google. Setelah masuk, isinya mengikuti akun Anda.",
+        HomeMusic.entries,
+        settings.homeMusic,
+        { it.label },
+        finder,
+    ) { vm.chooseHomeMusic(it) }
 }
 
 @Composable

@@ -3,10 +3,14 @@ package site.bftx.musik
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.HardwareRenderer
 import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RenderNode
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
+import android.media.ImageReader
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
@@ -64,6 +68,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import site.bftx.musik.data.Account
 import site.bftx.musik.data.AccountLibrary
+import site.bftx.musik.data.HomeMusic
 import site.bftx.musik.data.OwnPlaylists
 import site.bftx.musik.data.Settings
 import site.bftx.musik.data.Song
@@ -116,6 +121,9 @@ class PotretTest {
         Scene("15-akun") { akun() },
         Scene("16-playlist-sempit", "w320dp-h640dp-xhdpi", 0.6f) { playlistSempit() },
         Scene("17-masuk") { masuk() },
+        Scene("18-lirik-besar") { lirikBesar() },
+        Scene("19-lirik-berjalan", scale = 0.36f) { lirikBerjalan() },
+        Scene("20-lirik-mendatar", "w860dp-h400dp-xhdpi", 0.45f) { lirikMendatar() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -204,19 +212,58 @@ class PotretTest {
 
     private fun settings(change: (Settings) -> Settings) = vm.store.update(change)
 
-    private fun shot(name: String) {
-        settle()
+    /** Memajukan lagunya [ms] milidetik, bingkai demi bingkai. */
+    private fun sing(ms: Int) = repeat(ms / 16) {
+        val moment = flow<Moment>("_moment")
+        moment.value = moment.value.copy(positionMs = moment.value.positionMs + 16)
+        settle(16)
+    }
+
+    /** Memindahkan lagunya ke detik [second], lalu menunggu liriknya sampai di sana. */
+    private fun seek(second: Double) {
+        val moment = flow<Moment>("_moment")
+        moment.value = moment.value.copy(positionMs = (second * 1000).toLong())
+        settle(1_500)
+    }
+
+    private fun shot(name: String, wait: Boolean = true) {
+        if (wait) settle()
         val page = controller.get().window.decorView
-        val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        for (view in windows()) {
-            val place = view.layoutParams as WindowManager.LayoutParams
-            canvas.save()
-            if (view !== page) canvas.translate(place.x.toFloat(), place.y.toFloat())
-            view.draw(canvas)
-            canvas.restore()
+        shots += name to rendered(page.width, page.height) { canvas ->
+            for (view in windows()) {
+                val place = view.layoutParams as WindowManager.LayoutParams
+                canvas.save()
+                if (view !== page) canvas.translate(place.x.toFloat(), place.y.toFloat())
+                view.draw(canvas)
+                canvas.restore()
+            }
         }
-        shots += name to bitmap
+    }
+
+    /**
+     * Menggambar lewat jalur yang sama dengan layar HP. Kanvas biasa memotong lapisan tembus pandang yang
+     * digeser, dan tidak bisa mengaburkan sampul di latar.
+     */
+    private fun rendered(width: Int, height: Int, draw: (Canvas) -> Unit): Bitmap {
+        val node = RenderNode("potret").apply { setPosition(0, 0, width, height) }
+        draw(node.beginRecording())
+        node.endRecording()
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 1)
+        val renderer = HardwareRenderer()
+        try {
+            renderer.setSurface(reader.surface)
+            renderer.setContentRoot(node)
+            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+            val image = checkNotNull(reader.acquireNextImage()) { "tidak ada gambarnya" }
+            val plane = image.planes[0]
+            val wide = Bitmap.createBitmap(plane.rowStride / plane.pixelStride, height, Bitmap.Config.ARGB_8888)
+            wide.copyPixelsFromBuffer(plane.buffer)
+            image.close()
+            return if (wide.width == width) wide else Bitmap.createBitmap(wide, 0, 0, width, height)
+        } finally {
+            renderer.destroy()
+            reader.close()
+        }
     }
 
     /** Semua jendela aplikasi dari yang paling bawah: halamannya, lalu menu yang sedang terbuka. */
@@ -270,6 +317,9 @@ class PotretTest {
         settings { it.copy(theme = "terang") }
         vm.selectTab(Tab.BERANDA)
         shot("beranda terang")
+        settings { it.copy(theme = "malam") }
+        put("home", Load.Ready(Contoh.mixed + Contoh.shelves))
+        shot("beranda internasional")
     }
 
     private fun cari() {
@@ -327,6 +377,76 @@ class PotretTest {
         shot("lirik tanpa waktu")
     }
 
+    private fun lirikBesar() {
+        openPlaying()
+        press("Lirik")
+        press("Besarkan lirik")
+        val view = controller.get().window.decorView
+        check(awake(view)) { "layarnya bisa mati sendiri" }
+        shot("lirik besar")
+        settings { it.copy(translate = true, latin = true, theme = "terang", blurredBackdrop = false) }
+        shot("dengan terjemahan, tema terang")
+        play(playing().copy(playing = false))
+        settle()
+        check(!awake(view)) { "layarnya tetap menyala walaupun dijeda" }
+        settings { it.copy(translate = false, latin = false, theme = "malam", blurredBackdrop = true) }
+        vm.lyrics[song.id] = Load.Ready(Contoh.plain)
+        shot("lirik besar tanpa waktu")
+        vm.lyrics[song.id] = Load.Ready(null)
+        shot("lagu tanpa lirik")
+        pressBack()
+        check(vm.screen == Screen.Playing) { "tombol kembali menutup halamannya: ${vm.screen}" }
+        find("Antrean", SemanticsActions.OnClick)
+        vm.lyrics[song.id] = Load.Ready(Contoh.lyrics)
+        settle()
+        press("Besarkan lirik")
+        press("Kecilkan lirik")
+        find("Antrean", SemanticsActions.OnClick)
+    }
+
+    /** Layar HP tidak boleh mati sendiri. */
+    private fun awake(view: View): Boolean =
+        view.keepScreenOn || (view is ViewGroup && (0 until view.childCount).any { awake(view.getChildAt(it)) })
+
+    /** Pergantian baris, dan huruf yang menyala mengikuti nyanyiannya. */
+    private fun lirikBerjalan() {
+        openPlaying()
+        press("Lirik")
+        press("Besarkan lirik")
+        seek(48.6)
+        for (step in 0 until 9) {
+            sing(if (step == 0) 960 else 160)
+            shot("${flow<Moment>("_moment").value.positionMs} ms", wait = false)
+        }
+        sing(1_200)
+        shot("${flow<Moment>("_moment").value.positionMs} ms", wait = false)
+        // Jeda panjang ditandai tiga titik.
+        seek(35.0)
+        shot("jeda")
+        // Baris yang diketuk memindahkan lagunya. Pemutarnya tidak ada di sini, jadi lagunya tetap di tempat.
+        press("Payung biru di dekat pintu")
+        shot("baris diketuk", wait = false)
+        // Digulung dengan jari: semua barisnya tajam, lalu mengikuti lagu lagi.
+        val height = controller.get().window.decorView.height
+        val finger = Finger(300f, height * 0.6f)
+        finger.send(MotionEvent.ACTION_DOWN)
+        finger.by(-height * 0.25f)
+        finger.send(MotionEvent.ACTION_UP)
+        shot("digulung")
+        settle(4_500)
+        shot("mengikuti lagi")
+    }
+
+    private fun lirikMendatar() {
+        openPlaying()
+        press("Lirik")
+        shot("tab lirik")
+        press("Besarkan lirik")
+        shot("lirik besar")
+        settings { it.copy(translate = true) }
+        shot("dengan terjemahan")
+    }
+
     private fun pengaturan() {
         play(playing())
         vm.openSettings()
@@ -342,10 +462,15 @@ class PotretTest {
 
     private fun pengaturanLain() {
         play(playing())
-        for (section in listOf(Section.THEME, Section.ACCOUNT, Section.DATA, Section.ABOUT)) {
+        for (section in listOf(Section.THEME, Section.HOME, Section.ACCOUNT, Section.DATA, Section.ABOUT)) {
             vm.openSection(section)
             shot(section.title)
         }
+        vm.openSection(Section.HOME)
+        settle()
+        press("Lokal")
+        check(vm.store.settings.value.homeMusic == HomeMusic.LOCAL) { "pilihannya tidak tersimpan" }
+        until("berandanya dimuat ulang") { vm.home is Load.Failed }
     }
 
     private fun pengaturanCari() {

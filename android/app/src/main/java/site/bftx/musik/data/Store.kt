@@ -53,6 +53,17 @@ enum class LyricsSize(val key: String, val label: String, val points: Float) {
     }
 }
 
+/** Musik yang didahulukan di beranda selama belum ada akun. [key] nama yang disimpan dan yang dikenal mesin. */
+enum class HomeMusic(val key: String, val label: String) {
+    WORLD("world", "Internasional"),
+    LOCAL("local", "Lokal"),
+    ;
+
+    companion object {
+        fun of(key: String): HomeMusic = entries.firstOrNull { it.key == key } ?: WORLD
+    }
+}
+
 data class Settings(
     /** Setelah antrean habis, lagu serupa diputar. */
     val autoplay: Boolean = true,
@@ -64,6 +75,7 @@ data class Settings(
     val accent: String? = null,
     /** Latar halaman Sedang diputar berupa sampul kabur. Kalau mati, latarnya warna tema. */
     val blurredBackdrop: Boolean = true,
+    val homeMusic: HomeMusic = HomeMusic.WORLD,
     /** Equalizer menyala. */
     val equalizer: Boolean = false,
     /** Penguatan tiap pita equalizer dalam dB. Kosong berarti semuanya nol. */
@@ -245,6 +257,7 @@ class Store(private val folder: File) {
             .put("theme", s.theme)
             .put("accent", s.accent ?: JSONObject.NULL)
             .put("blurredBackdrop", s.blurredBackdrop)
+            .put("homeMusic", s.homeMusic.key)
             .put("equalizer", s.equalizer)
             .put("gains", JSONArray(s.gains.map { it.toDouble() }))
             .put("translate", s.translate)
@@ -264,6 +277,7 @@ class Store(private val folder: File) {
                 theme = Json.str(o, "theme") ?: usual.theme,
                 accent = Json.str(o, "accent"),
                 blurredBackdrop = o.optBoolean("blurredBackdrop", usual.blurredBackdrop),
+                homeMusic = HomeMusic.of(o.optString("homeMusic")),
                 equalizer = o.optBoolean("equalizer", usual.equalizer),
                 gains = o.optJSONArray("gains")?.let(Json::floats) ?: usual.gains,
                 translate = o.optBoolean("translate", usual.translate),

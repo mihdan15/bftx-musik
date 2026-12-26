@@ -29,7 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
@@ -40,7 +40,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import site.bftx.musik.data.Card
 import site.bftx.musik.data.Kind
@@ -53,7 +52,7 @@ private class Feature(val card: Card, val songs: List<Song>)
 
 /** Kartu pertama dari lima rak pertama yang bukan rak video. */
 private fun featured(shelves: List<Shelf>): List<Feature> = shelves
-    .filter { shelf -> shelf.cards.none { it is Card.OfSong && Images.isVideoPicture(it.song.thumb) } }
+    .filterNot(::isVideoShelf)
     .take(5)
     .map { shelf -> Feature(shelf.cards.first(), shelf.cards.mapNotNull { (it as? Card.OfSong)?.song }) }
 
@@ -169,14 +168,8 @@ private fun Banner(features: List<Feature>, actions: Actions) {
             }
         }
         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(Warna.Permukaan).clickable(onClick = open)) {
-            if (thumb != null) {
-                AsyncImage(
-                    model = Images.sized(thumb, 720),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            // Sampulnya persegi dan memenuhi lebar spanduk.
+            if (thumb != null) Picture(thumb, pixels((LocalConfiguration.current.screenWidthDp - 32).dp), Modifier.fillMaxSize())
             DiAtasGambar {
                 Box(
                     Modifier.fillMaxSize().background(

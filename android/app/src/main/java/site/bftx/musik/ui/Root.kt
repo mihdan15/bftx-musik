@@ -178,7 +178,7 @@ fun AppRoot(vm: AppVm) {
                         enter = expandVertically(tween(Gerak.HALAMAN)) + fadeIn(tween(Gerak.HALAMAN)),
                         exit = shrinkVertically(tween(Gerak.HILANG)) + fadeOut(tween(Gerak.HILANG)),
                     ) {
-                        MiniPlayer(play, error, vm)
+                        SmallPlayer(play, error, vm, Modifier.background(Warna.Panel).clickable { vm.openPlaying() })
                     }
                     BottomBar(vm.tab) { vm.selectTab(it) }
                 }
@@ -243,11 +243,11 @@ private fun NoticePill(text: String, modifier: Modifier) {
     )
 }
 
-/** Pemutar kecil di atas menu bawah. Ketuk untuk membuka halaman Sedang diputar. */
+/** Pemutar kecil: di atas menu bawah, dan di bawah lirik yang dibesarkan. [previous] menambah tombol lagu sebelumnya. */
 @Composable
-private fun MiniPlayer(play: PlayState, error: String?, vm: AppVm) {
+internal fun SmallPlayer(play: PlayState, error: String?, vm: AppVm, modifier: Modifier = Modifier, previous: Boolean = false) {
     val song = play.song ?: return
-    Column(Modifier.fillMaxWidth().background(Warna.Panel).clickable { vm.openPlaying() }) {
+    Column(Modifier.fillMaxWidth().then(modifier)) {
         // Letak lagu dibaca saat menggambar, jadi yang digambar ulang hanya garis ini.
         val moment = vm.hub.moment.collectAsStateWithLifecycle()
         val (rail, done) = Warna.Garis to Warna.Aksen
@@ -266,6 +266,11 @@ private fun MiniPlayer(play: PlayState, error: String?, vm: AppVm) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (previous) {
+                IconButton(onClick = { vm.hub.previous() }) {
+                    Icon(Ikon.Sebelumnya, contentDescription = "Lagu sebelumnya", tint = Warna.Kuat)
+                }
             }
             if (play.loading) {
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {

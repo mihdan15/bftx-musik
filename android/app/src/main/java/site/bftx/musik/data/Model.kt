@@ -62,8 +62,14 @@ fun radioQueue(song: Song, similar: List<Song>): List<Song> {
 /** Alamat lagu di YouTube Music. */
 fun songLink(id: String): String = "https://music.youtube.com/watch?v=$id"
 
-/** Satu baris lirik. [ms] waktu mulai baris, kosong untuk lirik tanpa waktu. */
-data class LyricLine(val ms: Long?, val text: String)
+/** Satu kata di sebaris lirik: kapan mulai dinyanyikan, dan huruf pertamanya di barisnya. */
+data class Word(val ms: Long, val from: Int)
+
+/**
+ * Satu baris lirik. [ms] waktu mulai baris, kosong untuk lirik tanpa waktu. [words] waktu tiap katanya,
+ * dan [until] kapan kata terakhirnya selesai dinyanyikan.
+ */
+data class LyricLine(val ms: Long?, val text: String, val words: List<Word> = emptyList(), val until: Long? = null)
 
 /**
  * Lirik: [kind] `synced`, `plain`, atau `instrumental`. [source] `lrclib` atau `youtube`. [foreign]
@@ -241,11 +247,17 @@ object Json {
         )
     }
 
+    private fun long(o: JSONObject, name: String): Long? = if (o.isNull(name)) null else o.optLong(name)
+
+    /** Waktu dan huruf pertama tiap kata, bergantian dalam satu daftar. */
+    private fun words(a: JSONArray?): List<Word> =
+        if (a == null) emptyList() else (0 until a.length() / 2).map { Word(a.optLong(2 * it), a.optInt(2 * it + 1)) }
+
     fun lyrics(o: JSONObject): Lyrics {
         val list = o.optJSONArray("lines") ?: JSONArray()
         val lines = (0 until list.length()).mapNotNull { index ->
             val line = list.optJSONObject(index) ?: return@mapNotNull null
-            LyricLine(if (line.isNull("ms")) null else line.optLong("ms"), line.optString("text"))
+            LyricLine(long(line, "ms"), line.optString("text"), words(line.optJSONArray("words")), long(line, "until"))
         }
         return Lyrics(o.optString("kind"), lines, o.optString("source"), str(o, "credit"), o.optBoolean("foreign"))
     }
@@ -332,17 +344,4 @@ object Json {
         loudness = if (o.isNull("loudness")) null else o.optDouble("loudness"),
         duration = if (o.isNull("duration")) null else o.optInt("duration"),
     )
-}
-
-/**
- * Nomor baris lirik yang sedang dinyanyikan pada [positionMs]: baris terakhir yang waktunya sudah
- * lewat. -1 sebelum baris pertama. Baris tanpa waktu dilewati.
- */
-fun lyricLineAt(lines: List<LyricLine>, positionMs: Long): Int {
-    var found = -1
-    for ((index, line) in lines.withIndex()) {
-        val ms = line.ms ?: continue
-        if (ms <= positionMs) found = index else break
-    }
-    return found
 }

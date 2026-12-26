@@ -161,12 +161,17 @@ object Ikon {
         ikon("keluar", "M17,7l-1.41,1.41L18.17,11H8v2h10.17l-2.58,2.58L17,17l5,-5zM4,5h8V3H4c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h8v-2H4V5z")
     }
 
+    val Besarkan by lazy { ikon("besarkan", "M21,11V3h-8l3.29,3.29 -10,10L3,13v8h8l-3.29,-3.29 10,-10z") }
+    val Kecilkan by lazy {
+        ikon("kecilkan", "M22,3.41l-5.29,5.29L20,12h-8V4l3.29,3.29L20.59,2 22,3.41zM3.41,22l5.29,-5.29L12,20v-8H4l3.29,3.29L2,20.59 3.41,22z")
+    }
+
     /** Semua ikon, untuk memeriksa jalurnya terbaca. */
     val all: List<ImageVector>
         get() = listOf(
             Putar, Jeda, Berikutnya, Sebelumnya, Acak, Ulang, UlangSatu, Hati, HatiKosong, Cari, Beranda, Koleksi,
             Pengaturan, Kembali, Turun, Tutup, Simpan, Tersimpan, Antrean, Tambah, Lainnya, Radio, Album, Penyanyi,
             Salin, Riwayat, Tidur, Timer, Nada, Jelajahi, Penyama, Palet, Lirik, Folder, Info, Kanan, Centang, Unduh,
-            KePlaylist, Ubah, Hapus, Pegangan, Keluar,
+            KePlaylist, Ubah, Hapus, Pegangan, Keluar, Besarkan, Kecilkan,
         )
 }

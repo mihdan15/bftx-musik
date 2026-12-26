@@ -49,7 +49,17 @@ object Net {
             .build()
     }
 
-    val images: OkHttpClient by lazy { OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).build() }
+    /**
+     * Untuk gambar, IPv4 dicoba lebih dulu. OkHttp mencoba alamat server satu per satu, jadi di jaringan
+     * yang jalur IPv6-nya mati tiap sampul tertahan sampai batas waktunya habis.
+     */
+    private val ipv4First = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname).sortedBy { it !is Inet4Address }
+    }
+
+    val images: OkHttpClient by lazy {
+        OkHttpClient.Builder().dns(ipv4First).connectTimeout(10, TimeUnit.SECONDS).build()
+    }
 }
 
 /** Alamat lagu tidak bisa didapat dari YouTube. Pesannya diawali jenis galat mesin. */
@@ -69,12 +79,15 @@ object Streams {
 
     private val cache = ConcurrentHashMap<String, Entry>()
 
+    /** Dua permintaan untuk lagu yang sama bergiliran, dan yang kedua memakai alamat yang sudah didapat. */
+    private val turns = Array(16) { Any() }
+
     /** Dipanggil dari utas pemuat setiap ada alamat baru. */
     @Volatile
     var onResolved: ((Stream) -> Unit)? = null
 
     /** Alamat lagu [id]. Menunggu jaringan kalau belum ada. */
-    fun get(id: String): Stream {
+    fun get(id: String): Stream = synchronized(turns[id.hashCode().mod(turns.size)]) {
         cache[id]?.let { if (SystemClock.elapsedRealtime() - it.at < VALID_MS) return it.stream }
         val stream = try {
             Repo.streamBlocking(id)
@@ -83,7 +96,12 @@ object Streams {
         }
         cache[id] = Entry(stream, SystemClock.elapsedRealtime())
         onResolved?.invoke(stream)
-        return stream
+        stream
+    }
+
+    /** Mencari alamat lagu [id] sebelum lagunya diputar. Yang gagal dicari lagi saat diputar. */
+    fun prepare(id: String) {
+        runCatching { get(id) }
     }
 
     fun known(id: String): Stream? = cache[id]?.stream

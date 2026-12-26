@@ -30,6 +30,7 @@ import site.bftx.musik.data.AccountLibrary
 import site.bftx.musik.data.COVER_THEME
 import site.bftx.musik.data.Checkups
 import site.bftx.musik.data.Explore
+import site.bftx.musik.data.HomeMusic
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Link
 import site.bftx.musik.data.Lyrics
@@ -47,6 +48,7 @@ import site.bftx.musik.data.radioQueue
 import site.bftx.musik.data.songLink
 import site.bftx.musik.play.Hub
 import site.bftx.musik.play.QueueCommands
+import site.bftx.musik.play.Streams
 
 /** Keadaan sesuatu yang diambil dari jaringan. */
 sealed interface Load<out T> {
@@ -183,6 +185,7 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
 
     var home by mutableStateOf<Load<List<Shelf>>>(Load.Loading)
         private set
+    private var homeJob: Job? = null
     var query by mutableStateOf("")
     var search by mutableStateOf<SearchUi?>(null)
         private set
@@ -249,6 +252,8 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
 
     init {
         hub.connect()
+        // Kalau gagal, lagu pertama menyambung sendiri.
+        viewModelScope.launch { outcome { Repo.warmUp() } }
         viewModelScope.launch {
             restoreAccount()
             loadHome()
@@ -356,10 +361,30 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
 
     fun loadHome() {
         home = Load.Loading
-        viewModelScope.launch {
-            home = attempt { Repo.home() }
+        // Jawaban untuk permintaan sebelumnya tidak dipakai lagi.
+        homeJob?.cancel()
+        homeJob = viewModelScope.launch {
+            home = attempt { Repo.home(store.settings.value.homeMusic) }
             keepAccount()
+            prepareLastSong()
         }
+    }
+
+    /** Mengganti musik yang didahulukan di beranda. */
+    fun chooseHomeMusic(music: HomeMusic) {
+        if (music == store.settings.value.homeMusic) return
+        store.update { it.copy(homeMusic = music) }
+        loadHome()
+    }
+
+    /**
+     * Mencari alamat lagu sesi terakhir, supaya tombol putar lebih cepat berbunyi. Dikerjakan setelah
+     * berandanya datang, jadi tidak berebut jaringan. Lagunya sendiri belum diunduh.
+     */
+    private fun prepareLastSong() {
+        val now = hub.state.value
+        val song = now.song ?: return
+        if (!now.playing && !now.loading) viewModelScope.launch(Dispatchers.IO) { Streams.prepare(song.id) }
     }
 
     fun loadExplore() {

@@ -17,7 +17,12 @@ object Repo {
     private fun obj(value: Any): JSONObject =
         value as? JSONObject ?: throw EngineError("parse", "jawaban mesin tidak berbentuk objek")
 
-    suspend fun home(): List<Shelf> = io { Json.shelves(array(engineCall("home"))) }
+    /** Menyiapkan sambungan ke YouTube, supaya lagu pertama lebih cepat berbunyi. */
+    suspend fun warmUp() = io<Unit> { engineCall("warm_up") }
+
+    /** Rak-rak beranda. Tanpa akun, [music] menentukan apa yang didahulukan. */
+    suspend fun home(music: HomeMusic): List<Shelf> =
+        io { Json.shelves(array(engineCall("home", JSONObject().put("music", music.key)))) }
 
     suspend fun searchSongs(query: String): List<Song> =
         io { Json.songs(array(engineCall("search_songs", JSONObject().put("query", query)))) }

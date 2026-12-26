@@ -52,10 +52,15 @@ fn dispatch(method: &str, args: &str) -> Answer {
     let engine = engine();
     match method {
         "ua" => Ok(json!(bftx_musik_core::innertube::UA_VISIONOS)),
-        "home" => engine
-            .home(HomeMusic::Local)
-            .map(|shelves| json!(shelves.iter().map(dto::shelf).collect::<Vec<_>>()))
-            .map_err(error),
+        // Dipanggil saat aplikasi dibuka, supaya lagu pertama lebih cepat.
+        "warm_up" => {
+            engine.warm_up();
+            Ok(Value::Null)
+        }
+        "home" => {
+            let music = home_music(&args)?;
+            engine.home(music).map(|shelves| dto::shelves(&shelves)).map_err(error)
+        }
         "search_songs" => {
             let query = text(&args, "query")?;
             engine.search_songs(&query).map(|songs| dto::songs(&songs)).map_err(error)
@@ -161,6 +166,15 @@ fn session(cookies: &Value) -> Result<Session, Value> {
     Session::new(cookies).ok_or_else(|| failure("signed_out", "kuki sesi Google tidak lengkap".to_owned()))
 }
 
+/// Musik yang didahulukan di beranda selama belum ada akun.
+fn home_music(args: &Value) -> Result<HomeMusic, Value> {
+    match text(args, "music")?.as_str() {
+        "world" => Ok(HomeMusic::World),
+        "local" => Ok(HomeMusic::Local),
+        other => Err(failure("args", format!("musik beranda tidak dikenal: {other}"))),
+    }
+}
+
 /// Isian teks `name` dari argumen, tidak boleh kosong.
 fn text(args: &Value, name: &str) -> Result<String, Value> {
     args.get(name)
@@ -232,6 +246,8 @@ mod tests {
     #[test]
     fn bad_calls_answer_with_errors_without_network() {
         assert_eq!(answer("entah", "{}")["error"]["kind"], "args");
+        assert_eq!(answer("home", "{}")["error"]["kind"], "args");
+        assert_eq!(answer("home", r#"{"music": "bulan"}"#)["error"]["kind"], "args");
         assert_eq!(answer("search_songs", "bukan json")["error"]["kind"], "args");
         assert_eq!(answer("search_songs", r#"{"query": "  "}"#)["error"]["kind"], "args");
         assert_eq!(answer("search_links", r#"{"query": "a", "kind": "lagu"}"#)["error"]["kind"], "args");
@@ -244,6 +260,14 @@ mod tests {
         assert_eq!(answer("latin", "{}")["error"]["kind"], "args");
         assert_eq!(answer("cover_color", r#"{"pixels": "merah"}"#)["error"]["kind"], "args");
         assert_eq!(answer("newer", "{}")["error"]["kind"], "args");
+    }
+
+    #[test]
+    fn home_starts_with_the_chosen_music() {
+        let chosen = |music: &str| home_music(&json!({ "music": music }));
+        assert_eq!(chosen("world"), Ok(HomeMusic::World));
+        assert_eq!(chosen("local"), Ok(HomeMusic::Local));
+        assert!(chosen("").is_err());
     }
 
     #[test]

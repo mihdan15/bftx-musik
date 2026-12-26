@@ -207,6 +207,11 @@ class PlaybackService : MediaSessionService() {
 
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // Lagu yang baru dipilih mendapat jaringannya lebih dulu. Kalau alamatnya sudah ada, lagunya
+            // sudah disiapkan, dan simpanannya hilang kalau persiapannya dihentikan.
+            val chosen = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+            val known = mediaItem?.mediaId?.let(Streams::known) != null
+            if (!player.isPlaying && (chosen || !known)) player.preloadConfiguration = ExoPlayer.PreloadConfiguration.DEFAULT
             // Antrean baru selagi acak menyala: lagu yang dipilih diputar lebih dulu.
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && !replacing) putCurrentFirst()
             reloaded = null
@@ -220,6 +225,7 @@ class PlaybackService : MediaSessionService() {
             saving?.cancel()
             if (isPlaying) {
                 PlayNotes.error.value = null
+                player.preloadConfiguration = NEXT_SONG
                 Items.song(player.currentMediaItem)?.let(store::played)
                 saving = scope.launch {
                     while (isActive) {
@@ -440,6 +446,12 @@ class PlaybackService : MediaSessionService() {
          */
         private const val LOAD_BELOW_MS = 45_000
         private const val LOAD_UNTIL_MS = 105_000
+
+        /**
+         * Begitu lagunya berbunyi dan simpanannya cukup, sepuluh detik pertama lagu berikutnya diunduh,
+         * supaya tombol berikutnya tidak menunggu jaringan.
+         */
+        private val NEXT_SONG = ExoPlayer.PreloadConfiguration(10_000_000L)
 
         /** Lagu mulai terdengar setelah tersimpan sebanyak ini, atau sebanyak [RESUME_MS] sesudah tersendat. */
         private const val START_MS = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS

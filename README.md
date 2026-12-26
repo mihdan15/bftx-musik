@@ -25,12 +25,12 @@ Aplikasi Windows tidak butuh Visual C++ Redistributable. Installer dan exe-nya b
 
 ## Fitur
 
-- Beranda dengan spanduk dan rak bersampul, pencarian lagu, album, penyanyi, dan playlist, dan halaman album, playlist, dan penyanyi. Di Windows, beranda tanpa akun dimulai dengan lagu internasional dan bisa diganti ke lagu lokal di Pengaturan.
+- Beranda dengan spanduk dan rak bersampul, pencarian lagu, album, penyanyi, dan playlist, dan halaman album, playlist, dan penyanyi. Beranda tanpa akun dimulai dengan lagu internasional, dan bisa diganti ke lagu lokal di Pengaturan.
 - Halaman Jelajahi berisi suasana dan jenis musik, album dan singel baru, dan tangga lagu.
 - Putar, jeda, lompat, acak, dan ulang. Setelah antrean habis, lagu serupa dari radio YouTube Music diputar sendiri, dan kekerasan suara antar lagu disamakan.
 - Menu lagu untuk putar berikutnya, tambah ke antrean, radio lagu itu, buka album dan penyanyi, dan salin tautan. Lagu juga bisa dihapus dari antrean.
 - Halaman Sedang diputar dengan lirik bertimer dari LRCLIB, atau lirik YouTube Music kalau LRCLIB tidak punya, dan antreannya.
-- Windows: lirik bisa dibesarkan sampai mengisi seluruh jendela (Ctrl+L). Hurufnya menyala mengikuti nyanyian, dan mengeklik sebuah baris memutar lagu dari sana.
+- Huruf liriknya menyala mengikuti nyanyian, dan memilih sebuah baris memutar lagu dari sana. Lirik bisa dibesarkan sampai mengisi layar HP, atau seluruh jendela di Windows (Ctrl+L).
 - Terjemahan lirik ke 22 bahasa dan bacaan Latin untuk huruf Jepang, Korea, Arab, dan huruf lain, lewat Google Terjemahan. Yang dikirim hanya baris liriknya, tanpa judul lagu dan akun.
 - Lima belas tema, termasuk tema terang dan tema yang mengikuti warna sampul lagu. Warna aksennya bisa diganti.
 - Equalizer 10 pita dengan 10 setelan siap pakai.

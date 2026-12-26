@@ -1,9 +1,5 @@
 package site.bftx.musik.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -16,73 +12,86 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
-import site.bftx.musik.data.LyricLine
 import site.bftx.musik.data.Lyrics
 import site.bftx.musik.data.Repo
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Translation
-import site.bftx.musik.data.lyricLineAt
 import site.bftx.musik.play.PlayState
 
-/** Daftar lirik mulai mengikuti lagu lagi selama ini setelah jari yang menggulungnya diangkat. */
-private const val BROWSE_MS = 3_000L
-
-/** Baris yang sedang dinyanyikan dicari lagi sesering ini selama lagu berjalan. */
-private const val LINE_CHECK_MS = 80L
+/** Huruf lirik yang dibesarkan, dibanding ukuran yang dipilih di Pengaturan. Di layar lebar lebih besar lagi. */
+private const val ENLARGED = 1.35f
 
 /**
  * Lirik lagu yang diputar, diminta saat pertama kali ditampilkan. Di bawah tiap barisnya bisa
  * tampil bacaan Latin dan terjemahan. Kalau keduanya gagal, liriknya tetap tampil seperti biasa.
+ * [large] benar kalau liriknya sedang dibesarkan, dan [onResize] membesarkan atau mengecilkannya.
  */
 @Composable
-fun LyricsView(vm: AppVm, song: Song, play: PlayState) {
-    val missing = vm.lyrics[song.id] == null
-    LaunchedEffect(song.id, missing) { if (missing) vm.needLyrics(song, vm.hub.moment.value.durationMs) }
-    when (val load = vm.lyrics[song.id]) {
-        null, Load.Loading -> Busy("Mencari lirik")
-        is Load.Failed -> Note(
-            if (load.offline) "Tidak bisa terhubung ke LRCLIB. Periksa sambungan internet, lalu coba lagi." else "Lirik tidak bisa dimuat.",
-            action = "Coba lagi",
-        ) { vm.retryLyrics(song) }
-        is Load.Ready -> {
-            val lyrics = load.value
-            when {
-                lyrics == null -> Note("LRCLIB dan YouTube Music belum punya lirik lagu ini.")
-                lyrics.kind == "instrumental" -> Note("Lagu ini instrumental, tanpa lirik.")
-                else -> key(song.id) { Words(vm, song, lyrics, play) }
-            }
+fun LyricsView(vm: AppVm, song: Song, play: PlayState, large: Boolean, onResize: () -> Unit) {
+    val load = vm.lyrics[song.id]
+    LaunchedEffect(song.id, load == null) { if (load == null) vm.needLyrics(song, vm.hub.moment.value.durationMs) }
+    val lyrics = (load as? Load.Ready)?.value
+    if (lyrics != null && lyrics.kind != "instrumental") {
+        key(song.id) { Words(vm, song, lyrics, play, large, onResize) }
+        return
+    }
+    Column(Modifier.fillMaxSize()) {
+        // Tanpa lirik tidak ada yang bisa dibesarkan, tetapi yang sudah besar tetap bisa dikecilkan.
+        if (large) Buttons { ResizeButton(large = true, onResize) }
+        when (load) {
+            null, Load.Loading -> Busy("Mencari lirik")
+            is Load.Failed -> Note(
+                if (load.offline) "Tidak bisa terhubung ke LRCLIB. Periksa sambungan internet, lalu coba lagi." else "Lirik tidak bisa dimuat.",
+                action = "Coba lagi",
+            ) { vm.retryLyrics(song) }
+            is Load.Ready -> Note(
+                if (lyrics == null) "LRCLIB dan YouTube Music belum punya lirik lagu ini." else "Lagu ini instrumental, tanpa lirik.",
+            )
         }
     }
 }
 
+/** Baris tombol di atas lirik, rata kanan. */
+@Composable
+private fun Buttons(content: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+    ) { content() }
+}
+
+/** Satu tombol untuk membesarkan lirik sampai mengisi layar, dan mengecilkannya lagi. */
+@Composable
+private fun ResizeButton(large: Boolean, onResize: () -> Unit) {
+    IconButton(onClick = onResize) {
+        Icon(
+            if (large) Ikon.Kecilkan else Ikon.Besarkan,
+            contentDescription = if (large) "Kecilkan lirik" else "Besarkan lirik",
+            tint = Warna.Kuat,
+        )
+    }
+}
+
 /** Yang tampil di bawah tiap baris lirik, dan ukuran huruf barisnya. */
-private class Extras(val latin: List<String?>?, val translation: Translation?, val points: Float) {
+internal class Extras(val latin: List<String?>?, val translation: Translation?, val points: Float) {
     fun latinOf(index: Int): String? = latin?.getOrNull(index)
 
     fun translationOf(index: Int): String? = translation?.lines?.getOrNull(index)
@@ -96,7 +105,7 @@ private fun chipState(on: Boolean, load: Load<*>?): ChipState = when {
 }
 
 @Composable
-private fun Words(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState) {
+private fun Words(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState, large: Boolean, onResize: () -> Unit) {
     val settings by vm.store.settings.collectAsStateWithLifecycle()
     val wantsLatin = settings.latin && lyrics.foreign
     val latin = if (wantsLatin) vm.latin[song.id] else null
@@ -112,18 +121,17 @@ private fun Words(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState) {
     val language = Repo.catalog.language(to)
     val failure = (translation as? Load.Failed) ?: (latin as? Load.Failed)
     val found = (translation as? Load.Ready)?.value
-    val extras = remember(latin, translation, settings.lyricsSize) {
+    val screen = LocalConfiguration.current
+    val scale = if (large) ENLARGED * (minOf(screen.screenWidthDp, screen.screenHeightDp) / 400f).coerceIn(1f, 1.5f) else 1f
+    val extras = remember(latin, translation, settings.lyricsSize, scale) {
         Extras(
             latin = (latin as? Load.Ready)?.value,
             translation = found?.takeUnless { it.isEmpty },
-            points = settings.lyricsSize.points,
+            points = settings.lyricsSize.points * scale,
         )
     }
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        ) {
+        Buttons {
             if (lyrics.foreign) {
                 val hint = if (settings.latin) "Sembunyikan bacaan Latin" else "Tampilkan cara baca dalam huruf Latin"
                 Chip("Latin", chipState(settings.latin, latin), hint) { vm.store.update { it.copy(latin = !it.latin) } }
@@ -132,6 +140,7 @@ private fun Words(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState) {
             Chip("Terjemahan", chipState(settings.translate, translation), hint) {
                 vm.store.update { it.copy(translate = !it.translate) }
             }
+            ResizeButton(large, onResize)
         }
         if (failure != null) {
             Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp)) {
@@ -150,121 +159,23 @@ private fun Words(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState) {
     }
 }
 
-/**
- * Lirik bertimer. Baris yang sedang dinyanyikan terang dan daftarnya bergulir mengikutinya, kecuali
- * selagi pengguna menggulungnya sendiri. Mengetuk sebuah baris memutar lagu dari sana.
- */
+/** Lirik bertimer yang bergulir mengikuti lagu, dengan penggeser waktunya di bawah baris terakhir. */
 @Composable
 private fun SyncedLyrics(vm: AppVm, song: Song, lyrics: Lyrics, play: PlayState, extras: Extras) {
     val shift = vm.lyricShift[song.id] ?: 0
-    val lineNow = { lyricLineAt(lyrics.lines, vm.hub.positionMs() + shift * 100L) }
-    var current by remember { mutableIntStateOf(lineNow()) }
-    WhileShown(play.playing, shift) {
-        if (play.playing) {
-            while (true) {
-                current = lineNow()
-                delay(LINE_CHECK_MS)
-            }
-        } else {
-            // Selama dijeda, posisinya hanya berubah kalau digeser.
-            vm.hub.moment.collect { current = lineNow() }
-        }
-    }
-    val state = rememberLazyListState()
-    val dragged by state.interactionSource.collectIsDraggedAsState()
-    var browsing by remember { mutableStateOf(false) }
-    LaunchedEffect(dragged) {
-        if (dragged) {
-            browsing = true
-        } else if (browsing) {
-            delay(BROWSE_MS)
-            browsing = false
-        }
-    }
-    var placed by remember { mutableStateOf(false) }
-    LaunchedEffect(current, browsing, extras.points, extras.latin != null, extras.translation != null) {
-        if (current < 0 || browsing) return@LaunchedEffect
-        // Baris yang dinyanyikan ada di sekitar sepertiga dari atas.
-        val above = snapshotFlow { state.layoutInfo.viewportSize.height }.first { it > 0 } / 3
-        if (placed) {
-            state.animateScrollToItem(current, -above)
-        } else {
-            placed = true
-            state.scrollToItem(current, -above)
-        }
-    }
     val last = lyrics.lines.lastOrNull()?.ms ?: 0
     val moment = vm.hub.moment.collectAsStateWithLifecycle()
     val longer by remember(last) { derivedStateOf { moment.value.durationMs in 1 until last } }
-    LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-        itemsIndexed(lyrics.lines) { index, line ->
-            SyncedLine(line, index == current, index < current, extras, index) {
-                line.ms?.let {
-                    browsing = false
-                    vm.hub.seekTo((it - shift * 100L).coerceAtLeast(0))
-                }
+    LyricRoll(vm.hub, lyrics, extras, play.playing, shift * 100L, Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+            if (longer) {
+                Text(
+                    "Waktu lirik ini dibuat untuk versi lagu yang lebih panjang, jadi barisnya bisa tidak pas. Geser waktunya dengan tombol di bawah ini.",
+                    style = Gaya.Kecil.copy(color = Warna.Peringatan),
+                )
+                Spacer(Modifier.height(8.dp))
             }
-        }
-        item(key = "kaki") {
-            Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 16.dp)) {
-                if (longer) {
-                    Text(
-                        "Waktu lirik ini dibuat untuk versi lagu yang lebih panjang, jadi barisnya bisa tidak pas. Geser waktunya dengan tombol di bawah ini.",
-                        style = Gaya.Kecil.copy(color = Warna.Peringatan),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
-                Text(lyricsSource(lyrics, extras.latin != null, extras.translation), style = Gaya.Kecil)
-                Spacer(Modifier.height(10.dp))
-                Shifter(vm, song, shift)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SyncedLine(line: LyricLine, active: Boolean, past: Boolean, extras: Extras, index: Int, onClick: () -> Unit) {
-    // Baris yang dinyanyikan menjadi terang dan membesar sedikit. Ukurannya diubah saat digambar,
-    // jadi baris di bawahnya tidak ikut bergeser.
-    val lit by animateFloatAsState(if (active) 1f else 0f, tween(Gerak.HALAMAN), label = "baris lirik")
-    val rest = if (past) 0.42f else 0.58f
-    LineText(
-        text = line.text.ifEmpty { "\u266A" },
-        latin = extras.latinOf(index),
-        translation = extras.translationOf(index),
-        points = extras.points,
-        weight = FontWeight.Bold,
-        ink = Warna.Kuat.copy(alpha = rest + (1f - rest) * lit),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = line.ms != null, onClickLabel = "Putar dari baris ini", onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp)
-            .graphicsLayer {
-                scaleX = 0.94f + 0.06f * lit
-                scaleY = scaleX
-                transformOrigin = TransformOrigin(0f, 0.5f)
-            },
-    )
-}
-
-/** Sebaris lirik, lalu bacaan Latin dan terjemahannya dengan huruf yang lebih kecil. */
-@Composable
-private fun LineText(
-    text: String,
-    latin: String?,
-    translation: String?,
-    points: Float,
-    weight: FontWeight,
-    ink: Color,
-    modifier: Modifier = Modifier,
-) {
-    val small = (points * 0.66f).coerceAtLeast(13f).sp
-    Column(modifier) {
-        Text(text, style = gaya(points.sp, weight, ink))
-        if (latin != null) Text(latin, style = gaya(small, color = ink.copy(alpha = ink.alpha * 0.8f)))
-        if (translation != null) {
-            Text(translation, style = gaya(small, FontWeight.SemiBold, ink.copy(alpha = ink.alpha * 0.86f)))
+            Shifter(vm, song, shift)
         }
     }
 }
@@ -276,40 +187,17 @@ private fun PlainLyrics(lyrics: Lyrics, extras: Extras) {
             Text("Lirik ini tanpa waktu, jadi tidak mengikuti lagu.", style = Gaya.Kecil, modifier = Modifier.padding(bottom = 10.dp))
         }
         itemsIndexed(lyrics.lines) { index, line ->
-            LineText(
-                text = line.text,
-                latin = extras.latinOf(index),
-                translation = extras.translationOf(index),
-                points = extras.points * 0.85f,
-                weight = FontWeight.SemiBold,
-                ink = Warna.Teks,
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
-        }
-        item(key = "kaki") {
-            Text(
-                lyricsSource(lyrics, extras.latin != null, extras.translation),
-                style = Gaya.Kecil,
-                modifier = Modifier.padding(top = 16.dp),
-            )
+            val points = extras.points * 0.85f
+            val small = (points * 0.66f).coerceAtLeast(13f).sp
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Text(line.text, style = gaya(points.sp, FontWeight.SemiBold))
+                extras.latinOf(index)?.let { Text(it, style = gaya(small, color = Warna.Teks.copy(alpha = 0.8f))) }
+                extras.translationOf(index)?.let {
+                    Text(it, style = gaya(small, FontWeight.SemiBold, Warna.Teks.copy(alpha = 0.86f)))
+                }
+            }
         }
     }
-}
-
-/** Keterangan di bawah lirik: dari mana liriknya, dan dari mana terjemahan atau bacaan Latinnya. */
-fun lyricsSource(lyrics: Lyrics, latin: Boolean, translation: Translation?): String {
-    val source = when {
-        lyrics.source == "lrclib" -> "Lirik dari LRCLIB"
-        lyrics.credit != null -> "Lirik dari YouTube Music. ${lyrics.credit}"
-        else -> "Lirik dari YouTube Music"
-    }
-    val credit = when {
-        translation?.from != null -> "Diterjemahkan dari bahasa ${translation.from} oleh Google Terjemahan"
-        translation != null -> "Diterjemahkan oleh Google Terjemahan"
-        latin -> "Bacaan Latin dari Google Terjemahan"
-        else -> return source
-    }
-    return "${source.trimEnd('.')}. $credit."
 }
 
 @Composable

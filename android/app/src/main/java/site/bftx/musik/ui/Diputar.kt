@@ -1,9 +1,15 @@
 package site.bftx.musik.ui
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +38,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,8 +86,12 @@ fun overCover(settings: Settings, play: PlayState): Boolean = settings.blurredBa
 @Composable
 fun NowPlaying(vm: AppVm, play: PlayState, error: String?, actions: Actions) {
     val settings by vm.store.settings.collectAsStateWithLifecycle()
+    // Disimpan di sini, supaya tidak hilang waktu latarnya berganti.
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val content = @Composable { Playing(vm, play, error, actions, tab) { tab = it } }
+    var enlarged by rememberSaveable { mutableStateOf(false) }
+    val content = @Composable {
+        Playing(vm, play, error, actions, tab, { tab = it }, enlarged) { enlarged = it }
+    }
     val thumb = play.song?.thumb
     if (thumb != null && overCover(settings, play)) {
         Box(Modifier.fillMaxSize().background(Warna.Bayang)) {
@@ -102,8 +114,66 @@ fun NowPlaying(vm: AppVm, play: PlayState, error: String?, actions: Actions) {
     }
 }
 
+/** Nomor tab Lirik. */
+private const val LYRICS = 1
+
 @Composable
-private fun Playing(vm: AppVm, play: PlayState, error: String?, actions: Actions, tab: Int, onTab: (Int) -> Unit) {
+private fun Playing(
+    vm: AppVm,
+    play: PlayState,
+    error: String?,
+    actions: Actions,
+    tab: Int,
+    onTab: (Int) -> Unit,
+    enlarged: Boolean,
+    onEnlarge: (Boolean) -> Unit,
+) {
+    val song = play.song
+    val large = enlarged && tab == LYRICS && song != null
+    // Tombol kembali mengecilkan liriknya dulu.
+    BackHandler(enabled = large) { onEnlarge(false) }
+    AnimatedContent(
+        targetState = large,
+        transitionSpec = {
+            (fadeIn(tween(Gerak.HALAMAN)) + slideInVertically(tween(Gerak.HALAMAN)) { it / 24 }) togetherWith fadeOut(tween(Gerak.HILANG))
+        },
+        label = "lirik besar",
+    ) { shown ->
+        if (shown && song != null) {
+            LargeLyrics(vm, play, song, error) { onEnlarge(false) }
+        } else {
+            Tabs(vm, play, error, actions, tab, onTab) { onEnlarge(true) }
+        }
+    }
+}
+
+/**
+ * Lirik yang dibesarkan sampai mengisi layar, dengan pemutar kecil di bawahnya. Selama lagunya berjalan
+ * layar HP tidak mati sendiri, karena orang yang membaca lirik tidak menyentuh layarnya.
+ */
+@Composable
+private fun LargeLyrics(vm: AppVm, play: PlayState, song: Song, error: String?, onShrink: () -> Unit) {
+    val view = LocalView.current
+    DisposableEffect(view, play.playing) {
+        view.keepScreenOn = play.playing
+        onDispose { view.keepScreenOn = false }
+    }
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) { LyricsView(vm, song, play, large = true, onResize = onShrink) }
+        SmallPlayer(play, error, vm, previous = true)
+    }
+}
+
+@Composable
+private fun Tabs(
+    vm: AppVm,
+    play: PlayState,
+    error: String?,
+    actions: Actions,
+    tab: Int,
+    onTab: (Int) -> Unit,
+    onEnlarge: () -> Unit,
+) {
     val song = play.song
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -122,7 +192,7 @@ private fun Playing(vm: AppVm, play: PlayState, error: String?, actions: Actions
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Crossfade(targetState = tab, animationSpec = tween(Gerak.HALAMAN), label = "tab") { shown ->
                 when (shown) {
-                    1 -> LyricsView(vm, song, play)
+                    LYRICS -> LyricsView(vm, song, play, large = false, onResize = onEnlarge)
                     2 -> QueueView(vm, play, actions)
                     else -> BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         val side = min(maxWidth - 48.dp, maxHeight - 24.dp).coerceAtMost(440.dp)

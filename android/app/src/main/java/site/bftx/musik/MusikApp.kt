@@ -1,5 +1,6 @@
 package site.bftx.musik
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import coil.ImageLoader
@@ -38,10 +39,16 @@ class MusikApp : Application(), ImageLoaderFactory {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) imageLoader.memoryCache?.clear()
     }
 
-    /** Sampul dari server gambar YouTube, disimpan paling banyak 60 MB di HP. */
+    /**
+     * Sampul dari server gambar YouTube, disimpan paling banyak 60 MB di HP. Di memori yang tidak sedang
+     * tampil disimpan paling banyak 24 MB, atau seperlima jatah aplikasi di HP yang memorinya kecil.
+     */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient { Net.images }
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.2).build() }
+        .memoryCache {
+            val share = (getSystemService(ActivityManager::class.java)?.memoryClass ?: 0) * 1024 * 1024 / 5
+            MemoryCache.Builder(this).maxSizeBytes(if (share > 0) minOf(share, PICTURES_KEPT) else PICTURES_KEPT).build()
+        }
         .diskCache { DiskCache.Builder().directory(cacheDir.resolve("sampul")).maxSizeBytes(60L * 1024 * 1024).build() }
         .crossfade(true)
         .build()
@@ -49,5 +56,6 @@ class MusikApp : Application(), ImageLoaderFactory {
     companion object {
         lateinit var instance: MusikApp
             private set
+        private const val PICTURES_KEPT = 24 * 1024 * 1024
     }
 }

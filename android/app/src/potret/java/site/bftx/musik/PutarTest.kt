@@ -181,6 +181,38 @@ class PutarTest {
     }
 
     @Test
+    fun awal_lagu_berikutnya_sudah_ada_sebelum_lagunya_diputar() {
+        val songs = listOf(song("a", 240), song("b", 240), song("c", 240))
+        songs.forEach { serve(it, hls = true) }
+        hub.play(songs, 0)
+        until("lagunya berjalan") { state.playing && hub.positionMs() > 1_000 }
+        until("awal lagu berikutnya diunduh") { "/b/1.ts" in server.asked }
+        run(5_000)
+        assertEquals("masih lagu pertama", "a", state.song?.id)
+        val before = server.asked.toList()
+        assertTrue("lagu yang dipilih didahulukan: $before", before.indexOf("/b/daftar.m3u8") > before.indexOf("/a/1.ts"))
+        assertTrue("hanya awalnya: $before", "/b/4.ts" !in before && before.none { it.startsWith("/c/") })
+
+        // Pindah lagu tidak menunggu unduhan: potongan pertamanya tidak diminta lagi.
+        hub.next()
+        until("pindah lagu", ms = 500) { state.song?.id == "b" && state.playing }
+        assertEquals(1, server.asked.count { it == "/b/0.ts" })
+        assertNull(PlayNotes.error.value)
+    }
+
+    @Test
+    fun lagu_tanpa_hls_tidak_menunggu_percobaan_yang_percuma() {
+        val song = song("a", 12)
+        serve(song, hls = false)
+        val start = SystemClock.elapsedRealtime()
+        hub.play(listOf(song), 0)
+        until("lagunya berjalan") { state.playing }
+        val waited = SystemClock.elapsedRealtime() - start
+        assertTrue("menunggu $waited milidetik", waited < 1_500)
+        assertNull(PlayNotes.error.value)
+    }
+
+    @Test
     fun antrean_dan_timer_tidur_diatur_dari_tampilan() {
         // Lebih panjang dari timernya, supaya musiknya berhenti karena timer.
         val songs = listOf(song("a", 90), song("b", 90), song("c", 90), song("d", 90))

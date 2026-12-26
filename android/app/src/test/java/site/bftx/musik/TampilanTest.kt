@@ -8,9 +8,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import site.bftx.musik.data.HomeMusic
 import site.bftx.musik.data.Json
-import site.bftx.musik.data.LyricLine
-import site.bftx.musik.data.Lyrics
 import site.bftx.musik.data.LyricsSize
 import site.bftx.musik.data.Mood
 import site.bftx.musik.data.PaletJson
@@ -24,7 +23,6 @@ import site.bftx.musik.ui.bandLabel
 import site.bftx.musik.ui.decibels
 import site.bftx.musik.ui.findSettings
 import site.bftx.musik.ui.halfStep
-import site.bftx.musik.ui.lyricsSource
 import site.bftx.musik.ui.sameGains
 
 /** Pengaturan, tema, dan bentuk jawaban mesin yang baru. Semua datanya karangan. */
@@ -37,6 +35,7 @@ class TampilanTest {
             theme = "laut",
             accent = "hijau",
             blurredBackdrop = false,
+            homeMusic = HomeMusic.LOCAL,
             equalizer = true,
             gains = listOf(1.5f, -3f, 0f, 12f),
             translate = true,
@@ -56,6 +55,7 @@ class TampilanTest {
         // Versi 0.3.0 hanya menulis dua isian ini.
         val old = Store.settings(JSONObject("""{"autoplay": false, "normalize": true}"""))
         assertEquals(Settings(autoplay = false), old)
+        assertEquals("yang belum pernah memilih mulai dari musik luar", HomeMusic.WORLD, old.homeMusic)
         assertEquals(LyricsSize.MEDIUM, Store.settings(JSONObject("""{"lyricsSize": "raksasa"}""")).lyricsSize)
     }
 
@@ -184,20 +184,5 @@ class TampilanTest {
         assertEquals(12f, halfStep(40f, 12f), 0f)
         assertTrue(sameGains(emptyList(), listOf(0f, 0f)))
         assertTrue(!sameGains(listOf(1f), listOf(1f, 2f)))
-    }
-
-    @Test
-    fun lyricsNameTheirSources() {
-        val lyrics = Lyrics("synced", listOf(LyricLine(0, "baris karangan")), "lrclib", null)
-        assertEquals("Lirik dari LRCLIB", lyricsSource(lyrics, latin = false, translation = null))
-        assertEquals(
-            "Lirik dari LRCLIB. Diterjemahkan dari bahasa Jepang oleh Google Terjemahan.",
-            lyricsSource(lyrics, latin = true, translation = Translation("Jepang", listOf("x"))),
-        )
-        val youtube = lyrics.copy(source = "youtube", credit = "Sumber: Contoh.")
-        assertEquals(
-            "Lirik dari YouTube Music. Sumber: Contoh. Bacaan Latin dari Google Terjemahan.",
-            lyricsSource(youtube, latin = true, translation = null),
-        )
     }
 }

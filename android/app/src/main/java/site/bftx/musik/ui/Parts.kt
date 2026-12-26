@@ -60,7 +60,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -73,7 +72,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import site.bftx.musik.R
 import site.bftx.musik.data.Card
 import site.bftx.musik.data.Kind
@@ -97,7 +95,7 @@ fun clock(seconds: Long): String {
 @Composable
 fun pixels(side: Dp): Int {
     val px = with(LocalDensity.current) { side.roundToPx() }
-    return ((px + 31) / 32 * 32).coerceIn(64, 1024)
+    return ((px + 31) / 32 * 32).coerceIn(64, 1440)
 }
 
 @Composable
@@ -105,14 +103,7 @@ fun Cover(url: String?, side: Dp, modifier: Modifier = Modifier, round: Boolean 
     val shape = if (round) CircleShape else RoundedCornerShape(corner)
     val px = pixels(side)
     Box(modifier.size(side).clip(shape).background(Warna.Permukaan)) {
-        if (url != null) {
-            AsyncImage(
-                model = Images.sized(url, px),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        if (url != null) Picture(url, px, Modifier.fillMaxSize())
     }
 }
 
@@ -130,14 +121,7 @@ fun Mosaic(covers: List<String>, side: Dp, corner: Dp = 12.dp) {
     Column(Modifier.size(side).clip(RoundedCornerShape(corner)).background(Warna.Permukaan)) {
         for (pair in covers.chunked(2)) {
             Row(Modifier.weight(1f)) {
-                for (url in pair) {
-                    AsyncImage(
-                        model = Images.sized(url, px),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                }
+                for (url in pair) Picture(url, px, Modifier.weight(1f).fillMaxHeight())
             }
         }
     }
@@ -579,14 +563,8 @@ fun VideoCard(song: Song, current: Boolean, onClick: () -> Unit, onLongClick: ((
             .padding(6.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(Warna.Permukaan)) {
-            if (song.thumb != null) {
-                AsyncImage(
-                    model = song.thumb,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            // Lebar kartunya tanpa tepi, 16:9.
+            if (song.thumb != null) Picture(song.thumb, pixels(124.dp), Modifier.fillMaxSize())
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -642,17 +620,22 @@ fun LazyListScope.linkShelf(title: String, links: List<Link>, actions: Actions, 
     }
 }
 
+/** Rak lagu yang kebanyakan isinya video. Beberapa video di antara lagu biasa tidak membuatnya rak video. */
+fun isVideoShelf(shelf: Shelf): Boolean {
+    val songs = shelf.cards.mapNotNull { (it as? Card.OfSong)?.song }
+    return songs.size == shelf.cards.size && songs.count { Images.isVideoPicture(it.thumb) } * 2 > songs.size
+}
+
 /**
- * Satu rak dari YouTube. Lagu bersampul persegi menjadi kolom empat baris, video menjadi kartu
- * lebar, dan sisanya kartu bersampul. Klik lagu memutar semua lagu di rak itu.
+ * Satu rak dari YouTube. Lagu menjadi kolom empat baris, video menjadi kartu lebar, dan sisanya kartu
+ * bersampul. Klik lagu memutar semua lagu di rak itu.
  */
 fun LazyListScope.shelf(shelf: Shelf, actions: Actions, key: String) {
     val songs = shelf.cards.mapNotNull { (it as? Card.OfSong)?.song }
-    val allSongs = songs.size == shelf.cards.size
-    val squareSongs = allSongs && songs.none { Images.isVideoPicture(it.thumb) }
+    val videos = isVideoShelf(shelf)
     item(key = "$key-judul") { SectionTitle(shelf.title) }
     item(key = "$key-isi") {
-        if (squareSongs) {
+        if (songs.size == shelf.cards.size && !videos) {
             val rows = songs.size.coerceAtMost(4)
             LazyHorizontalGrid(
                 rows = GridCells.Fixed(rows),
@@ -678,7 +661,7 @@ fun LazyListScope.shelf(shelf: Shelf, actions: Actions, key: String) {
                         is Card.OfSong -> Box {
                             var menu by remember { mutableStateOf(false) }
                             val start = { actions.play(songs, songs.indexOf(card.song).coerceAtLeast(0)) }
-                            if (Images.isVideoPicture(card.song.thumb)) {
+                            if (videos || Images.isVideoPicture(card.song.thumb)) {
                                 VideoCard(card.song, card.song.id == actions.playing, start, onLongClick = { menu = true })
                             } else {
                                 CoverCard(

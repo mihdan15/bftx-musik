@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.extractor.ExtractorsFactory
@@ -41,19 +42,33 @@ class SoundOnly(private val context: Context, private val equalizer: Penyama) : 
 }
 
 /**
+ * Kapan unduhan yang gagal dicoba lagi. Lagu tanpa daftar HLS dan lagu yang ditolak YouTube tidak menjadi
+ * bisa dengan bertanya lagi, jadi langsung diserahkan ke [PlaybackService]. Media3 sendiri mengulangnya
+ * selama tiga detik.
+ */
+@UnstableApi
+private class Patience : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val hopeless = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }
+            .any { it is NoHlsException || (it is ResolveException && !it.error.offline) }
+        return if (hopeless) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
+
+/**
  * Pembaca lagu: daftar HLS, atau berkas MP4 utuh untuk lagu tanpa daftar HLS. Pembaca bawaan Media3
  * untuk jenis berkas lain tidak ikut.
  */
 @UnstableApi
 class SongSources(data: DataSource.Factory) : MediaSource.Factory {
-    private val list = HlsMediaSource.Factory(data)
+    private val list = HlsMediaSource.Factory(data).setLoadErrorHandlingPolicy(Patience())
     private val file = ProgressiveMediaSource.Factory(
         data,
         ExtractorsFactory {
             val none = SubtitleParser.Factory.UNSUPPORTED
             arrayOf(FragmentedMp4Extractor(none), Mp4Extractor(none))
         },
-    )
+    ).setLoadErrorHandlingPolicy(Patience())
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource =
         if (Items.isHls(mediaItem)) list.createMediaSource(mediaItem) else file.createMediaSource(mediaItem)

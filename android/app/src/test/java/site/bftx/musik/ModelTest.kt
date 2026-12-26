@@ -14,9 +14,10 @@ import site.bftx.musik.data.LastSession
 import site.bftx.musik.data.LocalLibrary
 import site.bftx.musik.data.LyricLine
 import site.bftx.musik.data.SavedAccount
+import site.bftx.musik.data.Shelf
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Store
-import site.bftx.musik.data.lyricLineAt
+import site.bftx.musik.data.Word
 import site.bftx.musik.data.radioQueue
 import site.bftx.musik.data.songLink
 import site.bftx.musik.play.PlayOrder
@@ -26,6 +27,7 @@ import site.bftx.musik.ui.Stop
 import site.bftx.musik.ui.clock
 import site.bftx.musik.ui.isComplete
 import site.bftx.musik.ui.isSignedIn
+import site.bftx.musik.ui.isVideoShelf
 import site.bftx.musik.ui.parseCookies
 import site.bftx.musik.ui.suggestionList
 
@@ -137,18 +139,24 @@ class ModelTest {
 
     @Test
     fun iconsParse() {
-        assertEquals(43, Ikon.all.size)
+        assertEquals(45, Ikon.all.size)
         assert(Ikon.all.all { it.root.size > 0 })
     }
 
     @Test
-    fun lyricsLineFollowsTheTime() {
-        val lines = listOf(LyricLine(10_000, "satu"), LyricLine(20_000, "dua"), LyricLine(30_000, ""))
-        assertEquals(-1, lyricLineAt(lines, 9_999))
-        assertEquals(0, lyricLineAt(lines, 10_000))
-        assertEquals(1, lyricLineAt(lines, 29_999))
-        assertEquals(2, lyricLineAt(lines, 99_000))
-        assertEquals(-1, lyricLineAt(listOf(LyricLine(null, "tanpa waktu")), 5_000))
+    fun lyricsCarryTheTimeOfEachWord() {
+        val found = Json.lyrics(
+            JSONObject(
+                """{"kind": "synced", "source": "lrclib", "credit": null, "foreign": false, "lines": [
+                    {"ms": 10500, "text": "Lampu kota", "words": [10500, 0, 11200, 6], "until": 12000},
+                    {"ms": 13000, "text": "", "words": [], "until": null}]}""",
+            ),
+        )
+        assertTrue(found.synced)
+        assertEquals(LyricLine(10_500, "Lampu kota", listOf(Word(10_500, 0), Word(11_200, 6)), 12_000), found.lines[0])
+        assertEquals(LyricLine(13_000, ""), found.lines[1])
+        val plain = Json.lyrics(JSONObject("""{"kind": "plain", "source": "youtube", "lines": [{"ms": null, "text": "a"}]}"""))
+        assertEquals(LyricLine(null, "a"), plain.lines.single())
     }
 
     @Test
@@ -163,6 +171,34 @@ class ModelTest {
         assertEquals("https://contoh.test/a=w120-h120", Images.sized("https://contoh.test/a=w120-h120", 544))
         assertEquals(true, Images.isVideoPicture(video))
         assertEquals(false, Images.isVideoPicture("https://lh3.googleusercontent.com/a=w1"))
+    }
+
+    @Test
+    fun videoPicturesComeInTheSizeTheyAreShown() {
+        val small = "https://i.ytimg.com/vi/aaaaaaaaaa1/hqdefault.jpg?sqp=-oaymwEWCJADEOEB&rs=AMzJL3k"
+        assertEquals(listOf(small), Images.addresses(small, 160))
+        assertEquals(listOf("https://i.ytimg.com/vi/aaaaaaaaaa1/sddefault.jpg", small), Images.addresses(small, 352))
+        assertEquals(listOf("https://i.ytimg.com/vi/aaaaaaaaaa1/hq720.jpg", small), Images.addresses(small, 960))
+        // Yang bukan gambar video tidak punya versi lain.
+        assertEquals(
+            listOf("https://lh3.googleusercontent.com/a=w960-h960-l90-rj"),
+            Images.addresses("https://lh3.googleusercontent.com/a=w120-h120-l90-rj", 960),
+        )
+        for (url in listOf("https://i.ytimg.com/vi/pendek/hqdefault.jpg", "https://i.ytimg.com/an/aaaaaaaaaa1/x.jpg")) {
+            assertEquals(listOf(url), Images.addresses(url, 960))
+        }
+    }
+
+    @Test
+    fun aFewVideosDoNotMakeAVideoShelf() {
+        val song = made("a")
+        val video = made("b").copy(thumb = "https://i.ytimg.com/vi/aaaaaaaaaa1/hqdefault.jpg")
+        val shelf = { cards: List<Song> -> Shelf("Rak", cards.map { Card.OfSong(it) }) }
+        assertTrue(isVideoShelf(shelf(listOf(video, video, song))))
+        assertFalse(isVideoShelf(shelf(listOf(video, song))))
+        assertFalse(isVideoShelf(shelf(listOf(song))))
+        val link = Card.OfLink(Json.link(JSONObject("""{"kind": "album", "id": "MPREb_x", "title": "Rumah Kayu", "subtitle": "Album"}"""))!!)
+        assertFalse("raknya bukan rak lagu", isVideoShelf(Shelf("Rak", listOf(Card.OfSong(video), link))))
     }
 
     @Test

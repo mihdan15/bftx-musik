@@ -24,6 +24,7 @@ import site.bftx.musik.data.Page
 import site.bftx.musik.data.Shelf
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Translation
+import site.bftx.musik.data.Word
 
 /** Lagu, penyanyi, dan lirik karangan untuk potret. Tidak ada yang diambil dari lagu sungguhan. */
 object Contoh {
@@ -80,6 +81,15 @@ object Contoh {
             Link(Kind.PLAYLIST, "VLPL$index", name, "Playlist \u2022 $count lagu", cover("playlist$index"))
         }
 
+    /** Lagu [index] yang berupa video musik: gambarnya cuplikan video. */
+    private fun video(index: Int) = songs[index].copy(id = "video$index", thumb = "https://i.ytimg.com/vi/karangan00$index/hqdefault.jpg")
+
+    /** Rak lagu yang sebagian isinya video musik, seperti rak pertama di beranda internasional, dan rak video. */
+    val mixed = listOf(
+        Shelf("Lagu internasional", songs.mapIndexed { index, song -> Card.OfSong(if (index % 3 == 0) video(index) else song) }),
+        Shelf("Video musik", (0 until 5).map { Card.OfSong(video(it)) }),
+    )
+
     val shelves = listOf(
         Shelf("Album baru", albums.map { Card.OfLink(it) }),
         Shelf("Pilihan cepat", songs.map { Card.OfSong(it) }),
@@ -122,7 +132,14 @@ object Contoh {
         80 to "Kopi hangat menunggu di meja",
     )
 
-    val lyrics = Lyrics("synced", words.map { (second, text) -> LyricLine(second * 1000L, text) }, "lrclib", null, foreign = true)
+    /** Baris yang mulai pada detik [second]. Tiap katanya dinyanyikan 700 milidetik. */
+    private fun line(second: Int, text: String): LyricLine {
+        val starts = text.indices.filter { text[it] != ' ' && (it == 0 || text[it - 1] == ' ') }
+        val at = second * 1000L
+        return LyricLine(at, text, starts.mapIndexed { index, from -> Word(at + index * 700L, from) }, (at + starts.size * 700L).takeIf { starts.isNotEmpty() })
+    }
+
+    val lyrics = Lyrics("synced", words.map { (second, text) -> line(second, text) }, "lrclib", null, foreign = true)
 
     /** Pengganti terjemahan dan bacaan Latin, supaya letak ketiga tulisannya terlihat. */
     val translation = Translation(
