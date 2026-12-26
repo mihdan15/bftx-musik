@@ -142,22 +142,35 @@ impl Soft {
             let top = if row == 0 { area.top() } else { placed.pos.y };
             let last = row + 1 == galley.rows.len();
             let bottom = if last { area.bottom() } else { placed.pos.y + placed.row.size.y };
+            let middle = placed.pos.y + placed.row.size.y / 2.0;
             let first = mesh.vertices.len() as u32;
             for step in 0..=steps {
                 let across = step as f32 / steps as f32;
                 let x = egui::lerp(area.x_range(), across);
-                let light = strength.opacity * singing.halo(row, x);
-                for y in [top, bottom] {
+                let light = singing.halo(row, x);
+                // Di batas dengan baris lain cahayanya di antara keduanya,
+                // supaya tidak terlihat terpotong. Terjemahan di bawahnya
+                // tidak bercahaya.
+                let above = if row == 0 { light } else { (light + singing.halo(row - 1, x)) / 2.0 };
+                let below = match row + 1 {
+                    _ if last => light,
+                    next if next < singing.rows() => (light + singing.halo(next, x)) / 2.0,
+                    _ => 0.0,
+                };
+                for (y, light) in [(top, above), (middle, light), (bottom, below)] {
                     let pos = place.at(pos2(x, y));
                     let edge = strength.edge.map_or(1.0, |edge| edge(pos.y));
                     let down = (y - area.top()) / area.height();
                     let uv = pos2(egui::lerp(uv.x_range(), across), egui::lerp(uv.y_range(), down));
-                    mesh.vertices.push(Vertex { pos, uv, color: strength.ink.gamma_multiply(light * edge) });
+                    let color = strength.ink.gamma_multiply(strength.opacity * light * edge);
+                    mesh.vertices.push(Vertex { pos, uv, color });
                 }
                 if step > 0 {
-                    let left = first + 2 * (step - 1);
-                    mesh.add_triangle(left, left + 1, left + 2);
-                    mesh.add_triangle(left + 1, left + 2, left + 3);
+                    let left = first + 3 * (step - 1);
+                    for upper in [left, left + 1] {
+                        mesh.add_triangle(upper, upper + 1, upper + 3);
+                        mesh.add_triangle(upper + 1, upper + 3, upper + 4);
+                    }
                 }
             }
         }

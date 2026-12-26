@@ -74,6 +74,13 @@ private const val AHEAD = 2
 private const val LATIN_LIGHT = 0.8f
 private const val TRANSLATION_LIGHT = 0.86f
 
+/**
+ * Di batas dua lipatan sebaris lirik, cahaya keduanya bergantian sedikit demi sedikit sejauh ini, dihitung
+ * dari ukuran hurufnya, dalam sekian langkah.
+ */
+private const val SEAM = 0.3f
+private const val SEAM_STEPS = 6
+
 /** Tulisan yang lebih kecil di bawah sebaris lirik, mulai [top] piksel dari atasnya. */
 internal class Below(val text: TextLayoutResult, val top: Float, val light: Float)
 
@@ -386,12 +393,23 @@ private fun DrawScope.glow(nyala: Nyala, soft: Kabur, front: Float, strength: Fl
             places[slot] = if (from <= to) along else 1f - along
         }
         paint.color = android.graphics.Color.WHITE
-        // Baris pertama dan terakhir sampai ke tepi gambar kaburnya. Terjemahannya tidak ikut bercahaya.
-        val last = index == nyala.strips.lastIndex
-        val top = if (index == 0) -far else strip.top
-        val bottom = if (last && sheet.below.isEmpty()) far + sheet.height else strip.bottom
-        clipRect(-far, top, 2f * far, bottom) {
-            drawIntoCanvas { soft.shade(it.nativeCanvas, paint, minOf(from, to), maxOf(from, to), colors, places) }
+        paint.shader = soft.colors(minOf(from, to), maxOf(from, to), colors, places)
+        val piece = { top: Float, bottom: Float, share: Float ->
+            paint.alpha = (255f * share * share * (3f - 2f * share)).roundToInt()
+            clipRect(-far, top, 2f * far, bottom) { drawIntoCanvas { soft.shade(it.nativeCanvas, paint) } }
+        }
+        // Lipatan pertama dan terakhir sampai ke tepi gambar kaburnya. Terjemahannya tidak ikut bercahaya.
+        val first = index == 0
+        val last = index == nyala.strips.lastIndex && sheet.below.isEmpty()
+        val seam = nyala.size * SEAM
+        val thick = 2f * seam / SEAM_STEPS
+        piece(if (first) -far else strip.top + seam, if (last) far + sheet.height else strip.bottom - seam, 1f)
+        repeat(SEAM_STEPS) { step ->
+            val share = (step + 0.5f) / SEAM_STEPS
+            val offset = step * thick - seam
+            if (!first) piece(strip.top + offset, strip.top + offset + thick, share)
+            if (!last) piece(strip.bottom + offset, strip.bottom + offset + thick, 1f - share)
         }
     }
+    paint.shader = null
 }

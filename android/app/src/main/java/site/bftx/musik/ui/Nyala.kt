@@ -40,7 +40,7 @@ internal class Step(val ms: Float, val place: Float)
  *
  * [size] ukuran hurufnya dalam piksel, dan [until] kapan kata terakhirnya selesai dinyanyikan.
  */
-internal class Nyala(val strips: List<Strip>, private val steps: List<Step>, until: Long?, size: Float) {
+internal class Nyala(val strips: List<Strip>, private val steps: List<Step>, until: Long?, val size: Float) {
     private val total: Float
     private val end = maxOf(until?.toFloat() ?: 0f, steps.last().ms)
     private val ramp = size * RAMP

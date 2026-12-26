@@ -28,13 +28,17 @@ internal class Kabur private constructor(private val levels: List<Level>) {
     }
 
     /**
-     * Menggambar tingkat yang paling kabur dengan warna yang berganti mendatar: [colors] di bagian
-     * [stops] antara [from] dan [to] piksel, dihitung dari tepi kiri tulisannya.
+     * Warna untuk [shade] yang berganti mendatar: [colors] di bagian [stops] antara [from] dan [to] piksel,
+     * dihitung dari tepi kiri tulisannya.
      */
-    fun shade(canvas: android.graphics.Canvas, paint: Paint, from: Float, to: Float, colors: IntArray, stops: FloatArray) {
+    fun colors(from: Float, to: Float, colors: IntArray, stops: FloatArray): Shader {
+        val along = { x: Float -> (x - levels.last().place.left) * SHRUNK }
+        return LinearGradient(along(from), 0f, along(to), 0f, colors, stops, Shader.TileMode.CLAMP)
+    }
+
+    /** Menggambar tingkat yang paling kabur dengan shader [paint] dari [colors]. */
+    fun shade(canvas: android.graphics.Canvas, paint: Paint) {
         val level = levels.last()
-        val along = { x: Float -> (x - level.place.left) * SHRUNK }
-        paint.shader = LinearGradient(along(from), 0f, along(to), 0f, colors, stops, Shader.TileMode.CLAMP)
         // Kanvasnya yang dibesarkan, bukan gambarnya. Kalau gambarnya, sebagian Android menghitung
         // gradasinya menurut piksel gambar itu, sehingga cahayanya berjalan dua kali lebih cepat.
         canvas.save()
@@ -42,7 +46,6 @@ internal class Kabur private constructor(private val levels: List<Level>) {
         canvas.scale(1f / SHRUNK, 1f / SHRUNK)
         canvas.drawBitmap(level.picture, 0f, 0f, paint)
         canvas.restore()
-        paint.shader = null
     }
 
     companion object {
