@@ -140,6 +140,16 @@ fn resolve(base: &str, uri: &str) -> String {
     }
 }
 
+/// Permintaan tanpa isi ke server daftar HLS YouTube, untuk membuka
+/// sambungannya saja.
+const CONNECT: &str = "https://manifest.googlevideo.com/generate_204";
+
+/// Menyambung ke server daftar HLS. Sambungannya disimpan `agent` untuk dipakai
+/// lagi.
+pub fn connect(agent: &Agent) {
+    let _ = agent.get(CONNECT).call();
+}
+
 /// Alamat daftar audio AAC (itag 234) dari daftar utama HLS di `manifest`.
 /// Daftar utama diambil dengan User-Agent `user_agent`, yang juga harus
 /// dipakai untuk mengambil daftar audio dan segmennya.

@@ -281,9 +281,16 @@ impl Engine {
 
     /// Menyiapkan permintaan lagu pertama: menyambung ke YouTube dan meminta
     /// pengenal pengunjung. Dipanggil di latar saat aplikasi dibuka. Kalau
-    /// gagal, lagu pertama mengerjakannya sendiri.
-    pub fn warm_up(&self) {
-        let _ = self.innertube.greet();
+    /// gagal, lagu pertama mengerjakannya sendiri. Benar kalau YouTube
+    /// menjawab.
+    pub fn warm_up(&self) -> bool {
+        self.innertube.greet().is_ok()
+    }
+
+    /// Seperti [`Engine::warm_up`], untuk server daftar HLS. Hanya diperlukan
+    /// pemutar Android, yang selalu mulai dari daftar itu.
+    pub fn warm_up_hls(&self) {
+        hls::connect(&self.agent);
     }
 
     /// Mencari alamat audio sebuah lagu.
@@ -318,12 +325,19 @@ impl Engine {
 
     /// Alamat daftar audio HLS (AAC, itag 234) untuk lagu yang sudah dicari
     /// alamatnya. Dipakai pemutar Android, yang memutar daftar itu sendiri.
+    ///
+    /// Permintaan yang gagal dicoba sekali lagi. Tanpa daftar ini Android
+    /// memakai berkas utuhnya, yang dipotong server di tengah lagu.
     pub fn hls_audio_playlist(&self, resolved: &Resolved) -> Result<String> {
         let manifest = resolved
             .hls_manifest
             .as_deref()
             .ok_or_else(|| Error::Parse("jawaban YouTube tidak membawa daftar HLS".to_owned()))?;
-        hls::audio_playlist_url(&self.agent, manifest, &resolved.user_agent)
+        let ask = || hls::audio_playlist_url(&self.agent, manifest, &resolved.user_agent);
+        match ask() {
+            Err(Error::Network(_) | Error::Io(_) | Error::Status { .. }) => ask(),
+            answer => answer,
+        }
     }
 
     /// Membuka audio sebuah lagu sampai siap diputar. Mengembalikan sumber

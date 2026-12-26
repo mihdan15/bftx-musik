@@ -17,8 +17,8 @@ object Repo {
     private fun obj(value: Any): JSONObject =
         value as? JSONObject ?: throw EngineError("parse", "jawaban mesin tidak berbentuk objek")
 
-    /** Menyiapkan sambungan ke YouTube, supaya lagu pertama lebih cepat berbunyi. */
-    suspend fun warmUp() = io<Unit> { engineCall("warm_up") }
+    /** Menyiapkan sambungan ke YouTube, supaya lagu pertama lebih cepat berbunyi. Benar kalau YouTube menjawab. */
+    suspend fun warmUp(): Boolean = io { engineCall("warm_up") == true }
 
     /** Rak-rak beranda. Tanpa akun, [music] menentukan apa yang didahulukan. */
     suspend fun home(music: HomeMusic): List<Shelf> =

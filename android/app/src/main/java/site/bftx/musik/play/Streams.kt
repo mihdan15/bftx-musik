@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
 import site.bftx.musik.EngineError
 import site.bftx.musik.data.Json
@@ -59,6 +60,11 @@ object Net {
 
     val images: OkHttpClient by lazy {
         OkHttpClient.Builder().dns(ipv4First).connectTimeout(10, TimeUnit.SECONDS).build()
+    }
+
+    /** Membuka sambungan pemutar ke server daftar lagu YouTube dengan permintaan tanpa isi. Menunggu jaringan. */
+    fun warmUp() {
+        runCatching { media.newCall(Request.Builder().url("https://manifest.googlevideo.com/generate_204").build()).execute().close() }
     }
 }
 

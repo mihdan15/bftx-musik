@@ -47,6 +47,7 @@ import site.bftx.musik.data.addedText
 import site.bftx.musik.data.radioQueue
 import site.bftx.musik.data.songLink
 import site.bftx.musik.play.Hub
+import site.bftx.musik.play.Net
 import site.bftx.musik.play.QueueCommands
 import site.bftx.musik.play.Streams
 
@@ -252,8 +253,10 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
 
     init {
         hub.connect()
-        // Kalau gagal, lagu pertama menyambung sendiri.
-        viewModelScope.launch { outcome { Repo.warmUp() } }
+        // Sambungan mesin, lalu sambungan pemutar. Kalau gagal, lagu pertama menyambung sendiri.
+        viewModelScope.launch {
+            if (outcome { Repo.warmUp() }.getOrDefault(false)) withContext(Dispatchers.IO) { Net.warmUp() }
+        }
         viewModelScope.launch {
             restoreAccount()
             loadHome()

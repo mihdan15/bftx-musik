@@ -53,10 +53,11 @@ fn dispatch(method: &str, args: &str) -> Answer {
     match method {
         "ua" => Ok(json!(bftx_musik_core::innertube::UA_VISIONOS)),
         // Dipanggil saat aplikasi dibuka, supaya lagu pertama lebih cepat.
-        "warm_up" => {
-            engine.warm_up();
-            Ok(Value::Null)
-        }
+        // Kedua servernya disambung bersamaan. Benar kalau YouTube menjawab.
+        "warm_up" => Ok(json!(std::thread::scope(|scope| {
+            scope.spawn(|| engine.warm_up_hls());
+            engine.warm_up()
+        }))),
         "home" => {
             let music = home_music(&args)?;
             engine.home(music).map(|shelves| dto::shelves(&shelves)).map_err(error)
