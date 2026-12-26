@@ -108,7 +108,10 @@ pub struct Settings {
     /// Latar halaman Sedang diputar dan mini player berupa sampul kabur.
     /// Kalau mati, latarnya warna tema.
     pub blurred_backdrop: bool,
-    /// Sampul lagu yang diputar tampil besar di dasar sisi kiri.
+    /// Menu samping terbuka dengan nama halamannya. Kalau ditutup, yang
+    /// tersisa hanya ikonnya.
+    pub side_open: bool,
+    /// Sampul lagu yang diputar tampil besar di dasar menu samping.
     pub side_cover: bool,
     /// Musik yang didahulukan di beranda selama belum masuk dengan akun Google.
     pub home_music: HomeMusic,
@@ -153,6 +156,7 @@ impl Default for Settings {
             theme: palette::DEFAULT.to_owned(),
             accent: None,
             blurred_backdrop: true,
+            side_open: true,
             side_cover: true,
             home_music: HomeMusic::World,
             equalizer: false,
@@ -614,6 +618,7 @@ mod tests {
             accent: Some("hijau".to_owned()),
             blurred_backdrop: false,
             home_music: HomeMusic::Local,
+            side_open: false,
             side_cover: false,
             equalizer: true,
             gains: equalizer::PRESETS[1].1,

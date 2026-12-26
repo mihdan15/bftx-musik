@@ -31,6 +31,7 @@ use crate::images::Images;
 use crate::paint;
 use crate::parts::{self, Cx, Place};
 use crate::playlists::{PlaylistId, Playlists};
+use crate::roll::Roll;
 use crate::settings::{self, Dialog, Section};
 use crate::stage::Stage;
 use crate::store::{Library, LyricsSize, Settings};
@@ -173,6 +174,8 @@ pub enum Setting {
     /// temanya.
     Accent(Option<&'static str>),
     BlurredBackdrop(bool),
+    /// Menu samping terbuka, atau tinggal ikonnya.
+    SideOpen(bool),
     SideCover(bool),
     HomeMusic(HomeMusic),
     Equalizer(bool),
@@ -429,8 +432,8 @@ pub struct ViewState {
     pub(crate) all_history: bool,
     /// Riwayat YouTube Music di halaman Koleksi tampil seluruhnya.
     pub(crate) all_youtube_history: bool,
-    /// Baris lirik yang terakhir digulung ke tengah: ID lagu dan urutannya.
-    pub(crate) lyrics_line: Option<(String, usize)>,
+    /// Gulungan lirik di halaman Sedang diputar.
+    pub(crate) roll: Roll,
     /// Geseran lirik bertimer untuk satu lagu, dalam sepersepuluh detik:
     /// positif berarti baris tampil lebih cepat. Hilang saat lagunya berganti.
     pub(crate) lyrics_shift: Option<(String, i32)>,
@@ -455,8 +458,8 @@ pub struct ViewState {
     /// Lagu di bilah pemutar dan kapan ia mulai tampil, supaya lagu yang
     /// berganti memudar masuk.
     bar_song: Option<(String, f64)>,
-    /// Baris lirik di mini player dan kapan ia mulai tampil.
-    pub(crate) mini_lyric: Option<(String, f64)>,
+    /// Baris lirik di mini player.
+    pub(crate) ticker: mini::Ticker,
     /// Layar lirik, kalau sedang terbuka.
     pub(crate) stage: Option<Stage>,
     /// Kapan isi di samping sampul halaman Sedang diputar terakhir berganti.
@@ -487,7 +490,7 @@ impl Default for ViewState {
             all_liked: false,
             all_history: false,
             all_youtube_history: false,
-            lyrics_line: None,
+            roll: Roll::default(),
             lyrics_shift: None,
             quiet_focus: true,
             suggest_open: false,
@@ -496,7 +499,7 @@ impl Default for ViewState {
             page_shown: None,
             notice_shown: None,
             bar_song: None,
-            mini_lyric: None,
+            ticker: mini::Ticker::default(),
             stage: None,
             beside_since: f64::NEG_INFINITY,
             suggest_since: f64::NEG_INFINITY,
@@ -562,7 +565,15 @@ const SEEK_STEP: Duration = Duration::from_secs(5);
 const SEARCH_HINT: &str = "Cari lagu, album, atau penyanyi";
 
 pub(crate) const TOP_HEIGHT: f32 = 56.0;
+/// Lebar menu samping, dan lebarnya selama ditutup. Ikon-ikonnya tetap di
+/// tempat yang sama.
 const SIDE_WIDTH: f32 = 232.0;
+const SIDE_CLOSED: f32 = 77.0;
+const SIDE_MARGIN: Margin = Margin { left: 12, right: 14, top: 4, bottom: 12 };
+/// Jarak tengah ikon di menu samping dari tepi kiri jendela.
+const SIDE_ICONS: f32 = 37.5;
+/// Lama menu sampingnya melebar atau menyempit.
+const SIDE_TIME: f32 = 0.22;
 pub(crate) const BAR_HEIGHT: f32 = 88.0;
 /// Jarak lembar isi dari tepi kanan jendela dan dari bilah pemutar.
 const SHEET_MARGIN: i8 = 8;
@@ -589,6 +600,7 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     }
     let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
     if state.stage.is_some() {
+        state.roll = Roll::default();
         stage::draw(ui, state, images, content, &mut actions);
     } else {
         ordinary(ui, state, images, content, maximized, &mut actions);
@@ -622,17 +634,17 @@ fn ordinary(
     maximized: bool,
     actions: &mut Vec<Action>,
 ) {
+    if *content.route != Route::Playing {
+        state.roll = Roll::default();
+    }
     // Bilah pemutar dipasang lebih dulu supaya membentang selebar jendela.
     if content.player.song.is_some() {
-        let lyrics = egui::Panel::bottom("pemutar")
+        egui::Panel::bottom("pemutar")
             .resizable(false)
             .show_separator_line(false)
             .exact_size(BAR_HEIGHT)
             .frame(Frame::new().fill(theme::bg()))
             .show(ui, |ui| player_bar(ui, state, images, content, false, actions));
-        if lyrics.inner {
-            stage::toggle(state, ui, actions);
-        }
     }
 
     egui::Panel::top("atas")
@@ -642,12 +654,19 @@ fn ordinary(
         .frame(Frame::new().fill(theme::bg()))
         .show(ui, |ui| top_bar(ui, state, images, content, maximized, actions));
 
+    let time = if gerak::enabled() { SIDE_TIME } else { 0.0 };
+    let id = Id::unique("menu-samping-terbuka");
+    let open = ui.ctx().animate_bool_with_time(id, content.settings.side_open, time);
+    if open > 0.0 && open < 1.0 {
+        images.hold();
+    }
+    let open = open * open * (3.0 - 2.0 * open);
     egui::Panel::left("sisi")
         .resizable(false)
         .show_separator_line(false)
-        .exact_size(SIDE_WIDTH)
-        .frame(Frame::new().fill(theme::bg()).inner_margin(Margin { left: 12, right: 14, top: 4, bottom: 12 }))
-        .show(ui, |ui| sidebar(ui, state, images, content, actions));
+        .exact_size(egui::lerp(SIDE_CLOSED..=SIDE_WIDTH, open))
+        .frame(Frame::new().fill(theme::bg()).inner_margin(SIDE_MARGIN))
+        .show(ui, |ui| sidebar(ui, state, images, content, open, actions));
 
     let margin = Margin { left: 0, right: SHEET_MARGIN, top: 0, bottom: SHEET_MARGIN };
     egui::CentralPanel::default().frame(Frame::new().fill(theme::bg()).inner_margin(margin)).show(ui, |ui| {
@@ -709,6 +728,9 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
         }
         if leave {
             stage::leave(state, actions);
+        }
+        if state.stage.is_none() && ui.input_mut(|input| pressed_once(input, Modifiers::COMMAND, Key::B)) {
+            actions.push(Action::Set(Setting::SideOpen(!content.settings.side_open)));
         }
         let (back, forward, find, settings) = ui.input_mut(|input| {
             let back =
@@ -786,14 +808,22 @@ fn top_bar(
         actions.push(Action::Window(WindowAction::Drag));
     }
 
-    // Nama aplikasi, di atas sisi kiri.
-    let logo = Rect::from_min_size(pos2(rect.left() + 22.0, rect.center().y - 15.0), Vec2::splat(30.0));
+    // Tombol menu samping, sejajar dengan ikon-ikon di bawahnya, lalu nama
+    // aplikasi.
+    let menu = Rect::from_center_size(pos2(rect.left() + SIDE_ICONS, rect.center().y), Vec2::splat(36.0));
+    let open = content.settings.side_open;
+    let label = if open { "Tutup menu samping" } else { "Buka menu samping" };
+    let id = Id::unique(("bilah-atas", "menu"));
+    if widgets::icon_button(ui, menu, id, Icon::Menu, label, ButtonLook::Ghost, true).clicked() {
+        actions.push(Action::Set(Setting::SideOpen(!open)));
+    }
+    let logo = Rect::from_min_size(pos2(menu.right() + 7.0, rect.center().y - 14.0), Vec2::splat(28.0));
     paint::logo(ui.painter(), logo);
     let mut name = LayoutJob::default();
     name.append("BFTX", 0.0, TextFormat::simple(theme::bold(19.0), theme::text()));
     name.append(" Musik", 0.0, TextFormat::simple(theme::bold(19.0), theme::accent_text()));
     let name_area =
-        Rect::from_min_max(pos2(logo.right() + 11.0, rect.top()), pos2(rect.left() + SIDE_WIDTH, rect.bottom()));
+        Rect::from_min_max(pos2(logo.right() + 10.0, rect.top()), pos2(rect.left() + SIDE_WIDTH, rect.bottom()));
     ui.new_child(UiBuilder::new().max_rect(name_area).layout(Layout::left_to_right(Align::Center)))
         .add(Label::new(name).selectable(false));
 
@@ -1053,8 +1083,17 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, content: &Conten
 
 /// Sisi kiri: tempat tujuan, halaman yang baru dibuka, dan sampul lagu yang
 /// sedang diputar.
-fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Content<'_>, actions: &mut Vec<Action>) {
+fn sidebar(
+    ui: &mut Ui,
+    state: &mut ViewState,
+    images: &mut Images,
+    content: &Content<'_>,
+    open: f32,
+    actions: &mut Vec<Action>,
+) {
     ui.spacing_mut().item_spacing.y = 2.0;
+    // Tulisannya sudah hilang sebelum menunya selesai menyempit.
+    let named = ((open - 0.4) / 0.6).clamp(0.0, 1.0);
     let places = [
         (Icon::Home, "Beranda", Route::Home),
         (Icon::Search, "Cari", Route::Search),
@@ -1072,7 +1111,7 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
             Route::Own(_) => route == Route::Library,
             open => *open == route,
         };
-        let response = widgets::nav_item(ui, icon, label, here);
+        let response = widgets::nav_item(ui, icon, label, here, named);
         if here {
             active = Some(response.rect);
         }
@@ -1082,11 +1121,11 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
             actions.push(Action::Go(route));
         }
     }
-    if widgets::nav_item(ui, Icon::Settings, "Pengaturan", false).clicked() {
+    if widgets::nav_item(ui, Icon::Settings, "Pengaturan", false, named).clicked() {
         state.open_settings();
     }
     if let UpdateState::Newer(version) = content.update {
-        update_row(ui, version);
+        update_row(ui, version, named);
     }
     let ctx = ui.ctx().clone();
     let shown = ctx.animate_bool_with_time(Id::unique("sorotan-sisi-tampil"), active.is_some(), gerak::SHIFT);
@@ -1100,11 +1139,20 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
         nav_highlight(ui, highlight, rect, shown);
     }
 
-    // Sampul lagu yang sedang diputar menempati dasar sisi kiri, kalau masih
-    // ada tempat. Di halaman Sedang diputar sampulnya sudah besar.
-    ui.spacing_mut().item_spacing.y = 4.0;
+    // Selama ditutup, yang ada hanya ikonnya. Selagi menunya melebar, isi di
+    // bawah ini sudah selebar nantinya, jadi tidak ikut bergeser.
+    if named <= 0.0 {
+        return;
+    }
+    let side = SIDE_WIDTH - f32::from(SIDE_MARGIN.left + SIDE_MARGIN.right);
     let free = ui.available_rect_before_wrap();
-    let side = free.width();
+    let free = free.with_max_x(free.left() + side);
+    let ui = &mut ui.new_child(UiBuilder::new().max_rect(free).layout(Layout::top_down(Align::Min)));
+    ui.multiply_opacity(named);
+    ui.spacing_mut().item_spacing.y = 4.0;
+
+    // Sampul lagu yang sedang diputar menempati dasarnya, kalau masih ada
+    // tempat. Di halaman Sedang diputar sampulnya sudah besar.
     let wanted = content.settings.side_cover && *content.route != Route::Playing;
     let song = content.player.song.as_ref().filter(|_| wanted);
     let above = if content.recent.is_empty() { 18.0 } else { 120.0 };
@@ -1148,8 +1196,8 @@ fn sidebar(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Co
 }
 
 /// Pemberitahuan versi baru di bawah daftar halaman. Mengekliknya membuka
-/// halaman unduhan.
-fn update_row(ui: &mut Ui, version: &str) {
+/// halaman unduhan. `named` seperti di [`widgets::nav_item`].
+fn update_row(ui: &mut Ui, version: &str, named: f32) {
     ui.add_space(6.0);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let text = format!("Versi {version} tersedia");
@@ -1160,11 +1208,17 @@ fn update_row(ui: &mut Ui, version: &str) {
     if response.has_focus() {
         painter.rect_stroke(rect, 12, Stroke::new(1.5, theme::accent_text()), StrokeKind::Inside);
     }
-    let icon = Rect::from_center_size(pos2(rect.left() + 25.0, rect.center().y), Vec2::splat(16.0));
+    let icon = Rect::from_center_size(pos2(rect.left() + 25.5, rect.center().y), Vec2::splat(16.0));
     widgets::paint_icon(painter, icon, Icon::Download, theme::accent_text());
-    let label = Rect::from_min_max(pos2(rect.left() + 49.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
-    parts::text_in(ui, label, Align::Min, RichText::new(&text).font(theme::semibold(13.5)).color(theme::text()));
-    if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Buka halaman unduhan").clicked() {
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let response = if named >= 1.0 {
+        let label = Rect::from_min_max(pos2(rect.left() + 49.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
+        parts::text_in(ui, label, Align::Min, RichText::new(&text).font(theme::semibold(13.5)).color(theme::text()));
+        response.on_hover_text("Buka halaman unduhan")
+    } else {
+        widgets::named_beside(response, &text)
+    };
+    if response.clicked() {
         ui.ctx().open_url(OpenUrl::new_tab(update::WEBSITE));
     }
 }
@@ -1244,7 +1298,6 @@ fn resize_edges(ui: &mut Ui, window: Rect, actions: &mut Vec<Action>) {
 /// Bilah pemutar di bawah jendela: lagu di kiri, tombol dan posisi lagu di
 /// tengah, volume di kanan. Di layar lirik (`on_stage`), lagunya sudah tampil
 /// besar, jadi kirinya hanya berisi hati, menu, dan keadaan pemutar.
-/// Mengembalikan benar kalau tombol layar liriknya diklik.
 pub(crate) fn player_bar(
     ui: &mut Ui,
     state: &mut ViewState,
@@ -1252,9 +1305,9 @@ pub(crate) fn player_bar(
     content: &Content<'_>,
     on_stage: bool,
     actions: &mut Vec<Action>,
-) -> bool {
+) {
     let player = content.player;
-    let Some(song) = &player.song else { return false };
+    let Some(song) = &player.song else { return };
     let outer = ui.max_rect();
     // Lagu yang berganti memudar masuk di kiri bilah.
     let now = gerak::now(ui);
@@ -1268,7 +1321,7 @@ pub(crate) fn player_bar(
 
     let inner = outer.shrink2(vec2(20.0, 0.0));
     let left_width = (inner.width() * 0.3).clamp(220.0, 360.0);
-    let right_width = (inner.width() * 0.27).clamp(230.0, 320.0);
+    let right_width = (inner.width() * 0.24).clamp(160.0, 280.0);
     let left = Rect::from_min_max(inner.min, pos2(inner.left() + left_width, inner.bottom()));
     let right = Rect::from_min_max(pos2(inner.right() - right_width, inner.top()), inner.max);
     let middle = Rect::from_min_max(pos2(left.right() + 20.0, inner.top()), pos2(right.left() - 20.0, inner.bottom()));
@@ -1285,6 +1338,11 @@ pub(crate) fn player_bar(
         actions.push(Action::Go(Route::Playing));
     }
     if !on_stage {
+        // Latar halaman Sedang diputar dan layar lirik disiapkan dari sekarang,
+        // supaya langsung ada saat dibuka.
+        if content.settings.blurred_backdrop {
+            let _ = url.and_then(|url| images.blurred(url));
+        }
         let radius = widgets::radius_of(cover, CoverShape::Square);
         let mut fading = ui.new_child(UiBuilder::new().max_rect(left));
         fading.multiply_opacity(arrived);
@@ -1421,12 +1479,7 @@ pub(crate) fn player_bar(
         actions.push(Action::ToggleShuffle);
     }
     let repeat = centered(next.center().x + SIDE + 10.0, SIDE);
-    let (icon, label) = match player.repeat {
-        Repeat::Off => (Icon::Repeat, "Ulang antrean"),
-        Repeat::All => (Icon::Repeat, "Ulang lagu ini saja"),
-        Repeat::One => (Icon::RepeatOne, "Matikan ulang"),
-    };
-    let look = ButtonLook::Switch(player.repeat != Repeat::Off);
+    let (icon, label, look) = repeat_button(player.repeat);
     if widgets::icon_button(ui, repeat, id("ulang"), icon, label, look, true).clicked() {
         actions.push(Action::CycleRepeat);
     }
@@ -1452,10 +1505,10 @@ pub(crate) fn player_bar(
         parts::text_in(ui, total, Align::Min, time(clock(length.as_secs_f64().round() as u64)));
     }
 
-    // Kanan: timer tidur, layar lirik, mini player, dan volume. Volumenya
-    // berubah selagi digeser, bukan hanya saat dilepas.
+    // Kanan: timer tidur, mini player, dan volume. Volumenya berubah selagi
+    // digeser, bukan hanya saat dilepas.
     const VOLUME: f32 = 110.0;
-    let volume_width = VOLUME.min(right.width() - 136.0);
+    let volume_width = VOLUME.min(right.width() - 102.0);
     let volume = Rect::from_min_max(
         pos2(right.right() - volume_width, right.center().y - 14.0),
         pos2(right.right(), right.center().y + 14.0),
@@ -1467,10 +1520,7 @@ pub(crate) fn player_bar(
     if widgets::icon_button(ui, mini, id("mini"), Icon::Mini, "Mini player", look, true).clicked() {
         actions.push(Action::ToggleMini);
     }
-    let label = if on_stage { "Keluar dari layar lirik" } else { "Buka layar lirik" };
-    let (lyrics, look) = (mini.translate(vec2(-34.0, 0.0)), ButtonLook::Switch(on_stage));
-    let lyrics = widgets::icon_button(ui, lyrics, id("lirik"), Icon::Mic, label, look, true).clicked();
-    sleep_button(ui, mini.translate(vec2(-68.0, 0.0)), right, content.sleep, actions);
+    sleep_button(ui, mini.translate(vec2(-34.0, 0.0)), right, content.sleep, actions);
     let bar =
         Bar { id: id("volume"), label: "Volume", value: player.volume, buffered: None, step: 0.05, enabled: true }
             .show(ui, volume);
@@ -1483,7 +1533,17 @@ pub(crate) fn player_bar(
         }
         None => state.volume_sent = None,
     }
-    lyrics
+}
+
+/// Ikon, nama, dan rupa tombol ulang selama antreannya diulang menurut
+/// `repeat`.
+pub(crate) fn repeat_button(repeat: Repeat) -> (Icon, &'static str, ButtonLook) {
+    let (icon, label) = match repeat {
+        Repeat::Off => (Icon::Repeat, "Ulang antrean"),
+        Repeat::All => (Icon::Repeat, "Ulang lagu ini saja"),
+        Repeat::One => (Icon::RepeatOne, "Matikan ulang"),
+    };
+    (icon, label, ButtonLook::Switch(repeat != Repeat::Off))
 }
 
 /// Tombol timer tidur di `moon`, dengan sisa waktunya di kirinya kalau

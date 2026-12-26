@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn lyrics_in_milliseconds() {
         let found = Found {
-            lyrics: Lyrics::Synced(vec![Line { at: Duration::from_millis(10_500), text: "Baris rekaan".to_owned() }]),
+            lyrics: Lyrics::Synced(vec![Line::new(Duration::from_millis(10_500), "Baris rekaan")]),
             source: Source::YouTube { credit: Some("Sumber: Contoh".to_owned()) },
         };
         let value = lyrics(&found);

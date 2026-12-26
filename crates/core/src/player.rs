@@ -257,7 +257,7 @@ impl Prepared {
 /// dijalankan utas pengendali.
 pub struct Player {
     messages: Sender<Message>,
-    shared: Arc<Mutex<Snapshot>>,
+    shared: Arc<Mutex<Published>>,
 }
 
 impl Player {
@@ -283,7 +283,7 @@ impl Player {
     /// Menyalakan pemutar. `more` mencari lagu serupa untuk putar otomatis.
     pub fn start_with(loader: Loader, more: Option<MoreLoader>, on_change: impl Fn(Change) + Send + 'static) -> Player {
         let (messages, inbox) = mpsc::channel();
-        let shared = Arc::new(Mutex::new(Snapshot::default()));
+        let shared = Arc::new(Mutex::new(Published::default()));
 
         // Pengendali dibuat di dalam utasnya sendiri, karena perangkat suara
         // tidak boleh berpindah utas. Kalau utasnya gagal dibuat, perintah
@@ -334,9 +334,17 @@ impl Player {
         Player { messages, shared }
     }
 
-    /// Keadaan pemutar saat ini.
+    /// Keadaan pemutar saat ini. Selama lagunya berjalan, posisinya maju terus
+    /// di antara dua pengukuran, jadi yang bergerak mengikutinya mulus.
     pub fn snapshot(&self) -> Snapshot {
-        lock(&self.shared).clone()
+        let published = lock(&self.shared);
+        let mut snapshot = published.snapshot.clone();
+        if let Some(measured) = published.measured {
+            let passed = measured.elapsed().min(2 * TICK);
+            let end = snapshot.duration.unwrap_or(Duration::MAX).max(snapshot.position);
+            snapshot.position = snapshot.position.saturating_add(passed).min(end);
+        }
+        snapshot
     }
 
     /// Mengganti antrean dengan `queue` dan memutar lagu ke-`index`. Lagu
@@ -484,7 +492,16 @@ fn patiently<T>(load: impl Fn() -> Result<T>, wanted: impl Fn() -> bool) -> Resu
     load()
 }
 
-fn lock(shared: &Mutex<Snapshot>) -> MutexGuard<'_, Snapshot> {
+/// Keadaan terakhir yang diterbitkan pengendali.
+#[derive(Default)]
+struct Published {
+    snapshot: Snapshot,
+    /// Kapan posisinya diukur, selama lagunya benar-benar maju. Kosong kalau
+    /// lagunya dijeda, sedang melompat, atau tertahan menunggu unduhan.
+    measured: Option<Instant>,
+}
+
+fn lock(shared: &Mutex<Published>) -> MutexGuard<'_, Published> {
     shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -504,7 +521,7 @@ struct Controller {
     inbox: Receiver<Message>,
     /// Untuk utas pemuat mengirim hasilnya.
     messages: Sender<Message>,
-    shared: Arc<Mutex<Snapshot>>,
+    shared: Arc<Mutex<Published>>,
     on_change: Box<dyn Fn(Change) + Send>,
     /// Kapan perubahan terakhir dikabarkan.
     announced: Instant,
@@ -1094,9 +1111,11 @@ impl Controller {
         };
 
         let mut shared = lock(&self.shared);
-        let changed = *shared != snapshot;
-        let flows = changed && snapshot.only_moved_on(&shared);
-        *shared = snapshot;
+        let before = &shared.snapshot;
+        let changed = *before != snapshot;
+        let flows = changed && snapshot.only_moved_on(before);
+        let advances = self.status == Status::Playing && self.seek.is_none() && snapshot.position > before.position;
+        *shared = Published { snapshot, measured: advances.then(Instant::now) };
         drop(shared);
         if changed && !flows {
             self.announce(Change::State);

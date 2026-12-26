@@ -6,8 +6,8 @@ use std::time::Duration;
 use egui::emath::GuiRounding as _;
 use egui::epaint::Mesh;
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, RectAlign, Response, Role,
+    Sense, Shape, Stroke, StrokeKind, Tooltip, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::images::Images;
@@ -75,8 +75,8 @@ pub enum Icon {
     Mini,
     /// Panah ke dua sudut, untuk kembali ke jendela besar.
     Expand,
-    /// Mikrofon, untuk layar lirik.
-    Mic,
+    /// Tiga garis mendatar, untuk membuka dan menutup menu samping.
+    Menu,
     /// Empat sudut yang membuka keluar, untuk memenuhi layar, dan yang
     /// menutup ke dalam, untuk meninggalkan layar penuh.
     Fill,
@@ -449,18 +449,10 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.line_segment([at(0.84, 0.16), at(0.58, 0.42)], stroke);
             painter.line_segment([at(0.16, 0.84), at(0.42, 0.58)], stroke);
         }
-        Icon::Mic => {
-            let capsule = Rect::from_min_max(at(0.36, 0.08), at(0.64, 0.58));
-            painter.rect_stroke(capsule, capsule.width() / 2.0, stroke, StrokeKind::Middle);
-            let cradle = (0..=16)
-                .map(|step| {
-                    let angle = PI * step as f32 / 16.0;
-                    at(0.5 + 0.30 * angle.cos(), 0.46 + 0.28 * angle.sin())
-                })
-                .collect();
-            painter.add(Shape::line(cradle, stroke));
-            painter.line_segment([at(0.5, 0.74), at(0.5, 0.90)], stroke);
-            painter.line_segment([at(0.34, 0.90), at(0.66, 0.90)], stroke);
+        Icon::Menu => {
+            for y in [0.24, 0.50, 0.76] {
+                painter.line_segment([at(0.12, y), at(0.88, y)], stroke);
+            }
         }
         Icon::Fill | Icon::Unfill => {
             // Ujung siku tiap sudut di tepi kotak kalau membuka, dan di dalam
@@ -737,8 +729,12 @@ pub fn pill_button(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, loo
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Satu tujuan di sisi kiri. `active` benar untuk halaman yang sedang dibuka.
-pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
+/// Satu tujuan di menu samping. `active` benar untuk halaman yang sedang
+/// dibuka.
+///
+/// `named` seberapa tampak namanya, dari 0 sampai 1. Tanpa nama, yang tersisa
+/// ikonnya, dan namanya muncul saat ditunjuk.
+pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool, named: f32) -> Response {
     const HEIGHT: f32 = 42.0;
     const ICON: f32 = 19.0;
 
@@ -763,10 +759,22 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response 
     };
     let area = Rect::from_min_size(pos2(rect.left() + 16.0, rect.center().y - ICON / 2.0), Vec2::splat(ICON));
     paint_icon(painter, area, icon, color);
-    let font = if active { theme::semibold(14.5) } else { theme::regular(14.5) };
-    painter.text(pos2(area.right() + 14.0, rect.center().y), Align2::LEFT_CENTER, label, font, color);
+    if named > 0.0 {
+        let font = if active { theme::semibold(14.5) } else { theme::regular(14.5) };
+        let ink = color.gamma_multiply(named);
+        painter.text(pos2(area.right() + 14.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
+    }
 
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if named < 1.0 { named_beside(response, label) } else { response }
+}
+
+/// Nama tombol yang hanya berupa ikon, muncul di kanannya saat ditunjuk.
+pub fn named_beside(response: Response, label: &str) -> Response {
+    let mut tooltip = Tooltip::for_enabled(&response).gap(10.0);
+    tooltip.popup = tooltip.popup.align(RectAlign::RIGHT);
+    tooltip.show(|ui| ui.label(label));
+    response
 }
 
 /// Jarak isi baris pengaturan dari tepi kiri dan kanannya.

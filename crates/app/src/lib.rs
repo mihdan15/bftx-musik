@@ -34,8 +34,11 @@ mod place;
 mod playing;
 pub mod playlists;
 mod profile;
+mod roll;
 mod settings;
+pub mod sing;
 pub mod single;
+mod soft;
 mod stage;
 pub mod store;
 pub mod theme;
@@ -1429,6 +1432,7 @@ impl App {
             Setting::Theme(id) => settings.theme = id.to_owned(),
             Setting::Accent(id) => settings.accent = id.map(str::to_owned),
             Setting::BlurredBackdrop(on) => settings.blurred_backdrop = on,
+            Setting::SideOpen(on) => settings.side_open = on,
             Setting::SideCover(on) => settings.side_cover = on,
             Setting::HomeMusic(music) => {
                 settings.home_music = music;

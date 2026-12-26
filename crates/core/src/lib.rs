@@ -13,6 +13,7 @@ pub mod http;
 pub mod images;
 pub mod innertube;
 pub mod lyrics;
+mod lyricsfile;
 pub mod model;
 #[cfg(feature = "playback")]
 pub mod output;

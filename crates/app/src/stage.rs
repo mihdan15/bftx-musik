@@ -1,27 +1,23 @@
 //! Layar lirik: seluruh jendela berisi sampul besar dan lirik yang mengikuti
 //! lagu, di atas latar dari warna sampulnya. Jendelanya bisa memenuhi layar.
 //!
-//! Baris yang sedang dinyanyikan terang dan yang lain redup. Barisnya
-//! meluncur ke tempat baru sedikit sebelum gilirannya. Roda tetikus menggulung
-//! liriknya, dan mengeklik sebuah baris memutar lagu dari sana. Selama
-//! layarnya penuh dan tetikusnya diam, yang tersisa hanya sampul dan liriknya.
+//! Gerak barisnya ada di [`crate::roll`]. Selama layarnya penuh dan
+//! tetikusnya diam, yang tersisa hanya sampul dan liriknya.
 
-use std::ops::Range;
-use std::sync::Arc;
 use std::time::Duration;
 
-use bftx_musik_core::lyrics::{Found, Line, Lyrics};
+use bftx_musik_core::lyrics::{Found, Lyrics};
 use bftx_musik_core::model::Song;
 use bftx_musik_core::player::Status;
-use egui::epaint::TextShape;
 use egui::{
-    Align, Color32, CursorIcon, Event, Galley, Id, Layout, Painter, PointerButton, Popup, Rangef, Rect, RichText, Role,
-    Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Color32, CursorIcon, Event, Id, Layout, Painter, PointerButton, Popup, Rangef, Rect, RichText, Role, Sense,
+    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::images::Images;
 use crate::parts::{self, Cx};
 use crate::playing::{self, Clock, Extras};
+use crate::roll::{ANCHOR, Lane, Roll};
 use crate::view::{self, Action, BAR_HEIGHT, Content, Load, TOP_HEIGHT, ViewState, WindowAction};
 use crate::widgets::{self, ButtonLook, CoverShape, Icon};
 use crate::{gerak, paint, theme};
@@ -31,9 +27,8 @@ const OPENING: f64 = 0.28;
 const RISE: f32 = 26.0;
 /// Lama latar berpindah ke warna sampul lagu berikutnya.
 const BACKDROP: f64 = 0.6;
-/// Lama sampul dan judul lagu berikutnya memudar masuk, dan lama liriknya.
+/// Lama sampul dan judul lagu berikutnya memudar masuk.
 const ARRIVAL: f64 = 0.35;
-const FRESH: f64 = 0.25;
 /// Lama sampul berpindah antara samping lirik dan tengah layar.
 const GLIDE: f32 = 0.35;
 
@@ -45,32 +40,6 @@ const SHOWING: f32 = 0.16;
 
 /// Tinggi baris keterangan di atas bilah pemutar.
 const FOOTER: f32 = 44.0;
-/// Letak baris yang dinyanyikan di bidang lirik, dihitung dari atas.
-const ANCHOR: f32 = 0.42;
-
-/// Baris mulai meluncur dan menyala sedikit sebelum dinyanyikan, supaya sudah
-/// terbaca saat gilirannya.
-const SCROLL_LEAD: Duration = Duration::from_millis(300);
-const LIGHT_LEAD: Duration = Duration::from_millis(120);
-/// Jeda tanpa vokal sepanjang ini ditandai tiga titik.
-const REST: Duration = Duration::from_secs(4);
-/// Detik sesudah roda tetikus terakhir diputar sebelum liriknya mengikuti
-/// lagu lagi.
-const FREE: f64 = 3.5;
-/// Berapa lama baris yang diklik dianggap dinyanyikan sambil menunggu pemutar
-/// sampai di sana.
-const SEEKING: f64 = 1.2;
-
-/// Kekuatan tarikan baris ke tempatnya, dan kecepatan terangnya berubah.
-const PULL: f32 = 10.0;
-const LIGHTING: f32 = 9.0;
-/// Terang baris yang tidak dinyanyikan: biasa, selama liriknya digulung
-/// sendiri, dan saat ditunjuk.
-const DIM: f32 = 0.36;
-const BROWSED: f32 = 0.62;
-const POINTED: f32 = 0.88;
-/// Terang lirik tanpa waktu, yang tidak punya baris yang sedang dinyanyikan.
-const EVEN: f32 = 0.9;
 /// Terang bagian latar yang paling terang, supaya tulisan di atasnya terbaca.
 const BRIGHTEST: f32 = 0.30;
 
@@ -205,7 +174,7 @@ impl Places {
         let below = 54.0 + 2.6 * title;
         let gap = (window.width() * 0.055).clamp(36.0, 110.0);
         let side = (window.width() * 0.36).min(area.height() - below).clamp(120.0, 1100.0);
-        let points = (size * (area.height() / 480.0).clamp(1.1, 2.0)).round();
+        let points = (size * (area.height() / 420.0).clamp(1.1, 2.0)).round();
         let width = (area.width() - side - gap).min(points * 26.0).max(160.0);
 
         let middle = area.center();
@@ -281,7 +250,8 @@ impl Stage {
             let points = if timed { places.points } else { (places.points * 0.72).round() };
             let below = Extras { points, ..Extras::of(&mut cx, song, found, content) };
             // Selama kendalinya menghilang, liriknya boleh sampai ke tepi.
-            let area = places.lane.translate(rise);
+            // Barisnya naik ke tempatnya sendiri, jadi bidangnya diam.
+            let area = places.lane;
             let edge = |shown: f32, all: f32| shown + (all - shown) * (1.0 - controls);
             let lane = Lane {
                 song,
@@ -317,9 +287,7 @@ impl Stage {
                 (None, None) => {}
             }
             let mut bar = inside.new_child(UiBuilder::new().max_rect(places.bar));
-            if view::player_bar(&mut bar, state, cx.images, content, true, cx.actions) {
-                wish = Wish::Close;
-            }
+            view::player_bar(&mut bar, state, cx.images, content, true, cx.actions);
         }
         if hidden {
             ui.ctx().set_cursor_icon(CursorIcon::None);
@@ -433,8 +401,8 @@ fn searching(ui: &mut Ui, lane: Rect) {
     line.add(parts::plain_label(text.color(theme::strong().gamma_multiply(0.6))));
 }
 
-/// Baris di atas bilah pemutar: sumber lirik, atau yang perlu diketahui
-/// tentang liriknya, dan penggeser waktunya di kanan.
+/// Baris di atas bilah pemutar: penggeser waktu lirik di kanan, dan di kiri yang
+/// perlu diketahui tentang liriknya, misalnya terjemahannya gagal dimuat.
 fn footer(
     ui: &mut Ui,
     state: &mut ViewState,
@@ -451,14 +419,13 @@ fn footer(
         row.max.x = playing::small_shifter(ui, state, song, shift, rect) - 16.0;
         other_version = playing::made_for_longer(cx.player, lines);
     }
-    let source = playing::source_text(&found.source, extras);
     let (text, retry) = match &extras.note {
-        Some((note, retry)) => (note.clone(), *retry),
-        None if other_version => (OTHER_VERSION.to_owned(), false),
-        None if matches!(found.lyrics, Lyrics::Plain(_)) => (format!("{} {source}", playing::UNTIMED), false),
-        None => (source, false),
+        Some((note, retry)) => (note.as_str(), *retry),
+        None if other_version => (OTHER_VERSION, false),
+        None if matches!(found.lyrics, Lyrics::Plain(_)) => (playing::UNTIMED, false),
+        None => return,
     };
-    if remark(ui, row, row.left(), &text, retry.then_some("Coba terjemahkan lagi")) {
+    if remark(ui, row, row.left(), text, retry.then_some("Coba terjemahkan lagi")) {
         cx.actions.push(Action::RetryTranslation);
     }
 }
@@ -507,6 +474,8 @@ struct Backdrop {
     picture: Option<Picture>,
     before: Option<Picture>,
     since: f64,
+    /// Sudah pernah digambar sejak layarnya dibuka.
+    waited: bool,
 }
 
 /// Satu gambar latar. Warnanya sudah diredupkan.
@@ -524,8 +493,10 @@ impl Backdrop {
         if ready && self.picture.as_ref().map(|picture| picture.url.as_str()) != url {
             let next = url.map(|url| Picture::of(images, url));
             self.before = std::mem::replace(&mut self.picture, next);
-            self.since = gerak::now(ui);
+            // Yang sudah siap saat layarnya dibuka langsung tampil.
+            self.since = if self.waited { gerak::now(ui) } else { f64::NEG_INFINITY };
         }
+        self.waited = true;
         let done = gerak::linear(ui.ctx(), self.since, BACKDROP);
         if done >= 1.0 {
             self.before = None;
@@ -569,639 +540,9 @@ fn dimmed(light: f32) -> f32 {
     (BRIGHTEST / below.max(BRIGHTEST)).min(0.72)
 }
 
-/// Yang ditampilkan gulungan lirik pada satu bingkai.
-struct Lane<'a> {
-    song: &'a Song,
-    lyrics: &'a Lyrics,
-    extras: &'a Extras<'a>,
-    clock: Clock,
-    /// Bidang liriknya, dan batas atas dan bawah tempat barisnya masih
-    /// terlihat.
-    area: Rect,
-    reach: Rangef,
-    playing: bool,
-    /// Tetikus boleh memilih baris dan menggulung liriknya.
-    pointing: bool,
-}
-
-impl Lane<'_> {
-    /// Tinggi garis jangkar: tempat baris yang dinyanyikan.
-    fn anchor(&self) -> f32 {
-        self.area.top() + self.area.height() * ANCHOR
-    }
-
-    /// Jarak dari tepi bidang tempat barisnya mulai memudar.
-    fn fade(&self) -> f32 {
-        (self.area.height() * 0.16).min(84.0)
-    }
-
-    fn line(&self, index: usize) -> &str {
-        match self.lyrics {
-            Lyrics::Synced(lines) => &lines[index].text,
-            Lyrics::Plain(lines) => &lines[index],
-            Lyrics::Instrumental => "",
-        }
-    }
-
-    /// Tulisan baris ke-`index` dengan bacaan Latin dan terjemahannya,
-    /// dilipat selebar bidangnya.
-    fn galley(&self, painter: &Painter, index: usize) -> Arc<Galley> {
-        let font = theme::bold(self.extras.points);
-        let mut job = self.extras.job(index, self.line(index), font, theme::strong());
-        job.wrap.max_width = self.area.width();
-        painter.layout_job(job)
-    }
-}
-
-/// Isi satu baris gulungan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Part {
-    /// Baris lirik ke-n.
-    Words(usize),
-    /// Jeda tanpa vokal sampai waktu ini.
-    Rest(Duration),
-    /// Sesudah baris terakhir selesai dinyanyikan.
-    End,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Row {
-    part: Part,
-    /// Mulainya di lagu. Nol untuk lirik tanpa waktu.
-    at: Duration,
-    /// Ada baris kosong di atasnya, jadi jaraknya dilebarkan.
-    apart: bool,
-    height: f32,
-    /// Tepi atasnya dihitung dari awal lirik.
-    top: f32,
-    /// Tepi atasnya di layar, dihitung dari garis jangkar, dan lajunya.
-    y: f32,
-    speed: f32,
-    /// Terangnya, dari 0 sampai 1.
-    light: f32,
-}
-
-impl Row {
-    fn new(part: Part, at: Duration, apart: bool) -> Row {
-        Row { part, at, apart, height: 0.0, top: 0.0, y: 0.0, speed: 0.0, light: 0.0 }
-    }
-
-    fn bottom(&self) -> f32 {
-        self.top + self.height
-    }
-
-    /// Maju `dt` detik menuju `goal` seperti pegas yang teredam pas: mulai
-    /// pelan, lalu berhenti tanpa melewati tujuannya.
-    fn follow(&mut self, goal: f32, pull: f32, dt: f32) {
-        let away = self.y - goal;
-        if away.abs() < 0.2 && self.speed.abs() < 4.0 {
-            (self.y, self.speed) = (goal, 0.0);
-            return;
-        }
-        let push = self.speed + pull * away;
-        let left = (-pull * dt).exp();
-        self.y = goal + (away + push * dt) * left;
-        self.speed = (self.speed - pull * push * dt) * left;
-    }
-}
-
-/// Baris gulungan untuk lirik bertimer. Baris kosong yang lama menjadi tiga
-/// titik, dan yang sebentar hanya melebarkan jarak.
-fn timed_rows(lines: &[Line]) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::with_capacity(lines.len() + 1);
-    // Awal bagian tanpa vokal yang sedang dilewati: awal lagu, atau baris
-    // kosong.
-    let mut silent = Some(Duration::ZERO);
-    for (index, line) in lines.iter().enumerate() {
-        if line.text.trim().is_empty() {
-            silent = silent.or(Some(line.at));
-            continue;
-        }
-        let apart = silent.is_some() && !rows.is_empty();
-        if let Some(from) = silent.take()
-            && line.at.saturating_sub(from) >= REST
-        {
-            rows.push(Row::new(Part::Rest(line.at), from, false));
-        }
-        rows.push(Row::new(Part::Words(index), line.at, apart));
-    }
-    if let Some(from) = silent
-        && !rows.is_empty()
-    {
-        rows.push(Row::new(Part::End, from, false));
-    }
-    rows
-}
-
-/// Baris gulungan untuk lirik tanpa waktu.
-fn plain_rows(lines: &[String]) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::with_capacity(lines.len());
-    let mut apart = false;
-    for (index, line) in lines.iter().enumerate() {
-        if line.trim().is_empty() {
-            apart = !rows.is_empty();
-        } else {
-            rows.push(Row::new(Part::Words(index), Duration::ZERO, apart));
-            apart = false;
-        }
-    }
-    rows
-}
-
-/// Baris yang sedang berjalan pada `position`.
-fn current(rows: &[Row], position: Duration) -> Option<usize> {
-    rows.iter().rposition(|row| row.at <= position)
-}
-
-/// Baris-baris yang mulai bersamaan dengan baris ke-`index`, sampai baris itu
-/// sendiri. Lirik dua penyanyi kadang memberi waktu yang sama.
-fn together(rows: &[Row], index: usize) -> Range<usize> {
-    let at = rows[index].at;
-    let start = rows[..index].iter().rposition(|row| row.at != at).map_or(0, |before| before + 1);
-    start..index + 1
-}
-
-/// Kepekatan isi di ketinggian `y`: penuh di tengah bidang, dan hilang
-/// perlahan di tepi atas dan bawahnya.
-fn edge_light(y: f32, reach: Rangef, fade: f32) -> f32 {
-    let inside = ((y - reach.min).min(reach.max - y) / fade).clamp(0.0, 1.0);
-    inside * inside * (3.0 - 2.0 * inside)
-}
-
-/// Tulisan `galley` yang digambar mulai dari `top`, dengan kepekatan menurut
-/// ketinggiannya. Baris yang lewat di tepi bidang memudar dari ujungnya.
-fn faded(galley: &Galley, top: f32, light: impl Fn(f32) -> f32) -> Galley {
-    let mut galley = galley.clone();
-    for placed in &mut galley.rows {
-        let start = top + placed.pos.y;
-        for vertex in &mut Arc::make_mut(&mut placed.row).visuals.mesh.vertices {
-            vertex.color = vertex.color.gamma_multiply(light(start + vertex.pos.y));
-        }
-    }
-    galley
-}
-
-/// Susunan baris yang sedang dipakai. Selama tidak berganti, tinggi barisnya
-/// tidak perlu dihitung lagi.
-#[derive(Debug, Clone, PartialEq)]
-struct Shape {
-    song: String,
-    /// Lirik, terjemahan, dan bacaan Latinnya, menurut letaknya di memori.
-    /// Isinya tidak pernah diubah di tempat.
-    words: (usize, usize),
-    below: [Option<(usize, usize)>; 2],
-    width: f32,
-    points: f32,
-    scale: f32,
-}
-
-impl Shape {
-    fn of(ui: &Ui, lane: &Lane<'_>) -> Shape {
-        fn place<T>(list: &[T]) -> (usize, usize) {
-            (list.as_ptr().addr(), list.len())
-        }
-        let words = match lane.lyrics {
-            Lyrics::Synced(lines) => place(lines),
-            Lyrics::Plain(lines) => place(lines),
-            Lyrics::Instrumental => (0, 0),
-        };
-        let translation = lane.extras.translation.map(|found| place(&found.lines));
-        Shape {
-            song: lane.song.video_id.clone(),
-            words,
-            below: [translation, lane.extras.latin.map(place)],
-            width: lane.area.width(),
-            points: lane.extras.points,
-            scale: ui.pixels_per_point(),
-        }
-    }
-}
-
-/// Baris-baris lirik yang meluncur mengikuti lagu.
-#[derive(Default)]
-struct Roll {
-    shape: Option<Shape>,
-    rows: Vec<Row>,
-    /// Jarak antar baris, dan tambahannya di tempat baris kosong.
-    gap: f32,
-    pause: f32,
-    /// Kapan liriknya mulai tampil.
-    fresh: f64,
-    /// Baris yang sedang dituju.
-    aimed: Option<usize>,
-    /// Baris di bawahnya menyusul satu per satu.
-    wave: bool,
-    /// Isi yang berada di garis jangkar selama liriknya digulung sendiri, dan
-    /// kapan roda tetikus terakhir diputar.
-    scroll: Option<(f32, f64)>,
-    /// Waktu baris yang baru diklik, dan kapan diklik.
-    chosen: Option<(Duration, f64)>,
-    /// Baris di bawah tetikus pada bingkai lalu.
-    pointed: Option<usize>,
-    /// Waktu langkah terakhir, selama ada yang bergerak.
-    stepped: Option<f64>,
-}
-
-impl Roll {
-    fn show(&mut self, ui: &mut Ui, actions: &mut Vec<Action>, lane: &Lane<'_>) {
-        let now = gerak::now(ui);
-        let arranged = self.rearrange(ui, lane, now);
-        if self.rows.is_empty() {
-            return;
-        }
-        let timed = matches!(lane.lyrics, Lyrics::Synced(_));
-        let position = self.position(lane.clock, now);
-        let at = |lead: Duration| if timed { current(&self.rows, position + lead) } else { None };
-        let (sung, aimed) = (at(LIGHT_LEAD), at(SCROLL_LEAD));
-        // Titik-titik jeda punya tempat selama jedanya berlangsung.
-        let resting = aimed.filter(|&index| matches!(self.rows[index].part, Part::Rest(_)));
-        let next = timed.then(|| self.next_change(position)).flatten();
-
-        self.browse(ui, lane, timed, now);
-        self.arrange(resting.filter(|_| self.scroll.is_none()));
-        let focus = self.focus(lane, aimed, timed);
-        if aimed != self.aimed {
-            let steps = aimed.unwrap_or(0).checked_sub(self.aimed.unwrap_or(0));
-            self.wave = steps.is_some_and(|steps| steps <= 2);
-            self.aimed = aimed;
-        }
-        let lit = sung.map_or(0..0, |index| together(&self.rows, index));
-        let light = |index: usize, part: Part| match part {
-            Part::End => 0.0,
-            Part::Rest(_) => f32::from(resting == Some(index) && sung == Some(index)),
-            Part::Words(_) if !timed => EVEN,
-            Part::Words(_) if lit.contains(&index) => 1.0,
-            Part::Words(_) if self.pointed == Some(index) => POINTED,
-            Part::Words(_) if self.scroll.is_some() => BROWSED,
-            Part::Words(_) => DIM,
-        };
-
-        // Yang baru disusun langsung di tempatnya. Selama digulung sendiri,
-        // barisnya mengikuti roda tanpa tertinggal.
-        let still = arranged || !gerak::enabled();
-        let direct = still || self.scroll.is_some();
-        let dt = self.stepped.map_or(0.0, |before| (now - before).max(0.0) as f32);
-        let brighter = 1.0 - (-LIGHTING * dt).exp();
-        let lead = aimed.unwrap_or(0);
-        let lights: Vec<f32> = self.rows.iter().enumerate().map(|(index, row)| light(index, row.part)).collect();
-        let mut moving = false;
-        for (index, (row, light)) in self.rows.iter_mut().zip(lights).enumerate() {
-            let goal = row.top - focus;
-            if direct {
-                (row.y, row.speed) = (goal, 0.0);
-            } else {
-                let behind = if self.wave { index.saturating_sub(lead).min(8) as f32 } else { 0.0 };
-                row.follow(goal, PULL / (1.0 + 0.08 * behind), dt);
-            }
-            row.light += (light - row.light) * brighter;
-            if still || (light - row.light).abs() < 0.01 {
-                row.light = light;
-            }
-            moving |= row.y != goal || row.light != light;
-        }
-        self.stepped = moving.then_some(now);
-        if moving {
-            ui.ctx().request_repaint();
-        }
-
-        self.paint(ui, actions, lane, position, &lit);
-        if lane.playing {
-            // Titik-titik jeda terisi sedikit demi sedikit.
-            let step = resting.map(|_| Duration::from_millis(100));
-            if let Some(wait) = [next, step].into_iter().flatten().min() {
-                ui.ctx().request_repaint_after(wait.max(Duration::from_millis(40)));
-            }
-        }
-    }
-
-    /// Menyusun ulang barisnya kalau lirik, ukuran, atau isi tambahannya
-    /// berganti. Mengembalikan benar kalau barisnya baru disusun.
-    fn rearrange(&mut self, ui: &Ui, lane: &Lane<'_>, now: f64) -> bool {
-        let shape = Shape::of(ui, lane);
-        if self.shape.as_ref() == Some(&shape) {
-            return false;
-        }
-        let before = self.shape.as_ref();
-        let same_song = before.is_some_and(|before| before.song == shape.song && before.words == shape.words);
-        if !before.is_some_and(|before| same_song && before.below == shape.below) {
-            self.fresh = now;
-        }
-        if !same_song {
-            (self.scroll, self.chosen, self.aimed) = (None, None, None);
-        }
-        self.rows = match lane.lyrics {
-            Lyrics::Synced(lines) => timed_rows(lines),
-            Lyrics::Plain(lines) => plain_rows(lines),
-            Lyrics::Instrumental => Vec::new(),
-        };
-        let points = lane.extras.points;
-        for row in &mut self.rows {
-            row.height = match row.part {
-                Part::Words(line) => lane.galley(ui.painter(), line).size().y,
-                Part::Rest(_) => points,
-                Part::End => 0.0,
-            };
-        }
-        // Baris dengan terjemahan lebih tinggi, jadi jaraknya dilebarkan
-        // supaya tetap terbaca sebagai satu baris.
-        let taller = shape.below.iter().any(Option::is_some);
-        self.gap = (points * if taller { 0.85 } else { 0.6 }).round();
-        self.pause = (points * 0.7).round();
-        self.shape = Some(shape);
-        true
-    }
-
-    /// Posisi lagu menurut liriknya. Baris yang baru diklik dipakai sampai
-    /// pemutarnya menyusul, supaya liriknya tidak meluncur balik sesaat.
-    fn position(&mut self, clock: Clock, now: f64) -> Duration {
-        if let Some((at, since)) = self.chosen {
-            if now - since < SEEKING && clock.position.abs_diff(at) > Duration::from_millis(700) {
-                return at;
-            }
-            self.chosen = None;
-        }
-        clock.position
-    }
-
-    /// Berapa lama lagi ada baris yang harus meluncur atau menyala.
-    fn next_change(&self, position: Duration) -> Option<Duration> {
-        let after = |lead: Duration| {
-            let from = position + lead;
-            self.rows.iter().find(|row| row.at > from).map(|row| row.at - from)
-        };
-        [after(SCROLL_LEAD), after(LIGHT_LEAD)].into_iter().flatten().min()
-    }
-
-    /// Roda tetikus menggulung liriknya. Sesudah didiamkan sebentar, liriknya
-    /// mengikuti lagu lagi, kecuali lagunya sedang dijeda.
-    fn browse(&mut self, ui: &Ui, lane: &Lane<'_>, timed: bool, now: f64) {
-        let wheel = if lane.pointing { ui.input(|input| input.smooth_scroll_delta().y) } else { 0.0 };
-        if wheel != 0.0 {
-            if self.scroll.is_none() {
-                // Mulai dari isi yang sedang berada di garis jangkar.
-                self.arrange(None);
-                let nearest = self.rows.iter().min_by(|a, b| a.y.abs().total_cmp(&b.y.abs()));
-                self.scroll = nearest.map(|row| (row.top - row.y, now));
-            }
-            if let Some((focus, touched)) = &mut self.scroll {
-                *focus -= wheel;
-                *touched = now;
-            }
-        }
-        if timed
-            && lane.playing
-            && let Some((_, touched)) = self.scroll
-        {
-            let left = touched + FREE - now;
-            if left > 0.0 {
-                ui.ctx().request_repaint_after(Duration::from_secs_f64(left));
-            } else {
-                self.scroll = None;
-                self.wave = false;
-            }
-        }
-    }
-
-    /// Menyusun letak barisnya dari atas ke bawah. Dari titik-titik jeda,
-    /// hanya yang ke-`open` yang punya tempat.
-    fn arrange(&mut self, open: Option<usize>) {
-        let mut end = None;
-        for (index, row) in self.rows.iter_mut().enumerate() {
-            let space = self.gap + if row.apart { self.pause } else { 0.0 };
-            row.top = end.map_or(0.0, |end| end + space);
-            let closed = match row.part {
-                Part::Words(_) => false,
-                Part::Rest(_) => open != Some(index),
-                Part::End => true,
-            };
-            if !closed {
-                end = Some(row.bottom());
-            }
-        }
-    }
-
-    /// Tengah baris ke-`index`, bersama baris lain yang mulai bersamaan.
-    fn middle(&self, index: usize) -> f32 {
-        let rows = &self.rows[together(&self.rows, index)];
-        rows.first().zip(rows.last()).map_or(0.0, |(first, last)| (first.top + last.bottom()) / 2.0)
-    }
-
-    /// Isi yang harus berada di garis jangkar.
-    fn focus(&mut self, lane: &Lane<'_>, aimed: Option<usize>, timed: bool) -> f32 {
-        let is_words = |row: &Row| matches!(row.part, Part::Words(_));
-        let first = self.rows.iter().position(is_words).unwrap_or(0);
-        let last = self.rows.iter().rposition(is_words).unwrap_or(first);
-        let (low, high) = if timed {
-            (self.middle(first), self.middle(last))
-        } else {
-            // Dari baris pertama di atas bidangnya sampai baris terakhir di
-            // bawahnya. Lirik yang pendek ditaruh di tengah.
-            let (height, edge) = (lane.area.height(), lane.fade() * 0.7);
-            let end = self.rows[last].bottom();
-            let (low, high) = (height * ANCHOR - edge, end + edge - height * (1.0 - ANCHOR));
-            let middle = end / 2.0 + height * (ANCHOR - 0.5);
-            if low <= high { (low, high) } else { (middle, middle) }
-        };
-        match &mut self.scroll {
-            Some((focus, _)) => {
-                *focus = focus.clamp(low, high);
-                *focus
-            }
-            None if timed => self.middle(aimed.unwrap_or(first)),
-            None => low,
-        }
-    }
-
-    /// Menggambar baris yang terlihat. Mengeklik baris bertimer memutar lagu
-    /// dari sana. `lit` baris yang sedang dinyanyikan.
-    fn paint(
-        &mut self,
-        ui: &mut Ui,
-        actions: &mut Vec<Action>,
-        lane: &Lane<'_>,
-        position: Duration,
-        lit: &Range<usize>,
-    ) {
-        let anchor = lane.anchor();
-        let left = lane.area.left();
-        let points = lane.extras.points;
-        let fresh = gerak::progress(ui.ctx(), self.fresh, FRESH);
-        let edge = |y: f32| edge_light(y, lane.reach, lane.fade());
-        let (mut pointed, mut chosen) = (None, None);
-        for (index, row) in self.rows.iter().enumerate() {
-            let (top, opacity) = (anchor + row.y, row.light * fresh);
-            let (middle, bottom) = (top + row.height / 2.0, top + row.height);
-            if opacity < 0.01 || bottom <= lane.reach.min || top >= lane.reach.max {
-                continue;
-            }
-            match row.part {
-                Part::Words(line) => {
-                    let galley = lane.galley(ui.painter(), line);
-                    let rect = Rect::from_min_size(pos2(left, top), galley.size());
-                    let mut touch = rect.expand2(vec2(14.0, self.gap * 0.4));
-                    touch = touch.with_min_y(touch.top().max(lane.reach.min));
-                    touch = touch.with_max_y(touch.bottom().min(lane.reach.max));
-                    let id = Id::unique(("baris-lirik", index));
-                    if let Lyrics::Synced(lines) = lane.lyrics {
-                        let response = ui.interact(touch, id, Sense::CLICK);
-                        let sung = lit.contains(&index);
-                        response.widget_info(|| WidgetInfo::selected(Role::Button, true, sung, galley.text()));
-                        if lane.pointing && response.hovered() {
-                            pointed = Some(index);
-                            let fill = theme::veil(18).gamma_multiply(opacity * edge(middle));
-                            ui.painter().rect_filled(touch, 12, fill);
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if response.clicked() {
-                            chosen = Some(lines[line].at);
-                        }
-                    } else {
-                        let response = ui.interact(rect, id, Sense::hover());
-                        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, galley.text()));
-                    }
-                    let whole = edge(top).min(edge(bottom)) >= 1.0;
-                    let galley = if whole { galley } else { Arc::new(faded(&galley, top, edge)) };
-                    let text = TextShape::new(rect.min, galley, theme::strong()).with_opacity_factor(opacity);
-                    ui.painter().add(text);
-                }
-                Part::Rest(until) => {
-                    let length = until.saturating_sub(row.at).as_secs_f32().max(0.1);
-                    let passed = position.saturating_sub(row.at).as_secs_f32() / length;
-                    let radius = points * 0.15;
-                    for dot in 0..3 {
-                        let filled = (passed * 3.0 - dot as f32).clamp(0.0, 1.0);
-                        let center = pos2(left + radius + dot as f32 * points * 0.62, middle);
-                        let ink = theme::strong().gamma_multiply(opacity * edge(middle) * (0.28 + 0.72 * filled));
-                        ui.painter().circle_filled(center, radius, ink);
-                    }
-                    let rect = Rect::from_min_size(pos2(left, top), vec2(points * 1.6, row.height));
-                    let response = ui.interact(rect, Id::unique(("jeda-lirik", index)), Sense::hover());
-                    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, "Jeda tanpa vokal"));
-                }
-                Part::End => {}
-            }
-        }
-        if pointed != self.pointed {
-            self.pointed = pointed;
-            ui.ctx().request_repaint();
-        }
-        if let Some(at) = chosen {
-            self.chosen = Some((at, gerak::now(ui)));
-            self.scroll = None;
-            self.wave = false;
-            actions.push(Action::Seek(lane.clock.song_time(at)));
-            ui.ctx().request_repaint();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn line(seconds: f32, text: &str) -> Line {
-        Line { at: Duration::from_secs_f32(seconds), text: text.to_owned() }
-    }
-
-    fn parts(rows: &[Row]) -> Vec<Part> {
-        rows.iter().map(|row| row.part).collect()
-    }
-
-    #[test]
-    fn long_silence_becomes_a_rest_and_short_silence_only_space() {
-        let lines =
-            [line(9.0, "satu"), line(12.0, ""), line(13.5, "dua"), line(20.0, ""), line(31.0, "tiga"), line(35.0, "")];
-        let rows = timed_rows(&lines);
-        let rest = |until: f32| Part::Rest(Duration::from_secs_f32(until));
-        assert_eq!(
-            parts(&rows),
-            [rest(9.0), Part::Words(0), Part::Words(2), rest(31.0), Part::Words(4), Part::End],
-            "sebelum baris pertama dan di jeda sebelas detik ada titik-titiknya"
-        );
-        let apart: Vec<bool> = rows.iter().map(|row| row.apart).collect();
-        assert_eq!(apart, [false, false, true, false, true, false]);
-        assert_eq!(rows[3].at, Duration::from_secs(20), "jedanya mulai di baris kosongnya");
-
-        // Lagu yang langsung mulai, dan lirik yang tidak punya kata-kata.
-        assert_eq!(parts(&timed_rows(&[line(1.0, "satu")])), [Part::Words(0)]);
-        assert!(timed_rows(&[line(1.0, ""), line(8.0, " ")]).is_empty());
-        let plain = ["", "satu", "", "", "dua", ""].map(str::to_owned);
-        let rows = plain_rows(&plain);
-        assert_eq!(parts(&rows), [Part::Words(1), Part::Words(4)]);
-        assert!(!rows[0].apart && rows[1].apart);
-    }
-
-    #[test]
-    fn lines_that_start_together_are_sung_together() {
-        let lines = [line(1.0, "a"), line(3.0, "b"), line(3.0, "c"), line(5.0, "d")];
-        let rows = timed_rows(&lines);
-        let at = |seconds: f32| current(&rows, Duration::from_secs_f32(seconds));
-        assert_eq!(at(0.5), None);
-        assert_eq!(at(1.0), Some(0));
-        assert_eq!(at(4.9), Some(2));
-        assert_eq!(together(&rows, 2), 1..3);
-        assert_eq!(together(&rows, 0), 0..1);
-        assert_eq!(together(&rows, 3), 3..4);
-    }
-
-    #[test]
-    fn rows_glide_to_their_place_without_passing_it() {
-        // Hasilnya sama di layar 60 Hz, di layar 144 Hz, dan dalam satu
-        // langkah panjang.
-        let after = |steps: u32| {
-            let mut row = Row::new(Part::Words(0), Duration::ZERO, false);
-            row.y = 100.0;
-            let mut before = row.y;
-            for _ in 0..steps {
-                row.follow(0.0, PULL, 0.5 / steps as f32);
-                assert!(row.y >= 0.0 && row.y <= before, "tidak melewati tujuannya atau berbalik");
-                before = row.y;
-            }
-            row.y
-        };
-        let (slow, fast, once) = (after(30), after(72), after(1));
-        assert!((slow - fast).abs() < 0.5 && (slow - once).abs() < 0.5, "{slow} {fast} {once}");
-        assert!(slow < 6.0, "setengah detik hampir sampai: {slow}");
-
-        let mut row = Row::new(Part::Words(0), Duration::ZERO, false);
-        row.y = 100.0;
-        row.follow(0.0, PULL, 0.0);
-        assert_eq!(row.y, 100.0, "belum bergerak di bingkai pertama");
-        for _ in 0..120 {
-            row.follow(0.0, PULL, 1.0 / 60.0);
-        }
-        assert_eq!((row.y, row.speed), (0.0, 0.0), "akhirnya benar-benar diam");
-    }
-
-    #[test]
-    fn rows_only_make_room_for_the_open_rest() {
-        let mut roll = Roll { gap: 10.0, pause: 5.0, ..Roll::default() };
-        roll.rows = timed_rows(&[line(6.0, "satu"), line(8.0, ""), line(20.0, "dua"), line(22.0, "")]);
-        for row in &mut roll.rows {
-            row.height = if row.part == Part::End { 0.0 } else { 30.0 };
-        }
-        let tops = |roll: &Roll| roll.rows.iter().map(|row| row.top).collect::<Vec<f32>>();
-        roll.arrange(None);
-        assert_eq!(tops(&roll), [0.0, 0.0, 40.0, 45.0, 85.0]);
-        roll.arrange(Some(0));
-        assert_eq!(tops(&roll), [0.0, 40.0, 80.0, 85.0, 125.0]);
-        roll.arrange(Some(2));
-        assert_eq!(tops(&roll), [0.0, 0.0, 40.0, 85.0, 125.0]);
-    }
-
-    #[test]
-    fn a_clicked_line_counts_until_the_player_gets_there() {
-        let clock = |seconds: u64| Clock { shift: 0, position: Duration::from_secs(seconds) };
-        let wanted = Duration::from_secs(40);
-        let mut roll = Roll { chosen: Some((wanted, 10.0)), ..Roll::default() };
-        assert_eq!(roll.position(clock(12), 10.1), wanted);
-        assert_eq!(roll.position(clock(40), 10.3), Duration::from_secs(40));
-        assert!(roll.chosen.is_none(), "pemutarnya sudah sampai");
-        // Pemutar yang tidak pernah sampai tidak ditunggu terus.
-        roll.chosen = Some((wanted, 10.0));
-        assert_eq!(roll.position(clock(12), 12.0), Duration::from_secs(12));
-        assert!(roll.chosen.is_none());
-    }
 
     #[test]
     fn bright_covers_are_dimmed_more() {
@@ -1229,14 +570,5 @@ mod tests {
                 assert!((places.cover.width() - places.cover.height()).abs() < 0.01, "{name}");
             }
         }
-    }
-
-    #[test]
-    fn rows_fade_at_the_edges() {
-        let reach = Rangef::new(100.0, 500.0);
-        assert_eq!(edge_light(300.0, reach, 50.0), 1.0);
-        assert_eq!(edge_light(100.0, reach, 50.0), 0.0);
-        assert_eq!(edge_light(560.0, reach, 50.0), 0.0);
-        assert!((edge_light(125.0, reach, 50.0) - 0.5).abs() < 1e-6);
     }
 }

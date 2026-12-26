@@ -105,6 +105,8 @@ pub struct Images {
     frame: u64,
     /// Waktu egui pada bingkai ini, dalam detik.
     now: f64,
+    /// Ukuran gambarnya sedang berubah-ubah, lihat [`Images::hold`].
+    held: bool,
     budget: usize,
 }
 
@@ -291,6 +293,7 @@ impl Images {
             finished,
             frame: 0,
             now: 0.0,
+            held: false,
             budget,
         }
     }
@@ -300,6 +303,7 @@ impl Images {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
         self.now = self.ctx.input(|input| input.time);
+        self.held = false;
         self.shared.frame.store(self.frame, Ordering::Relaxed);
 
         for Finished { key, base, source, outcome } in self.finished.try_iter() {
@@ -363,6 +367,13 @@ impl Images {
         self.request(url, Crop::Blurred, [BLURRED_SIDE, BLURRED_SIDE])
     }
 
+    /// Pada bingkai ini, gambar yang ukurannya belum ada memakai ukuran lain
+    /// yang sudah siap. Untuk tata letak yang sedang bergerak: ukurannya
+    /// berganti tiap bingkai, dan hanya ukuran terakhirnya yang perlu dibuat.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
     /// Warna utama gambar di `url`, kalau gambar itu pernah selesai dimuat
     /// dalam bentuk apa pun.
     pub fn color(&self, url: &str) -> Option<Color32> {
@@ -394,6 +405,11 @@ impl Images {
             Some(Slot::Failed { .. }) | None => {}
         }
 
+        if self.held
+            && let Some(shown) = self.fallback(&base)
+        {
+            return Some(shown);
+        }
         let fetch = match crop {
             Crop::Blurred => BLURRED_SOURCE,
             // Gambar video melebar 16:9, jadi yang dihitung sisi pendeknya.

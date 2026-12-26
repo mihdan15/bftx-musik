@@ -591,10 +591,11 @@ fn lyrics(options: &Options) -> Outcome {
         Some(Lyrics::Instrumental) => println!("Lirik : instrumental menurut LRCLIB ({took} ms)."),
         Some(Lyrics::Synced(lines)) => {
             let sung = lines.iter().filter(|line| !line.text.is_empty()).count();
+            let timed = lines.iter().filter(|line| line.exact).count();
             let first = lines.first().map_or(0, |line| line.at.as_secs());
             let last = lines.last().map_or(0, |line| line.at.as_secs());
             println!(
-                "Lirik : tersinkron, {} baris ({sung} berisi), dari {} sampai {} ({took} ms).",
+                "Lirik : tersinkron, {} baris ({sung} berisi, {timed} dengan waktu per kata), dari {} sampai {} ({took} ms).",
                 lines.len(),
                 clock(first),
                 clock(last)

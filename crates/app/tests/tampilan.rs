@@ -11,7 +11,8 @@
 //!
 //! Dengan `BFTX_MUSIK_POTRET_SKALA=2` gambarnya dua kali lebih rapat, seperti
 //! di layar beresolusi tinggi. `BFTX_MUSIK_POTRET_HANYA=22,29` menggambar
-//! adegan yang namanya berawalan itu saja.
+//! adegan yang namanya berawalan itu saja. Uji `film` menggambar potongan
+//! berurutan dari yang bergerak, misalnya baris lirik yang berganti.
 
 mod alat;
 
@@ -31,7 +32,7 @@ use bftx_musik_app::view::{
 };
 use bftx_musik_app::{logo, theme};
 use bftx_musik_core::equalizer::{FLAT, PRESETS};
-use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
+use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source, Word, paced};
 use bftx_musik_core::model::{Account, AccountLibrary, Card, Explore, Link, Mood, Named, Page, Shelf, Song, Target};
 use bftx_musik_core::palette::{self, THEMES};
 use bftx_musik_core::player::{Snapshot, Status, Trouble, TroubleKind};
@@ -620,6 +621,64 @@ fn recent_pages_are_listed_in_the_sidebar() {
     press(&mut harness, "Mira Santika, Penyanyi");
     press(&mut harness, "Jalan Jauh, Playlist");
     assert_eq!(taken(&mut harness), [open(&albums()[0]), open(&artists()[3]), open(&playlists()[2])]);
+}
+
+fn closed_menu() -> Settings {
+    Settings { side_open: false, ..Settings::default() }
+}
+
+#[test]
+fn side_menu_closes_to_its_icons() {
+    let recent = vec![albums()[0].clone()];
+    let mut harness = harness_sized(Setup { recent, ..with_player(playing(1)) }, TALL);
+    harness.run();
+    let icons = ["Beranda", "Cari", "Jelajahi", "Koleksi", "Sedang diputar", "Pengaturan"];
+    let place = |harness: &Harness, label: &str| harness.get_by_role_and_label(Role::Button, label).rect();
+    let search = |harness: &Harness| harness.get_by_role(Role::TextInput).rect();
+    let (field, wide) = (search(&harness), place(&harness, "Koleksi"));
+    press(&mut harness, "Tutup menu samping");
+    assert_eq!(taken(&mut harness), [Action::Set(Setting::SideOpen(false))]);
+
+    // Yang tersisa hanya ikonnya, di tempat yang sama.
+    harness.state_mut().setup.settings.side_open = false;
+    harness.run();
+    let narrow = place(&harness, "Koleksi");
+    assert!(narrow.width() < 60.0 && wide.width() > 200.0, "{narrow:?} {wide:?}");
+    assert_eq!((narrow.left(), narrow.center().y), (wide.left(), wide.center().y));
+    assert!(harness.query_by_label("Baru dibuka").is_none());
+    assert!(harness.query_by_label("Sampul lagu yang sedang diputar").is_none());
+    assert_eq!(search(&harness), field, "bilah atasnya tidak bergeser");
+    // Tiap ikon tetap membuka halamannya, dan namanya muncul saat ditunjuk.
+    press(&mut harness, "Koleksi");
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Library)]);
+    for icon in icons {
+        assert!(harness.query_by_label(icon).is_some(), "{icon}");
+    }
+    harness.get_by_role_and_label(Role::Button, "Jelajahi").hover();
+    harness.run_steps(8);
+    let named = harness.get_all_by_label("Jelajahi").map(|node| node.rect()).collect::<Vec<_>>();
+    assert!(named.iter().any(|rect| rect.left() >= narrow.right()), "namanya di kanan ikonnya: {named:?}");
+
+    // Ctrl+B membukanya lagi.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Set(Setting::SideOpen(true))]);
+    harness.state_mut().setup.settings.side_open = true;
+    harness.run();
+    assert_eq!(place(&harness, "Koleksi"), wide);
+    harness.get_by_label("Baru dibuka");
+    harness.get_by_role_and_label(Role::Button, "Tutup menu samping");
+}
+
+#[test]
+fn update_is_offered_in_the_closed_side_menu() {
+    let update = UpdateState::Newer("9.9.9".to_owned());
+    let mut harness = harness(Setup { settings: closed_menu(), update, ..Setup::default() });
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Versi 9.9.9 tersedia").click();
+    harness.step();
+    let commands = &harness.output().platform_output.commands;
+    assert!(commands.iter().any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))), "{commands:?}");
 }
 
 #[test]
@@ -2276,9 +2335,17 @@ fn library_page_shows_the_youtube_music_library() {
     assert_eq!(taken(&mut harness), [Action::SignIn]);
 }
 
+/// Di sekitar liriknya tidak ada tulisan dari mana lirik atau terjemahannya.
+/// Itu disebut di Pengaturan, bagian Tentang.
+fn no_source_shown(harness: &Harness) -> bool {
+    ["LRCLIB", "Google Terjemahan", "YouTube Music", "Sumber:"]
+        .iter()
+        .all(|source| harness.query_all_by_label_contains(source).next().is_none())
+}
+
 /// Lirik karangan untuk uji, bukan lirik lagu sungguhan.
 fn made_up_lyrics() -> Found {
-    let line = |seconds: u64, text: &str| Line { at: Duration::from_secs(seconds), text: text.to_owned() };
+    let line = |seconds: u64, text: &str| Line::new(Duration::from_secs(seconds), text);
     let lyrics = Lyrics::Synced(vec![
         line(10, "Lampu kota menyala satu per satu"),
         line(20, "Aku menunggu di ujung jalan itu"),
@@ -2298,7 +2365,7 @@ fn lyrics_follow_the_song() {
     let mut harness = harness(setup);
     harness.run();
     harness.get_by_label("Angin sore membawa kabar baru");
-    harness.get_by_label("Lirik dari LRCLIB");
+    assert!(no_source_shown(&harness));
     let other_version = "Waktu lirik ini dibuat untuk versi lagu yang lebih panjang, jadi barisnya bisa tidak pas. Geser waktunya dengan tombol di bawah lirik.";
     assert!(harness.query_by_label(other_version).is_none(), "baris terakhir masih di dalam lagu");
     // Mengeklik sebuah baris melompat ke sana.
@@ -2312,14 +2379,13 @@ fn lyrics_follow_the_song() {
     for _ in 0..20 {
         press(&mut harness, "Tampilkan lirik setengah detik lebih cepat");
     }
-    harness.get_by_label("Lirik digeser 10,0 detik lebih cepat.");
     harness.get_by_label("Langkah kita pelan menuju pulang").click();
     harness.run();
     assert_eq!(taken(&mut harness), [Action::Seek(Duration::from_secs(40))]);
     press(&mut harness, "Kembalikan waktu lirik");
-    harness.get_by_label("Kalau lirik tidak pas dengan lagu, geser waktunya:");
+    harness.get_by_label("Waktu lirik");
     press(&mut harness, "Tampilkan lirik setengah detik lebih lambat");
-    harness.get_by_label("Lirik digeser 0,5 detik lebih lambat.");
+    harness.get_by_role_and_label(Role::Button, "Kembalikan waktu lirik");
     assert!(taken(&mut harness).is_empty(), "menggeser lirik tidak mengubah pemutar");
 
     // Tab Antrean dan kembali ke Lirik.
@@ -2347,7 +2413,7 @@ fn lyrics_follow_the_song() {
                 lyrics: Lyrics::Plain(vec!["Baris tanpa waktu".to_owned()]),
                 source: Source::YouTube { credit: Some("Sumber: Contoh".to_owned()) },
             })),
-            "Lirik dari YouTube Music. Sumber: Contoh",
+            "Lirik ini tanpa waktu, jadi tidak mengikuti lagu.",
         ),
         (
             Load::Failed { offline: true, detail: "jaringan gagal".to_owned() },
@@ -2371,7 +2437,7 @@ fn made_up_japanese() -> (Found, Vec<Option<String>>) {
         (40, "\u{307e}\u{3061}\u{306e}\u{3042}\u{304b}\u{308a}", Some("Machi no akari")),
         (55, "One small light", None),
     ];
-    let lines = rows.map(|(seconds, text, _)| Line { at: Duration::from_secs(seconds), text: text.to_owned() });
+    let lines = rows.map(|(seconds, text, _)| Line::new(Duration::from_secs(seconds), text));
     let latin = rows.map(|(_, _, latin)| latin.map(str::to_owned)).to_vec();
     (Found { lyrics: Lyrics::Synced(lines.to_vec()), source: Source::Lrclib }, latin)
 }
@@ -2442,7 +2508,7 @@ fn lyrics_are_translated_below_each_line() {
     harness.run();
     assert!(is_on(&harness, Role::Switch, "Terjemahan"));
     harness.get_by_label("Angin sore membawa kabar baru\nThe evening wind brings news");
-    harness.get_by_label("Lirik dari LRCLIB. Diterjemahkan dari bahasa Indonesia oleh Google Terjemahan.");
+    assert!(no_source_shown(&harness));
     harness.get_by_label("Langkah kita pelan menuju pulang\nWe walk home slowly").click();
     harness.run();
     assert_eq!(taken(&mut harness), [Action::Seek(Duration::from_secs(50))]);
@@ -2475,7 +2541,6 @@ fn foreign_scripts_get_a_latin_reading() {
     harness.run();
     harness.get_by_label("\u{307e}\u{3061}\u{306e}\u{3042}\u{304b}\u{308a}\nMachi no akari");
     harness.get_by_label("One small light");
-    harness.get_by_label("Lirik dari LRCLIB. Bacaan Latin dari Google Terjemahan.");
 
     // Bersama terjemahannya: lirik, bacaan, lalu terjemahan.
     let lines = [Some("Malam hujan"), Some("Lampu kota"), Some("Satu cahaya kecil")];
@@ -2485,7 +2550,7 @@ fn foreign_scripts_get_a_latin_reading() {
     harness.run();
     harness.get_by_label("\u{307e}\u{3061}\u{306e}\u{3042}\u{304b}\u{308a}\nMachi no akari\nLampu kota");
     harness.get_by_label("One small light\nSatu cahaya kecil");
-    harness.get_by_label("Lirik dari LRCLIB. Diterjemahkan dari bahasa Jepang oleh Google Terjemahan.");
+    assert!(no_source_shown(&harness));
 }
 
 /// Lirik karangan yang lebih panjang, untuk melihat layar lirik yang penuh.
@@ -2506,8 +2571,8 @@ fn longer_lyrics() -> Found {
         (84, "Payungmu masih di tempat yang sama"),
         (90, "Menunggu hujan yang belum juga reda"),
     ];
-    let line = |(seconds, text): (u64, &str)| Line { at: Duration::from_secs(seconds), text: text.to_owned() };
-    Found { lyrics: Lyrics::Synced(rows.map(line).to_vec()), source: Source::Lrclib }
+    let line = |(seconds, text): (u64, &str)| Line::new(Duration::from_secs(seconds), text);
+    Found { lyrics: Lyrics::Synced(paced(rows.map(line).to_vec())), source: Source::Lrclib }
 }
 
 /// Terjemahan karangan untuk [`longer_lyrics`].
@@ -2549,11 +2614,17 @@ fn with_lyrics() -> Setup {
 fn on_lyrics_screen(setup: Setup, size: Vec2) -> Harness {
     let mut harness = build(builder(size).allow_missing_glyphs(), setup);
     harness.run();
-    press(&mut harness, "Buka layar lirik");
+    toggle_lyrics_screen(&mut harness);
     harness.remove_cursor();
     harness.run();
     assert!(lyrics_screen_open(&harness));
     harness
+}
+
+/// Membuka atau menutup layar lirik dengan Ctrl+L.
+fn toggle_lyrics_screen(harness: &mut Harness) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    harness.run();
 }
 
 fn lyrics_screen_open(harness: &Harness) -> bool {
@@ -2580,19 +2651,14 @@ fn lyrics_screen_opens_and_closes() {
         harness.get_by_role_and_label(Role::Button, label);
     }
 
-    // Menutupnya: tombol di atas, tombol yang sama di bilah pemutar, Esc,
-    // Ctrl+L, dan tombol kembali. Riwayat halamannya tidak ikut mundur.
+    // Menutupnya: tombol di atas, Esc, Ctrl+L, dan tombol kembali. Riwayat
+    // halamannya tidak ikut mundur.
     harness.state_mut().setup.can_go_back = true;
     press(&mut harness, "Tutup layar lirik");
     assert!(page_open(&harness) && !lyrics_screen_open(&harness));
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
-    harness.run();
-    assert!(lyrics_screen_open(&harness));
-    press(&mut harness, "Keluar dari layar lirik");
-    assert!(page_open(&harness));
     let closing = [(Modifiers::NONE, Key::Escape), (Modifiers::COMMAND, Key::L), (Modifiers::ALT, Key::ArrowLeft)];
     for (modifiers, key) in closing {
-        press(&mut harness, "Buka layar lirik");
+        toggle_lyrics_screen(&mut harness);
         assert!(lyrics_screen_open(&harness));
         harness.key_press_modifiers(modifiers, key);
         harness.run();
@@ -2601,7 +2667,7 @@ fn lyrics_screen_opens_and_closes() {
     assert_eq!(taken(&mut harness), []);
 
     // Ctrl+F kembali ke jendela biasa dengan kolom cari siap diketik.
-    press(&mut harness, "Buka layar lirik");
+    toggle_lyrics_screen(&mut harness);
     harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
     harness.run();
     assert!(page_open(&harness));
@@ -2720,7 +2786,7 @@ fn lyrics_screen_lines_play_from_there() {
     assert!(sung(&harness, "Angin sore membawa kabar baru"));
     assert!(!sung(&harness, "Langkah kita pelan menuju pulang"));
     assert!(harness.query_by_label("Jeda tanpa vokal").is_none());
-    harness.get_by_label("Lirik dari LRCLIB");
+    assert!(no_source_shown(&harness));
 
     // Yang diklik langsung menyala, sebelum pemutarnya sampai di sana. Kalau
     // pemutarnya tidak pernah sampai, liriknya kembali mengikuti lagu.
@@ -2799,6 +2865,126 @@ fn lyrics_screen_is_scrolled_with_the_wheel() {
     assert_eq!(taken(&mut harness), []);
 }
 
+/// Terang rata-rata tulisan `label`, dan seberapa tajam tepinya: beda terang
+/// terbesar antara dua piksel yang bersebelahan.
+#[cfg(windows)]
+fn sharpness(harness: &mut Harness, label: &str) -> f32 {
+    let rect = harness.get_by_label(label).rect();
+    let image = harness.render().expect("bingkai bisa digambar");
+    let light = |x: u32, y: u32| f32::from(image.get_pixel(x, y).0[1]);
+    let (left, right) = (rect.left() as u32, rect.right() as u32);
+    let (top, bottom) = (rect.top() as u32, rect.bottom() as u32);
+    let steps = (top..bottom).flat_map(|y| (left..right - 1).map(move |x| (x, y)));
+    steps.map(|(x, y)| (light(x + 1, y) - light(x, y)).abs()).fold(0.0, f32::max)
+}
+
+#[cfg(windows)]
+#[test]
+fn only_the_sung_line_is_sharp() {
+    // Latarnya satu warna, supaya yang terukur hanya tulisannya.
+    let settings = Settings { blurred_backdrop: false, ..Settings::default() };
+    let position = Duration::from_secs(43);
+    let setup = Setup {
+        settings,
+        lyrics: Some(Load::Ready(Some(longer_lyrics()))),
+        player: Snapshot { position, ..playing(4) },
+        ..Setup::default()
+    };
+    let mut harness = build(alat::painted(builder(WINDOW)), setup);
+    harness.run();
+    toggle_lyrics_screen(&mut harness);
+    harness.remove_cursor();
+    harness.run_steps(16);
+    let (sung, next, later) =
+        ("Jalan ini masih sama panjangnya", "Hanya langkahnya yang kini sendiri", "Kalau nanti kau lewat di sini");
+    let sharp = [sung, next, later].map(|line| sharpness(&mut harness, line));
+    assert!(sharp[0] > 120.0, "yang dinyanyikan tajam: {sharp:?}");
+    assert!(sharp[1] < sharp[0] * 0.6 && sharp[2] < sharp[1], "makin jauh makin kabur: {sharp:?}");
+
+    // Fokusnya berpindah saat baris berikutnya dinyanyikan.
+    harness.state_mut().setup.player.position = Duration::from_secs(49);
+    harness.run_steps(16);
+    let moved = [sung, next].map(|line| sharpness(&mut harness, line));
+    assert!(moved[1] > 120.0 && moved[0] < moved[1] * 0.6, "{moved:?}");
+
+    // Selama digulung semuanya tajam, lalu kabur lagi.
+    let middle = harness.get_by_label(next).rect().center();
+    harness.hover_at(middle);
+    harness.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -30.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(6);
+    let browsed = sharpness(&mut harness, later);
+    assert!(browsed > sharp[2] * 2.0, "tajam selama digulung: {browsed} {sharp:?}");
+    harness.run_steps(24);
+    let after = sharpness(&mut harness, later);
+    assert!(after < browsed * 0.7, "kabur lagi sesudahnya: {after} {browsed}");
+}
+
+#[cfg(windows)]
+#[test]
+fn letters_light_up_while_they_are_sung() {
+    // Satu baris 6 detik yang katanya diketahui waktunya: separuh barisnya
+    // dinyanyikan sampai detik ke-13.
+    let words = [(10, 0), (11, 6), (13, 12), (14, 16)].map(|(at, from)| Word { at: Duration::from_secs(at), from });
+    let line = Line {
+        words: words.to_vec(),
+        until: Some(Duration::from_secs(16)),
+        exact: true,
+        ..Line::new(Duration::from_secs(10), "Lampu kota di seberang")
+    };
+    let next = Line::new(Duration::from_secs(20), "Masih menyala sampai pagi");
+    let found = Found { lyrics: Lyrics::Synced(paced(vec![line, next])), source: Source::Lrclib };
+    let at = |seconds: f32| Snapshot { position: Duration::from_secs_f32(seconds), ..playing(4) };
+    let settings = Settings { blurred_backdrop: false, ..Settings::default() };
+    let setup =
+        || Setup { settings: settings.clone(), lyrics: Some(Load::Ready(Some(found.clone()))), ..Setup::default() };
+    // Terang tertinggi di kiri dan di kanan barisnya.
+    let halves = |harness: &mut Harness, label: &str| {
+        let rect = harness.get_by_label(label).rect();
+        let image = harness.render().expect("bingkai bisa digambar");
+        let brightest = |left: f32, right: f32| {
+            let columns = (rect.left() + left * rect.width()) as u32..(rect.left() + right * rect.width()) as u32;
+            let pixels = columns.flat_map(|x| (rect.top() as u32..rect.bottom() as u32).map(move |y| (x, y)));
+            pixels.map(|(x, y)| image.get_pixel(x, y).0[1]).max().unwrap_or(0)
+        };
+        [brightest(0.02, 0.4), brightest(0.6, 0.98)]
+    };
+    let label = "Lampu kota di seberang";
+    let player = Snapshot { status: Status::Paused, ..at(13.0) };
+    let mut harness = build(alat::painted(builder(WINDOW)), Setup { player, ..setup() });
+    harness.run();
+    toggle_lyrics_screen(&mut harness);
+    harness.remove_cursor();
+    harness.run_steps(16);
+    let [sung, unsung] = halves(&mut harness, label);
+    assert!(sung > 240 && unsung < 170, "yang kiri sudah menyala, yang kanan belum: {sung} {unsung}");
+    // Baris berikutnya yang ditunjuk terang seluruhnya, bukan baru mulai
+    // dinyanyikan.
+    let next = "Masih menyala sampai pagi";
+    let middle = harness.get_by_label(next).rect().center();
+    harness.hover_at(middle);
+    harness.run_steps(5);
+    let pointed = halves(&mut harness, next);
+    assert!(pointed.iter().all(|light| *light > 210), "{pointed:?}");
+    harness.remove_cursor();
+    harness.state_mut().setup.player.position = Duration::from_secs(17);
+    harness.run_steps(4);
+    let [first, last] = halves(&mut harness, label);
+    assert!(first > 240 && last > 240, "semuanya menyala setelah selesai: {first} {last}");
+
+    // Begitu juga di mini player.
+    let player = Snapshot { status: Status::Paused, ..at(13.0) };
+    let mut harness = build(alat::painted(builder(MINI)), Setup { mini: true, player, ..setup() });
+    harness.run_steps(6);
+    let [sung, unsung] = halves(&mut harness, label);
+    assert!(sung > 200 && unsung < 170, "{sung} {unsung}");
+}
+
 #[test]
 fn lyrics_screen_shows_translations() {
     let song = songs()[4].clone();
@@ -2822,7 +3008,7 @@ fn lyrics_screen_shows_translations() {
     harness.run();
     let both = "Angin sore membawa kabar baru\nThe evening wind brings news";
     assert!(is_on(&harness, Role::Button, both));
-    harness.get_by_label("Lirik dari LRCLIB. Diterjemahkan dari bahasa Indonesia oleh Google Terjemahan.");
+    assert!(no_source_shown(&harness));
 
     let (found, latin) = made_up_japanese();
     harness.state_mut().setup.lyrics = Some(Load::Ready(Some(found)));
@@ -2872,7 +3058,8 @@ fn lyrics_screen_explains_missing_lyrics() {
     harness.state_mut().setup.lyrics = Some(Load::Ready(Some(plain(&["Baris satu", "", "Baris dua"]))));
     harness.run();
     assert!((title(&harness) - aside).abs() < 1.0);
-    harness.get_by_label("Lirik ini tanpa waktu, jadi tidak mengikuti lagu. Lirik dari YouTube Music. Sumber: Contoh");
+    harness.get_by_label("Lirik ini tanpa waktu, jadi tidak mengikuti lagu.");
+    assert!(no_source_shown(&harness));
     harness.get_by_label("Baris satu");
     harness.get_by_label("Baris dua");
     assert!(harness.query_by_role_and_label(Role::Button, "Baris satu").is_none());
@@ -2941,7 +3128,6 @@ fn lyrics_screen_fits_the_smallest_window() {
         "Jeda",
         "Lagu berikutnya",
         "Timer tidur: musik berhenti dalam 12:34",
-        "Keluar dari layar lirik",
         "Mini player",
         "Tampilkan lirik setengah detik lebih lambat",
         "Tampilkan lirik setengah detik lebih cepat",
@@ -3114,6 +3300,26 @@ fn mini_player_controls_the_song() {
 }
 
 #[test]
+fn mini_player_buttons_are_evenly_spaced() {
+    let mut harness = harness_sized(Setup { mini: true, ..with_lyrics() }, MINI);
+    harness.run();
+    let middle = |label: &str| harness.get_by_role_and_label(Role::Button, label).rect().center();
+    let row =
+        ["Sukai lagu yang sedang diputar", "Lagu sebelumnya", "Jeda", "Lagu berikutnya", "Ulang antrean"].map(middle);
+    let steps: Vec<f32> = row.windows(2).map(|pair| pair[1].x - pair[0].x).collect();
+    assert!(steps.iter().all(|step| (step - steps[0]).abs() < 0.6), "jaraknya sama: {steps:?}");
+    assert!(row.iter().all(|button| (button.y - row[0].y).abs() < 0.6), "satu garis: {row:?}");
+    // Jarak ikon pertama dari sampulnya sama dengan jarak ikon terakhir dari
+    // tepi kanan, dan barisnya di tengah jendela.
+    let title = harness.get_by_label("Lampu Kota").rect();
+    assert!((row[0].x - title.left() - (MINI.x - 16.0 - row[4].x)).abs() < 1.0, "{title:?} {row:?}");
+    let line = harness.get_by_label("Angin sore membawa kabar baru").rect();
+    assert!((line.center().x - MINI.x / 2.0).abs() < 0.6);
+    press(&mut harness, "Ulang antrean");
+    assert_eq!(taken(&mut harness), [Action::CycleRepeat]);
+}
+
+#[test]
 fn mini_player_opens_from_the_bar_and_settings() {
     let mut harness = harness(with_player(playing(1)));
     harness.run();
@@ -3143,7 +3349,7 @@ fn songs_change_with_control_and_arrows() {
 #[test]
 fn lyrics_for_a_longer_version_say_so() {
     // Lagu 3:17, baris terakhir lirik karangan ini di 4:10.
-    let line = |seconds: u64, text: &str| Line { at: Duration::from_secs(seconds), text: text.to_owned() };
+    let line = |seconds: u64, text: &str| Line::new(Duration::from_secs(seconds), text);
     let lyrics = Lyrics::Synced(vec![line(10, "Baris awal"), line(250, "Baris sesudah lagu selesai")]);
     let found = Found { lyrics, source: Source::Lrclib };
     let setup =
@@ -3406,6 +3612,82 @@ fn settle(harness: &mut Harness) {
             (last, calm) = (count, 0);
         }
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Potongan gambar berurutan dari tampilan yang bergerak, delapan dalam satu
+/// berkas, dari kiri ke kanan lalu ke bawah.
+#[test]
+#[ignore = "butuh folder tujuan di BFTX_MUSIK_POTRET"]
+fn film() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let folder = PathBuf::from(std::env::var("BFTX_MUSIK_POTRET").expect("isi BFTX_MUSIK_POTRET dengan folder tujuan"));
+    std::fs::create_dir_all(&folder).expect("folder tujuan bisa dibuat");
+    let only = std::env::var("BFTX_MUSIK_POTRET_HANYA").unwrap_or_default();
+    let at = |seconds: f64| Snapshot { position: Duration::from_secs_f64(seconds), ..playing(4) };
+    let fetch: Fetcher = Arc::new(|url: &str| Ok(painted(url)));
+    let base = || Setup {
+        home: Load::Ready(shelves()),
+        recent: vec![albums()[0].clone(), artists()[3].clone()],
+        lyrics: Some(Load::Ready(Some(longer_lyrics()))),
+        fetch: Arc::clone(&fetch),
+        player: at(47.6),
+        ..Setup::default()
+    };
+    let area = |left: f32, top: f32, right: f32, bottom: f32| Rect::from_min_max(pos2(left, top), pos2(right, bottom));
+    // Potongan yang diambil, dalam bingkai sejak mulai bergerak.
+    let slow = [0, 6, 11, 16, 22, 30, 40, 56];
+    let quick = [0, 2, 4, 6, 8, 10, 12, 15];
+    let sung = [20, 50, 80, 110, 150, 200, 260, 320];
+    let mini = [0, 6, 12, 18, 40, 90, 160, 240];
+    let scenes = [
+        ("film-layar-lirik", WINDOW, area(520.0, 56.0, 1180.0, 640.0), slow, base()),
+        ("film-berjalan", WINDOW, area(520.0, 180.0, 1180.0, 420.0), sung, base()),
+        ("film-tab-lirik", WINDOW, area(660.0, 60.0, 1180.0, 670.0), slow, Setup { route: Route::Playing, ..base() }),
+        ("film-mini", MINI, area(0.0, 0.0, 392.0, 174.0), mini, Setup { mini: true, ..base() }),
+        ("film-masuk", WINDOW, area(0.0, 0.0, 1180.0, 760.0), quick, base()),
+        ("film-menu-samping", WINDOW, area(0.0, 0.0, 700.0, 760.0), quick, base()),
+    ];
+    for (name, size, area, frames, setup) in scenes {
+        if !only.is_empty() && !only.split(',').any(|start| name.starts_with(start)) {
+            continue;
+        }
+        let builder = builder(size).with_pixels_per_point(1.25).with_step_dt(FRAME).allow_missing_glyphs();
+        let mut harness = build(alat::painted(builder), with_covers(setup));
+        settle(&mut harness);
+        match name {
+            "film-layar-lirik" | "film-berjalan" => harness.key_press_modifiers(Modifiers::COMMAND, Key::L),
+            // Mini player dimulai dengan barisnya sudah lama tampil.
+            _ => harness.run_steps(2),
+        }
+        settle(&mut harness);
+        match name {
+            "film-masuk" => harness.key_press_modifiers(Modifiers::COMMAND, Key::L),
+            "film-menu-samping" => harness.state_mut().setup.settings.side_open = false,
+            _ => {}
+        }
+        let crop = |image: &image::RgbaImage| {
+            let [left, top] = [area.left(), area.top()].map(|side| (side * 1.25) as u32);
+            let [wide, tall] = [area.width(), area.height()].map(|side| (side * 1.25) as u32);
+            image::imageops::crop_imm(image, left, top, wide, tall).to_image()
+        };
+        let mut tiles = Vec::new();
+        for frame in 0..=frames[frames.len() - 1] {
+            harness.step();
+            if frames.contains(&frame) {
+                tiles.push(crop(&harness.render().expect("bingkai bisa digambar")));
+            }
+            harness.state_mut().setup.player.position += Duration::from_secs_f32(FRAME);
+        }
+        let (wide, tall) = tiles[0].dimensions();
+        let columns = if name == "film-mini" { 2 } else { 4 };
+        let rows = tiles.len() as u32 / columns;
+        let mut sheet = image::RgbaImage::new(columns * (wide + 8) - 8, rows * (tall + 8) - 8);
+        for (index, tile) in tiles.iter().enumerate() {
+            let (column, row) = (index as u32 % columns, index as u32 / columns);
+            image::imageops::replace(&mut sheet, tile, i64::from(column * (wide + 8)), i64::from(row * (tall + 8)));
+        }
+        sheet.save(folder.join(format!("{name}.png"))).expect("PNG bisa disimpan");
     }
 }
 
@@ -3859,6 +4141,19 @@ fn potret() {
                 ..on_long_lyrics(43)
             },
         ),
+        (
+            "75-menu-samping-ditutup",
+            WINDOW,
+            Setup {
+                settings: closed_menu(),
+                recent: recent.clone(),
+                update: UpdateState::Newer("9.9.9".to_owned()),
+                player: playing(1),
+                ..base()
+            },
+        ),
+        ("76-menu-samping-dibuka", WINDOW, Setup { recent: recent.clone(), player: playing(1), ..base() }),
+        ("77-menu-samping-terkecil", SMALLEST, Setup { settings: closed_menu(), player: playing(3), ..base() }),
         ("situs-tema", SITE, Setup { player: playing(1), ..base() }),
         ("situs-antrean", SITE, Setup { route: Route::Playing, player: playing(0), ..base() }),
         ("situs-koleksi", SITE, Setup { route: Route::Library, library, player: playing(5), ..owned() }),
@@ -3982,8 +4277,12 @@ fn potret() {
                 press(&mut harness, if name == "situs-lirik" { "Lirik" } else { "Koleksi" });
                 harness.remove_cursor();
             }
+            "75-menu-samping-ditutup" | "77-menu-samping-terkecil" => {
+                harness.get_by_role_and_label(Role::Button, "Jelajahi").hover();
+                harness.run_steps(6);
+            }
             name if name.contains("layar-lirik") => {
-                press(&mut harness, "Buka layar lirik");
+                toggle_lyrics_screen(&mut harness);
                 if name.contains("penuh") {
                     harness.key_press(Key::F11);
                 }
