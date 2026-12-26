@@ -137,6 +137,7 @@ class PotretTest {
         Scene("23-tema-bergaya", scale = 0.36f) { temaBergaya() },
         Scene("24-diputar-huruf-besar", "w320dp-h640dp-xhdpi", 0.6f, font = 1.5f) { diputarSempit() },
         Scene("25-antrean-geser", scale = 0.45f) { antreanGeser() },
+        Scene("26-antrean-acak", scale = 0.45f) { antreanAcak() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -756,6 +757,58 @@ class PotretTest {
         settle()
         check(waiting.isEmpty()) { "sentuhan sebentar mengirim perintah" }
         shot("sesudah semuanya")
+    }
+
+    /**
+     * Acak ditekan selagi daftarnya digulung ke bawah. Urutan acaknya bisa sampai dalam dua tahap, dan
+     * daftarnya tetap berhenti di lagu yang diputar.
+     */
+    private fun antreanAcak() {
+        val many = (1..30).map { Contoh.songs[it % 10].copy(id = "lagu$it", title = "Lagu nomor $it") }
+        val current = many[4]
+        val with = { queue: List<Song>, shuffle: Boolean ->
+            playing().copy(song = current, index = queue.indexOf(current), queue = queue, items = queue.indices.toList(), shuffle = shuffle)
+        }
+        // Baris yang disimpan daftarnya tanpa ditampilkan tidak punya letak.
+        val top = {
+            nodes().filter { node -> node.boundsInRoot.height > 0 && names(node).any { it.startsWith("Ubah urutan") } }
+                .minBy { it.boundsInRoot.top }.let { names(it).first().removePrefix("Ubah urutan ") }
+        }
+        play(with(many, false))
+        vm.openPlaying()
+        settle()
+        press("Antrean")
+        settle()
+        val page = controller.get().window.decorView
+        val finger = Finger(300f, page.height * 0.5f)
+        finger.send(MotionEvent.ACTION_DOWN)
+        finger.by(-page.height * 0.4f)
+        finger.send(MotionEvent.ACTION_UP)
+        settle()
+        check(top() != many[2].title) { "daftarnya belum digulung: ${top()}" }
+
+        val interim = many.reversed()
+        play(with(interim, true))
+        settle(48)
+        play(with(listOf(current) + interim.filter { it != current }, true))
+        settle()
+        check(top() == current.title) { "acak menyala, paling atas ${top()}" }
+        shot("acak menyala")
+        // Sesudah itu daftarnya bebas digulung, juga kalau antreannya bertambah.
+        settle(1_000)
+        val again = Finger(300f, page.height * 0.5f)
+        again.send(MotionEvent.ACTION_DOWN)
+        again.by(-page.height * 0.4f)
+        again.send(MotionEvent.ACTION_UP)
+        settle()
+        val before = top()
+        play(with(listOf(current) + interim.filter { it != current } + current.copy(id = "tambahan", title = "Lagu tambahan"), true))
+        settle()
+        check(top() == before) { "daftarnya bergerak sendiri dari $before ke ${top()}" }
+        play(with(many, false))
+        settle()
+        check(top() == many[2].title) { "acak mati, paling atas ${top()}" }
+        shot("acak mati")
     }
 
     private fun playlistDialog() {

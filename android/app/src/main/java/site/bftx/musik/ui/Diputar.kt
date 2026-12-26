@@ -102,6 +102,9 @@ private const val LYRICS = 1
 private val TOP_ROW = 48.dp
 internal val CLOSE_SPACE = 56.dp
 
+/** Selama ini sesudah tombol acak ditekan, urutan antreannya masih bisa berganti sekali lagi. */
+private const val SHUFFLE_SETTLES_MS = 600L
+
 /** Di layar mendatar mulai selebar ini, tombol pemutarnya di samping halamannya. */
 private val SIDE_BY_SIDE = 600.dp
 
@@ -512,12 +515,16 @@ private fun QueueView(vm: AppVm, play: PlayState, actions: Actions) {
     val places = remember(known) { known.withIndex().associate { (place, row) -> row.key to place } }
     val rows = mover.order ?: known
     // Acak menaruh lagu yang diputar paling depan, dan tanpa acak urutan asli kembali, jadi daftar
-    // digulung ke lagu yang diputar.
+    // digulung ke lagu yang diputar. Urutan barunya kadang menyusul sesaat sesudah tombolnya ditekan.
     var shuffled by remember { mutableStateOf(play.shuffle) }
-    LaunchedEffect(play.shuffle) {
-        if (play.shuffle == shuffled) return@LaunchedEffect
-        shuffled = play.shuffle
-        state.scrollToItem(if (play.shuffle) 0 else (play.index - 2).coerceAtLeast(0))
+    var turned by remember { mutableLongStateOf(Long.MIN_VALUE / 2) }
+    LaunchedEffect(play.shuffle, play.queue) {
+        val now = SystemClock.uptimeMillis()
+        if (play.shuffle != shuffled) {
+            shuffled = play.shuffle
+            turned = now
+        }
+        if (now - turned < SHUFFLE_SETTLES_MS) state.scrollToItem(if (play.shuffle) 0 else (play.index - 2).coerceAtLeast(0))
     }
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints {
