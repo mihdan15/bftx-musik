@@ -77,8 +77,8 @@ pub enum Icon {
     Expand,
     /// Tiga garis mendatar, untuk membuka dan menutup menu samping.
     Menu,
-    /// Empat sudut yang membuka keluar, untuk memenuhi layar, dan yang
-    /// menutup ke dalam, untuk meninggalkan layar penuh.
+    /// Empat sudut yang membuka keluar, untuk membesarkan lirik, dan yang
+    /// menutup ke dalam, untuk mengecilkannya lagi.
     Fill,
     Unfill,
     /// Jendela dengan bilah judulnya.

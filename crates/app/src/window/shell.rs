@@ -13,6 +13,10 @@ use egui::{
 use egui_winit::{ActionRequested, accesskit_winit};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+use windows::Win32::System::SystemServices::{
+    HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetSystemMetrics, MSG, PM_QS_POSTMESSAGE, PM_REMOVE, PeekMessageW, SM_CXICON, SM_CXSMICON,
     WM_TIMER,
@@ -21,7 +25,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
 use winit::monitor::MonitorHandle;
-use winit::platform::windows::{Color, CornerPreference, WindowExtWindows};
+use winit::platform::windows::{CornerPreference, WindowExtWindows};
 use winit::window::{Icon, Window, WindowId};
 
 use super::{Error, Frame, Options, Program};
@@ -332,6 +336,16 @@ impl ApplicationHandler<Wake> for Shell<'_> {
     }
 }
 
+/// Meminta Windows mengambil lagi memori kosong yang masih dipegang program
+/// ini, termasuk oleh driver kartu grafisnya.
+fn tidy() {
+    let wanted = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
+    let size = size_of_val(&wanted);
+    // Aman: keterangannya sebesar yang disebut. Tidak ada memori terpakai yang
+    // berubah, dan kalau ditolak, tidak terjadi apa-apa.
+    let _ = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some((&raw const wanted).cast()), size) };
+}
+
 impl Open {
     /// Minta satu bingkai pada saat `at`.
     fn ask(&mut self, at: Instant) {
@@ -391,22 +405,8 @@ impl Open {
             commands
         };
         let stays = commands.contains(&ViewportCommand::CancelClose);
-        let full = commands.iter().rev().find_map(|command| match command {
-            ViewportCommand::Fullscreen(on) => Some(*on),
-            _ => None,
-        });
         egui_winit::process_viewport_commands(&self.ctx, &mut self.info, commands, &self.window, &mut self.actions);
-        if let Some(full) = full {
-            self.trim(full);
-        }
         close_asked && !stays
-    }
-
-    /// Jendela yang memenuhi layar bersudut siku dan tanpa garis tepi.
-    fn trim(&self, full: bool) {
-        let corners = if full { CornerPreference::DoNotRound } else { CornerPreference::Round };
-        self.window.set_corner_preference(corners);
-        self.window.set_border_color((!full).then_some(Color::SYSTEM_DEFAULT));
     }
 
     /// Menjalankan pekerjaan program tanpa menggambar.
@@ -420,8 +420,17 @@ impl Open {
             self.look = None;
             if !std::mem::replace(&mut self.resting, true) {
                 // Yang dikecilkan ke bilah tugas masih punya gambar kecil di
-                // sana.
-                self.gpu.rest(self.window.is_visible() == Some(false));
+                // sana, dan sering dibuka lagi.
+                let gone = self.window.is_visible() == Some(false);
+                if gone {
+                    self.program.rest();
+                    self.textures.append(self.ctx.tex_manager().write().take_delta());
+                    self.gpu.free(&mut self.textures);
+                }
+                self.gpu.rest(gone);
+                if gone {
+                    tidy();
+                }
             }
         }
         output.viewport_commands.remove(&ViewportId::ROOT).unwrap_or_default()

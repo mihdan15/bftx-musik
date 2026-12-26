@@ -12,7 +12,8 @@ use std::sync::Arc;
 use bftx_musik_core::palette::{self, Palette, Rgb};
 use egui::style::ScrollStyle;
 use egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id, Stroke, TextStyle, Visuals, vec2,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Id, Stroke, TextStyle,
+    Visuals, vec2,
 };
 
 use crate::gerak;
@@ -208,6 +209,7 @@ fn use_everywhere(palette: Palette) {
 const REGULAR: &str = "jakarta";
 const SEMIBOLD: &str = "jakarta-semibold";
 const BOLD: &str = "jakarta-bold";
+const LYRICS: &str = "jakarta-lirik";
 const MONO: &str = "geist-mono";
 
 /// Plus Jakarta Sans biasa.
@@ -223,6 +225,13 @@ pub fn semibold(size: f32) -> FontId {
 /// Plus Jakarta Sans tebal, untuk nama aplikasi dan judul halaman.
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
+/// Plus Jakarta Sans tebal untuk baris lirik. Hurufnya besar, jadi letaknya
+/// cukup tepat di piksel. Huruf lain disimpan dalam empat geseran yang lebih
+/// kecil dari satu piksel, dan untuk huruf sebesar ini itu makan banyak memori.
+pub fn lyrics(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(LYRICS.into()))
 }
 
 /// Geist Mono, untuk angka waktu supaya lebarnya tidak berubah-ubah.
@@ -267,11 +276,15 @@ fn fonts() -> FontDefinitions {
     add(SEMIBOLD, include_bytes!("../assets/font/PlusJakartaSans-SemiBold.ttf"));
     add(BOLD, include_bytes!("../assets/font/PlusJakartaSans-Bold.ttf"));
     add(MONO, include_bytes!("../assets/font/GeistMono-Regular.ttf"));
+    let lyrics = FontData::from_static(include_bytes!("../assets/font/PlusJakartaSans-Bold.ttf"));
+    let whole = FontTweak { subpixel_binning: Some(false), ..FontTweak::default() };
+    fonts.font_data.insert(LYRICS.to_owned(), Arc::new(lyrics.tweak(whole)));
 
     for (family, names) in [
         (FontFamily::Proportional, vec![REGULAR]),
         (FontFamily::Name(SEMIBOLD.into()), vec![SEMIBOLD]),
         (FontFamily::Name(BOLD.into()), vec![BOLD]),
+        (FontFamily::Name(LYRICS.into()), vec![LYRICS]),
         (FontFamily::Monospace, vec![MONO, REGULAR]),
     ] {
         fonts.families.insert(family, names.into_iter().map(str::to_owned).collect());

@@ -9,7 +9,6 @@
 //! media Windows, dan ikon baki, dijalankan di [`App::tick`]. Bagian itu tetap
 //! jalan selama jendelanya disembunyikan ke baki.
 
-mod awake;
 pub mod browser;
 mod checkup;
 #[cfg(windows)]
@@ -35,6 +34,7 @@ mod playing;
 pub mod playlists;
 mod profile;
 mod roll;
+mod scale;
 mod settings;
 pub mod sing;
 pub mod single;
@@ -63,7 +63,6 @@ use bftx_musik_core::player::{Change, Player, Snapshot, Status};
 use bftx_musik_core::translate::Translation;
 use bftx_musik_core::{Engine, Error, equalizer, guard, palette, recording, update};
 
-use crate::awake::Awake;
 use crate::checkup::Checkups;
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
@@ -490,14 +489,6 @@ struct BigWindow {
     maximized: bool,
 }
 
-/// Jendela sebelum memenuhi layar.
-#[derive(Debug, Clone, Copy)]
-struct Unfilled {
-    /// Letaknya, dalam piksel layar.
-    outer: Option<egui::Rect>,
-    maximized: bool,
-}
-
 pub struct App {
     engine: Arc<Engine>,
     player: Player,
@@ -538,9 +529,6 @@ pub struct App {
     update_due: Instant,
     /// Jendela besar yang ditinggalkan selama mini player dipakai.
     mini: Option<BigWindow>,
-    /// Jendela sebelum liriknya memenuhi layar, selama layarnya penuh.
-    full: Option<Unfilled>,
-    awake: Awake,
     /// Akun Google dan pustaka YouTube Music-nya.
     account: AccountState,
     /// Bertambah tiap kali sesi akun berganti, supaya jawaban untuk sesi
@@ -686,8 +674,6 @@ impl App {
             update,
             update_due,
             mini: None,
-            full: None,
-            awake: Awake::default(),
             account,
             account_generation: 0,
             checkups: Checkups::default(),
@@ -845,11 +831,6 @@ impl App {
         self.view.stage.is_some()
     }
 
-    /// Liriknya sedang memenuhi layar.
-    pub fn is_full(&self) -> bool {
-        self.full.is_some()
-    }
-
     pub fn images(&self) -> &Images {
         &self.images
     }
@@ -879,9 +860,6 @@ impl App {
         if !self.hidden {
             self.follow_window(ctx);
         }
-        let minimized = ctx.input(|input| input.viewport().minimized.unwrap_or(false));
-        let read = self.full.is_some() && !self.hidden && !minimized;
-        self.awake.keep(read && snapshot.status == Status::Playing);
         let commands = self.media.as_ref().map(MediaControls::commands).unwrap_or_default();
         for command in commands {
             self.media_command(command, &snapshot);
@@ -1407,7 +1385,6 @@ impl App {
                 }
                 Route::Playing | Route::Own(_) => {}
             },
-            Action::Window(WindowAction::Fullscreen(on)) => self.fill_screen(on),
             Action::Window(action) => {
                 let command = match action {
                     WindowAction::Minimize => egui::ViewportCommand::Minimized(true),
@@ -1418,7 +1395,6 @@ impl App {
                     WindowAction::Close => egui::ViewportCommand::Close,
                     WindowAction::Drag => egui::ViewportCommand::StartDrag,
                     WindowAction::Resize(direction) => egui::ViewportCommand::BeginResize(direction),
-                    WindowAction::Fullscreen(on) => egui::ViewportCommand::Fullscreen(on),
                 };
                 self.ctx.send_viewport_cmd(command);
             }
@@ -1489,38 +1465,6 @@ impl App {
         }
     }
 
-    /// Letak jendela sekarang dalam piksel layar, dan dibesarkan atau
-    /// tidaknya.
-    fn window_now(&self) -> Unfilled {
-        self.ctx.input(|input| {
-            let (window, scale) = (input.viewport(), input.pixels_per_point());
-            Unfilled {
-                outer: window.outer_rect.map(|outer| outer * scale),
-                maximized: window.maximized.unwrap_or(false),
-            }
-        })
-    }
-
-    /// Memenuhi layar dengan jendelanya, atau mengembalikannya seperti semula.
-    fn fill_screen(&mut self, on: bool) {
-        use egui::ViewportCommand as Command;
-        if on && self.full.is_none() && self.mini.is_none() {
-            let now = self.window_now();
-            // Windows menyisakan bilah tugas di bawah jendela yang sedang
-            // dibesarkan, jadi jendelanya dipulihkan dulu.
-            if now.maximized {
-                self.ctx.send_viewport_cmd(Command::Maximized(false));
-            }
-            self.ctx.send_viewport_cmd(Command::Fullscreen(true));
-            self.full = Some(now);
-        } else if !on && let Some(before) = self.full.take() {
-            self.ctx.send_viewport_cmd(Command::Fullscreen(false));
-            if before.maximized {
-                self.ctx.send_viewport_cmd(Command::Maximized(true));
-            }
-        }
-    }
-
     /// Mengecilkan jendela menjadi mini player, atau mengembalikan jendela
     /// besarnya ke ukuran dan tempat semula.
     fn toggle_mini(&mut self) {
@@ -1533,13 +1477,12 @@ impl App {
             send(Command::Resizable(on));
             send(Command::EnableButtons { close: true, minimized: true, maximize: on });
         };
-        let scale = ctx.pixels_per_point();
-        // Layar penuhnya ditinggalkan dulu. Yang diingat jendela sebelum itu.
-        let full = self.full.take();
-        if full.is_some() {
-            send(Command::Fullscreen(false));
-        }
-        let Unfilled { outer: now, maximized } = full.unwrap_or_else(|| self.window_now());
+        let (outer, maximized, scale) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (viewport.outer_rect, viewport.maximized.unwrap_or(false), input.pixels_per_point())
+        });
+        // Dalam piksel layar.
+        let now = outer.map(|outer| outer * scale);
         if let Some(big) = self.mini.take() {
             snaps(true);
             send(Command::WindowLevel(egui::WindowLevel::Normal));
@@ -2203,6 +2146,11 @@ impl window::Program for App {
 
     fn background(&self) -> egui::Color32 {
         theme::bg()
+    }
+
+    fn rest(&mut self) {
+        self.images.rest();
+        self.view.rest();
     }
 
     fn closing(&mut self) {

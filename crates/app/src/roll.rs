@@ -74,7 +74,7 @@ const POINTED: f32 = 0.9;
 /// Terang lirik tanpa waktu, yang tidak punya baris yang sedang dinyanyikan.
 const EVEN: f32 = 0.9;
 /// Baris sejauh ini dari yang terlihat masih menyimpan gambar kaburnya.
-const KEPT: usize = 4;
+const KEPT: usize = 1;
 
 /// Yang ditampilkan gulungan lirik pada satu bingkai.
 pub(crate) struct Lane<'a> {
@@ -82,10 +82,8 @@ pub(crate) struct Lane<'a> {
     pub lyrics: &'a Lyrics,
     pub extras: &'a Extras<'a>,
     pub clock: Clock,
-    /// Bidang liriknya, dan batas atas dan bawah tempat barisnya masih
-    /// terlihat.
+    /// Bidang liriknya. Barisnya memudar di tepi atas dan bawahnya.
     pub area: Rect,
-    pub reach: Rangef,
     pub playing: bool,
     /// Tetikus boleh memilih baris dan menggulung liriknya.
     pub pointing: bool,
@@ -102,6 +100,11 @@ impl Lane<'_> {
         (self.area.height() * 0.16).min(84.0)
     }
 
+    /// Batas atas dan bawah tempat barisnya masih terlihat.
+    fn reach(&self) -> Rangef {
+        self.area.y_range()
+    }
+
     fn line(&self, index: usize) -> &str {
         match self.lyrics {
             Lyrics::Synced(lines) => &lines[index].text,
@@ -113,7 +116,7 @@ impl Lane<'_> {
     /// Tulisan baris ke-`index` dengan bacaan Latin dan terjemahannya,
     /// dilipat selebar bidangnya.
     fn galley(&self, painter: &Painter, index: usize) -> Arc<Galley> {
-        let font = theme::bold(self.extras.points);
+        let font = theme::lyrics(self.extras.points);
         let mut job = self.extras.job(index, self.line(index), font, theme::strong());
         job.wrap.max_width = self.area.width();
         painter.layout_job(job)
@@ -693,7 +696,8 @@ impl Roll {
         // Tulisan gelap di tema terang tidak bercahaya.
         let shines = ink.r() > 128;
         let fresh = gerak::progress(ui.ctx(), self.fresh, FRESH);
-        let edge = |y: f32| edge_light(y, lane.reach, lane.fade());
+        let reach = lane.reach();
+        let edge = |y: f32| edge_light(y, reach, lane.fade());
         let hovering = HOVERING - ui.input(|input| input.pointer.time_since_last_movement());
         let pointing = lane.pointing && hovering > 0.0;
         // Gambar huruf egui, disalin sekali kalau ada baris yang baru terlihat.
@@ -703,7 +707,7 @@ impl Roll {
         for (index, (row, soft)) in self.rows.iter().zip(&mut self.softs).enumerate() {
             let (top, opacity) = (anchor + row.y.at, row.light.at * fresh);
             let (middle, bottom) = (top + row.height / 2.0, top + row.height);
-            if opacity < 0.01 || bottom <= lane.reach.min || top >= lane.reach.max {
+            if opacity < 0.01 || bottom <= reach.min || top >= reach.max {
                 continue;
             }
             match row.part {
@@ -712,8 +716,8 @@ impl Roll {
                     let galley = lane.galley(ui.painter(), line);
                     let rect = Rect::from_min_size(pos2(left, top), galley.size());
                     let mut touch = rect.expand2(vec2(INSET, self.gap * 0.4));
-                    touch = touch.with_min_y(touch.top().max(lane.reach.min));
-                    touch = touch.with_max_y(touch.bottom().min(lane.reach.max));
+                    touch = touch.with_min_y(touch.top().max(reach.min));
+                    touch = touch.with_max_y(touch.bottom().min(reach.max));
                     let id = Id::unique(("baris-lirik", index));
                     if let Lyrics::Synced(lines) = lane.lyrics {
                         let response = ui.interact(touch, id, Sense::CLICK);

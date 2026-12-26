@@ -20,6 +20,12 @@ pub const UA_WEB: &str =
 /// Sambungan yang menganggur disimpan selama ini untuk dipakai lagi. Bawaan
 /// ureq 15 detik, jadi hampir tiap lagu yang diklik harus menyambung ulang.
 const KEEP_IDLE: Duration = Duration::from_secs(90);
+/// Banyaknya sambungan menganggur yang disimpan, dan penampung tiap sambungan.
+/// Bawaan ureq setengah megabita per sambungan. Penampung masuknya harus muat
+/// seluruh kepala jawaban.
+const MAX_IDLE: usize = 6;
+const IN_BUFFER: usize = 64 * 1024;
+const OUT_BUFFER: usize = 16 * 1024;
 
 /// Membuat klien HTTP. Klien ini murah untuk disalin dan aman dipakai dari
 /// beberapa utas sekaligus; koneksi yang sudah terbuka dipakai ulang.
@@ -43,6 +49,9 @@ pub fn new_agent() -> Agent {
         .timeout_recv_response(Some(Duration::from_secs(20)))
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .max_idle_age(KEEP_IDLE)
+        .max_idle_connections(MAX_IDLE)
+        .input_buffer_size(IN_BUFFER)
+        .output_buffer_size(OUT_BUFFER)
         .build();
     let connector =
         ().chain(ConnectProxyConnector::default()).chain(connect::Dialer::default()).chain(connect::Tls::new(crypto));

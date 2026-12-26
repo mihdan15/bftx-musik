@@ -969,7 +969,7 @@ fn history_row(
 }
 
 /// Tombol papan ketik yang berlaku di jendela, dan gunanya.
-const KEYS: [(&str, &[&str]); 12] = [
+const KEYS: [(&str, &[&str]); 11] = [
     ("Putar atau jeda", &["Spasi"]),
     ("Lagu berikutnya", &["Ctrl", "Kanan"]),
     ("Lagu sebelumnya", &["Ctrl", "Kiri"]),
@@ -977,8 +977,7 @@ const KEYS: [(&str, &[&str]); 12] = [
     ("Halaman sebelumnya", &["Alt", "Kiri"]),
     ("Halaman berikutnya", &["Alt", "Kanan"]),
     ("Buka atau tutup menu samping", &["Ctrl", "B"]),
-    ("Buka atau tutup layar lirik", &["Ctrl", "L"]),
-    ("Lirik memenuhi layar", &["F11"]),
+    ("Besarkan atau kecilkan lirik", &["Ctrl", "L"]),
     ("Buka atau tutup mini player", &["Ctrl", "M"]),
     ("Buka pengaturan", &["Ctrl", "Koma"]),
     ("Cari pengaturan", &["/"]),

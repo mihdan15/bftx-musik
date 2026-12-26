@@ -127,7 +127,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         let enlarge = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), Vec2::splat(32.0));
         let (id, look) = (Id::unique("besarkan-lirik"), ButtonLook::Switch(false));
         if widgets::icon_button(ui, enlarge, id, Icon::Fill, "Besarkan lirik", look, true).clicked() {
-            stage::toggle(state, ui, cx.actions);
+            stage::toggle(state, ui);
         }
         let row = row.with_max_x(enlarge.left() - 8.0);
         top = lyrics_switches(ui, cx, content, row, used, top);
@@ -533,7 +533,6 @@ fn synced_lyrics(
         extras,
         clock,
         area,
-        reach: area.y_range(),
         playing: cx.player.status == Status::Playing,
         pointing: ui.rect_contains_pointer(area.expand2(vec2(INSET, 0.0))),
     };

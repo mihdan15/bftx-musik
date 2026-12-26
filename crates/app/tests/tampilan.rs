@@ -2628,16 +2628,12 @@ fn toggle_lyrics_screen(harness: &mut Harness) {
 }
 
 fn lyrics_screen_open(harness: &Harness) -> bool {
-    harness.query_by_role_and_label(Role::Button, "Tutup layar lirik").is_some()
+    harness.query_by_role_and_label(Role::Button, "Kecilkan lirik").is_some()
 }
 
 /// Halaman biasa sedang tampil, dengan sisi kirinya.
 fn page_open(harness: &Harness) -> bool {
     harness.query_by_role_and_label(Role::Button, "Koleksi").is_some()
-}
-
-fn full_screen(on: bool) -> Action {
-    Action::Window(WindowAction::Fullscreen(on))
 }
 
 #[test]
@@ -2651,10 +2647,10 @@ fn lyrics_screen_opens_and_closes() {
         harness.get_by_role_and_label(Role::Button, label);
     }
 
-    // Menutupnya: tombol di atas, Esc, Ctrl+L, dan tombol kembali. Riwayat
+    // Mengecilkannya: tombol di atas, Esc, Ctrl+L, dan tombol kembali. Riwayat
     // halamannya tidak ikut mundur.
     harness.state_mut().setup.can_go_back = true;
-    press(&mut harness, "Tutup layar lirik");
+    press(&mut harness, "Kecilkan lirik");
     assert!(page_open(&harness) && !lyrics_screen_open(&harness));
     let closing = [(Modifiers::NONE, Key::Escape), (Modifiers::COMMAND, Key::L), (Modifiers::ALT, Key::ArrowLeft)];
     for (modifiers, key) in closing {
@@ -2682,10 +2678,37 @@ fn lyrics_screen_opens_and_closes() {
     harness.run();
     assert!(page_open(&harness));
     harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
-    harness.key_press(Key::F11);
     harness.run();
     assert!(page_open(&harness), "tanpa lagu tidak ada yang dibuka");
     assert_eq!(taken(&mut harness), []);
+}
+
+#[test]
+fn the_window_is_enlarged_from_the_top_of_the_lyrics_screen() {
+    // Dua klik di alat uji berjarak dua bingkai, jadi langkahnya dipendekkan.
+    let mut harness = build(builder(WINDOW).with_step_dt(0.05), with_lyrics());
+    harness.run_steps(8);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    harness.run_steps(12);
+    let (pos, button, modifiers) = (pos2(300.0, 28.0), PointerButton::Primary, Modifiers::NONE);
+    harness.hover_at(pos);
+    for pressed in [true, false, true, false] {
+        harness.event(Event::PointerButton { pos, button, pressed, modifiers });
+    }
+    harness.run_steps(6);
+    assert_eq!(taken(&mut harness), [Action::Window(WindowAction::ToggleMaximize)]);
+}
+
+#[test]
+fn a_held_key_enlarges_the_lyrics_once() {
+    let mut harness = harness(with_lyrics());
+    harness.run();
+    for repeat in [false, true, true, true] {
+        let (key, physical_key, modifiers) = (Key::L, None, Modifiers::COMMAND);
+        harness.event(Event::Key { key, physical_key, pressed: true, repeat, modifiers });
+    }
+    harness.run();
+    assert!(lyrics_screen_open(&harness));
 }
 
 #[test]
@@ -2693,90 +2716,11 @@ fn artist_pages_open_from_the_lyrics_screen() {
     let mut player = playing(1);
     player.song = Some(linked_song());
     let mut harness = on_lyrics_screen(Setup { player, ..with_lyrics() }, WINDOW);
-    harness.key_press(Key::F11);
-    harness.run();
-    assert_eq!(taken(&mut harness), [full_screen(true)]);
     harness.get_by_role_and_label(Role::Link, "Buka Senja Kala").click();
     harness.run();
     let target = Target::Artist("UCsenjakala".to_owned());
-    assert_eq!(taken(&mut harness), [Action::Go(Route::Page(target)), full_screen(false)]);
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Page(target))]);
     assert!(page_open(&harness), "halamannya tampil di jendela biasa");
-}
-
-#[test]
-fn lyrics_screen_fills_the_whole_screen() {
-    let mut harness = on_lyrics_screen(with_lyrics(), WINDOW);
-    press(&mut harness, "Layar penuh");
-    assert_eq!(taken(&mut harness), [full_screen(true)]);
-    // Di layar penuh tidak ada tombol jendela.
-    for label in ["Kecilkan", "Besarkan", "Tutup"] {
-        assert!(harness.query_by_role_and_label(Role::Button, label).is_none(), "{label}");
-    }
-    // Esc mundur satu langkah: ke jendela biasa, lalu menutupnya.
-    harness.key_press(Key::Escape);
-    harness.run();
-    assert_eq!(taken(&mut harness), [full_screen(false)]);
-    assert!(lyrics_screen_open(&harness));
-    harness.get_by_role_and_label(Role::Button, "Layar penuh");
-    harness.key_press(Key::Escape);
-    harness.run();
-    assert_eq!(taken(&mut harness), []);
-    assert!(page_open(&harness));
-
-    // F11 dari halaman biasa langsung memenuhi layar, dan sekali lagi
-    // mengembalikan halamannya.
-    for leave in [Key::F11, Key::Escape] {
-        harness.key_press(Key::F11);
-        harness.run();
-        assert!(lyrics_screen_open(&harness));
-        harness.get_by_role_and_label(Role::Button, "Keluar dari layar penuh");
-        harness.key_press(leave);
-        harness.run();
-        assert!(page_open(&harness), "{leave:?} menutupnya");
-        assert_eq!(taken(&mut harness), [full_screen(true), full_screen(false)]);
-    }
-
-    // Menutup liriknya selagi penuh sekaligus meninggalkan layar penuh.
-    harness.key_press(Key::F11);
-    harness.run();
-    press(&mut harness, "Tutup layar lirik");
-    assert_eq!(taken(&mut harness), [full_screen(true), full_screen(false)]);
-    assert!(page_open(&harness));
-
-    // Tombol yang ditahan tidak membuka dan menutupnya bergantian.
-    for repeat in [false, true, true, true] {
-        let physical_key = None;
-        harness.event(Event::Key { key: Key::F11, physical_key, pressed: true, repeat, modifiers: Modifiers::NONE });
-    }
-    harness.run();
-    assert_eq!(taken(&mut harness), [full_screen(true)]);
-}
-
-#[test]
-fn double_click_fills_the_screen() {
-    // Dua klik di alat uji berjarak dua bingkai, jadi langkahnya dipendekkan.
-    let mut harness = build(builder(WINDOW).with_step_dt(0.05), with_lyrics());
-    harness.run_steps(8);
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
-    harness.run_steps(40);
-    let double_click = |harness: &mut Harness, pos: Pos2| {
-        harness.hover_at(pos);
-        for pressed in [true, false, true, false] {
-            let button = PointerButton::Primary;
-            harness.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
-        }
-        harness.run_steps(8);
-        taken(harness)
-    };
-    // Di antara sampul dan lirik.
-    let empty = pos2(WINDOW.x * 0.5, 90.0);
-    assert_eq!(double_click(&mut harness, empty), [full_screen(true)]);
-    harness.run_steps(12);
-    assert_eq!(double_click(&mut harness, empty), [full_screen(false)]);
-    // Di bilah atasnya sama dengan jendela biasa: membesarkan jendela.
-    harness.run_steps(12);
-    let maximize = Action::Window(WindowAction::ToggleMaximize);
-    assert_eq!(double_click(&mut harness, pos2(300.0, 28.0)), [maximize]);
 }
 
 #[test]
@@ -3067,42 +3011,6 @@ fn lyrics_screen_explains_missing_lyrics() {
 }
 
 #[test]
-fn controls_hide_while_the_screen_is_full() {
-    let mut harness = on_lyrics_screen(with_lyrics(), WINDOW);
-    let visible = |harness: &Harness| harness.query_by_role_and_label(Role::Button, "Jeda").is_some();
-    let middle = pos2(WINDOW.x * 0.5, WINDOW.y * 0.5);
-    harness.hover_at(middle);
-    // Di jendela biasa kendalinya selalu ada.
-    harness.run_steps(24);
-    assert!(visible(&harness));
-    harness.key_press(Key::F11);
-    harness.run_steps(8);
-    assert!(visible(&harness), "belum tiga detik");
-    harness.run_steps(10);
-    assert!(!visible(&harness));
-    harness.get_by_role_and_label(Role::Button, "Angin sore membawa kabar baru");
-
-    // Tetikus yang bergerak menampilkannya lagi, dan yang diam di atas bilah
-    // pemutar menahannya.
-    harness.hover_at(middle + vec2(6.0, 0.0));
-    harness.run_steps(2);
-    assert!(visible(&harness));
-    harness.hover_at(pos2(WINDOW.x * 0.5, WINDOW.y - 40.0));
-    harness.run_steps(24);
-    assert!(visible(&harness));
-    harness.hover_at(middle);
-    harness.run_steps(18);
-    assert!(!visible(&harness));
-    // Lagu yang dijeda menampilkannya terus.
-    harness.key_press(Key::Space);
-    harness.step();
-    assert_eq!(taken(&mut harness), [full_screen(true), Action::TogglePause]);
-    harness.state_mut().setup.player.status = Status::Paused;
-    harness.run_steps(24);
-    harness.get_by_role_and_label(Role::Button, "Putar");
-}
-
-#[test]
 fn lyrics_screen_fits_the_smallest_window() {
     let settings = Settings { lyrics_size: LyricsSize::Large, translate: true, latin: true, ..Settings::default() };
     let (found, latin) = made_up_japanese();
@@ -3117,8 +3025,7 @@ fn lyrics_screen_fits_the_smallest_window() {
     let harness = on_lyrics_screen(setup, SMALLEST);
     let window = Rect::from_min_size(Pos2::ZERO, SMALLEST);
     let buttons = [
-        "Tutup layar lirik",
-        "Layar penuh",
+        "Kecilkan lirik",
         "Kecilkan",
         "Besarkan",
         "Tutup",
@@ -4094,7 +4001,7 @@ fn potret() {
                 ..on_long_lyrics(43)
             },
         ),
-        ("67-layar-lirik-penuh", vec2(1920.0, 1080.0), on_long_lyrics(49)),
+        ("67-layar-lirik-lebar", vec2(1920.0, 1080.0), on_long_lyrics(49)),
         ("68-layar-lirik-jeda", WINDOW, on_long_lyrics(67)),
         ("69-layar-lirik-tanpa-lirik", WINDOW, Setup { lyrics: Some(Load::Ready(None)), ..on_long_lyrics(43) }),
         (
@@ -4132,7 +4039,7 @@ fn potret() {
         ),
         ("73-layar-lirik-dicari", WINDOW, Setup { lyrics: Some(Load::Loading), ..on_long_lyrics(3) }),
         (
-            "74-layar-lirik-penuh-terjemahan",
+            "74-layar-lirik-lebar-terjemahan",
             vec2(1920.0, 1080.0),
             Setup {
                 translation: Some(Load::Ready(longer_translation())),
@@ -4283,9 +4190,6 @@ fn potret() {
             }
             name if name.contains("layar-lirik") => {
                 toggle_lyrics_screen(&mut harness);
-                if name.contains("penuh") {
-                    harness.key_press(Key::F11);
-                }
                 harness.remove_cursor();
                 harness.run_steps(16);
             }

@@ -27,6 +27,10 @@ pub trait Program {
     /// Warna jendela di belakang isinya.
     fn background(&self) -> Color32;
 
+    /// Jendelanya baru saja disembunyikan. Yang hanya dibutuhkan untuk
+    /// menggambar boleh dilepas.
+    fn rest(&mut self) {}
+
     /// Jendelanya akan ditutup.
     fn closing(&mut self) {}
 }

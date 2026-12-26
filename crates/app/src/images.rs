@@ -30,17 +30,23 @@ use std::time::{Duration, Instant};
 use bftx_musik_core::images::{addresses, is_video_picture};
 use bftx_musik_core::{guard, palette};
 use egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
-use image::RgbaImage;
-use image::imageops::{self, FilterType};
+use image::imageops;
+use image::{DynamicImage, RgbaImage};
+
+use crate::scale::{self, Picture};
 
 /// Mengambil isi berkas gambar dari alamatnya.
 pub type Fetcher = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 
 const WORKERS: usize = 4;
-/// Batas memori untuk semua gambar yang sedang disimpan.
-const BUDGET_BYTES: usize = 48 * 1024 * 1024;
+/// Batas memori untuk semua gambar yang sedang disimpan. Yang sedang tampil
+/// tidak pernah dibuang. Yang lain hanya untuk kembali ke halaman sebelumnya,
+/// dan cepat dibuat lagi dari berkasnya. Satu sampul besar bisa lebih dari 3 MB.
+const BUDGET_BYTES: usize = 10 * 1024 * 1024;
 /// Batas memori untuk berkas gambar yang sudah diunduh.
-const SOURCE_BUDGET: usize = 24 * 1024 * 1024;
+const SOURCE_BUDGET: usize = 6 * 1024 * 1024;
+/// Batasnya selama jendelanya tidak tampil: cukup untuk satu halaman.
+const SOURCES_AT_REST: usize = 2 * 1024 * 1024;
 /// Jeda sebelum gambar yang gagal dicoba lagi.
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 /// Gambar yang sudah tidak diminta selama bingkai sebanyak ini batal diunduh.
@@ -246,6 +252,11 @@ impl Sources {
         if let Some((old, _)) = self.files.insert(address, (file, self.clock)) {
             self.bytes -= old.len();
         }
+        self.shrink(budget);
+    }
+
+    /// Membuang yang paling lama tidak dipakai sampai muat di `budget`.
+    fn shrink(&mut self, budget: usize) {
         while self.bytes > budget && self.files.len() > 1 {
             let Some(oldest) = self.files.iter().min_by_key(|(_, (_, used))| *used).map(|(key, _)| key.clone()) else {
                 break;
@@ -365,6 +376,15 @@ impl Images {
     /// Gambar di `url` yang dikecilkan dan dikaburkan, untuk latar berwarna.
     pub fn blurred(&mut self, url: &str) -> Option<Shown> {
         self.request(url, Crop::Blurred, [BLURRED_SIDE, BLURRED_SIDE])
+    }
+
+    /// Melepas semua gambar yang sudah jadi, selama jendelanya tidak tampil.
+    /// Berkas yang terakhir dipakai tetap ada, jadi yang terlihat cepat dibuat
+    /// lagi.
+    pub fn rest(&mut self) {
+        self.slots.retain(|_, slot| !matches!(slot, Slot::Ready { .. }));
+        self.latest.clear();
+        lock(&self.shared.sources).shrink(SOURCES_AT_REST);
     }
 
     /// Pada bingkai ini, gambar yang ukurannya belum ada memakai ukuran lain
@@ -550,55 +570,58 @@ fn open(bytes: &[u8], crop: Crop, target: [u32; 2]) -> Result<(ColorImage, Tone)
     limits.max_image_height = Some(MAX_SOURCE_SIDE);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let picture = reader.decode().map_err(|err| err.to_string())?.into_rgba8();
-
-    let (width, height) = picture.dimensions();
-    let shorter = width.min(height);
-    if shorter == 0 {
+    let decoded = reader.decode().map_err(|err| err.to_string())?;
+    let (width, height) = (decoded.width() as usize, decoded.height() as usize);
+    if width == 0 || height == 0 {
         return Err("gambar kosong".to_owned());
     }
+    // Sampul hampir selalu berkas JPEG tanpa bagian yang bening, jadi biasanya
+    // tidak perlu disalin ke bentuk lain.
+    let converted;
+    let (pixels, channels) = match &decoded {
+        DynamicImage::ImageRgb8(image) => (image.as_raw(), 3),
+        DynamicImage::ImageRgba8(image) => (image.as_raw(), 4),
+        other => {
+            converted = other.to_rgba8();
+            (converted.as_raw(), 4)
+        }
+    };
+    let picture = Picture { pixels, channels, width, height };
     let tone = tone_of(&picture);
-    let square =
-        || imageops::crop_imm(&picture, (width - shorter) / 2, (height - shorter) / 2, shorter, shorter).to_image();
-    let [wide, tall] = target.map(|side| side.clamp(1, MAX_SIDE));
-    let shaped = match crop {
-        Crop::Square => fit(&square(), wide, wide),
+    let [wide, tall] = target.map(|side| side.clamp(1, MAX_SIDE) as usize);
+    let (size, pixels) = match crop {
+        Crop::Square => ([wide, wide], scale::resized(&picture, picture.middle(), [wide, wide])),
         Crop::Whole => {
             // Seluruh gambar diubah ukurannya sampai menutupi bidang
             // sasaran. Kelebihannya dipotong saat digambar.
             let scale = (wide as f32 / width as f32).max(tall as f32 / height as f32);
-            let size = |length: u32| ((length as f32 * scale).round() as u32).clamp(1, MAX_SOURCE_SIDE);
-            fit(&picture, size(width), size(height))
+            let size = [width, height]
+                .map(|length| ((length as f32 * scale).round() as usize).clamp(1, MAX_SOURCE_SIDE as usize));
+            (size, scale::resized(&picture, picture.whole(), size))
         }
         Crop::Blurred => {
-            let small = imageops::resize(&square(), BLURRED_SIDE, BLURRED_SIDE, FilterType::Triangle);
-            imageops::blur(&small, 3.0)
+            let small = scale::resized(&picture, picture.middle(), [BLURRED_SIDE as usize; 2]);
+            let bytes = small.iter().flat_map(|color| color.to_srgba_unmultiplied()).collect();
+            let small = RgbaImage::from_raw(BLURRED_SIDE, BLURRED_SIDE, bytes).ok_or("gambar kosong")?;
+            let blurred = imageops::blur(&small, 3.0);
+            let color = |pixel: &image::Rgba<u8>| {
+                let [red, green, blue, alpha] = pixel.0;
+                Color32::from_rgba_unmultiplied(red, green, blue, alpha)
+            };
+            ([BLURRED_SIDE as usize; 2], blurred.pixels().map(color).collect())
         }
     };
-    let size = [shaped.width() as usize, shaped.height() as usize];
-    Ok((ColorImage::from_rgba_unmultiplied(size, shaped.as_raw()), tone))
-}
-
-/// `picture` tepat seukuran `width` kali `height`. Pengecilan memakai
-/// saringan Lanczos supaya garis dan tulisan di sampul tetap tajam.
-/// Pembesaran memakai Catmull-Rom, yang lebih halus daripada saringan kartu
-/// grafis.
-fn fit(picture: &RgbaImage, width: u32, height: u32) -> RgbaImage {
-    if picture.dimensions() == (width, height) {
-        return picture.clone();
-    }
-    let filter = if width < picture.width() { FilterType::Lanczos3 } else { FilterType::CatmullRom };
-    imageops::resize(picture, width, height, filter)
+    Ok((ColorImage::new(size, pixels), tone))
 }
 
 /// Warna utama gambar (lihat [`palette::main_color`]) dan terangnya.
-fn tone_of(picture: &RgbaImage) -> Tone {
-    let small = imageops::thumbnail(picture, palette::SAMPLE_SIDE, palette::SAMPLE_SIDE);
-    let [red, green, blue] = palette::main_color(small.pixels().map(|pixel| pixel.0));
+fn tone_of(picture: &Picture<'_>) -> Tone {
+    let small = scale::averaged(picture, picture.whole(), palette::SAMPLE_SIDE as usize);
+    let [red, green, blue] = palette::main_color(small.iter().copied());
     let mut lights: Vec<f32> = small
-        .pixels()
+        .iter()
         .map(|pixel| {
-            let [red, green, blue, _] = pixel.0.map(f32::from);
+            let [red, green, blue, _] = pixel.map(f32::from);
             (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
         })
         .collect();
@@ -614,6 +637,11 @@ mod tests {
     use super::*;
 
     const COVER: &str = "https://lh3.googleusercontent.com/sampul=w120-h120-l90-rj";
+
+    fn of(image: &RgbaImage) -> Picture<'_> {
+        let (width, height) = image.dimensions();
+        Picture { pixels: image.as_raw(), channels: 4, width: width as usize, height: height as usize }
+    }
 
     /// Berkas PNG berwarna rata.
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -698,10 +726,11 @@ mod tests {
                 picture.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
             }
         }
-        let small = fit(&picture, 55, 55);
+        let source = of(&picture);
+        let small = scale::resized(&source, source.whole(), [55, 55]);
         // Lanczos membuat perpindahan gelap ke terang hanya selebar beberapa
         // piksel, jauh dari tepinya warnanya tetap pekat.
-        let level = |x: u32| small.get_pixel(x, 27).0[0];
+        let level = |x: usize| small[27 * 55 + x].r();
         assert!(level(20) < 10 && level(35) > 245, "{} {}", level(20), level(35));
         let blurry = (0..55).filter(|&x| (20..236).contains(&level(x))).count();
         assert!(blurry <= 3, "{blurry} piksel abu-abu di perbatasan");
@@ -716,7 +745,7 @@ mod tests {
 
         // Abu-abu menjadi abu-abu kebiruan yang terang.
         let gray = image::RgbaImage::from_pixel(16, 16, image::Rgba([30, 30, 30, 255]));
-        let color = tone_of(&gray).color;
+        let color = tone_of(&of(&gray)).color;
         assert!(color.b() > color.r() && color.b() >= 120, "{color:?}");
 
         // Sedikit warna pekat di atas latar abu-abu tetap terlihat.
@@ -726,16 +755,16 @@ mod tests {
                 picture.put_pixel(x, y, image::Rgba([20, 200, 60, 255]));
             }
         }
-        let color = tone_of(&picture).color;
+        let color = tone_of(&of(&picture)).color;
         assert!(color.g() > color.r() + 60 && color.g() > color.b() + 60, "{color:?}");
     }
 
     #[test]
     fn light_is_measured_on_the_bright_part() {
         let flat = |level: u8| image::RgbaImage::from_pixel(48, 48, image::Rgba([level, level, level, 255]));
-        assert_eq!(tone_of(&flat(0)).light, 0.0);
-        assert_eq!(tone_of(&flat(255)).light, 1.0);
-        assert!((tone_of(&flat(102)).light - 0.4).abs() < 0.01);
+        assert_eq!(tone_of(&of(&flat(0))).light, 0.0);
+        assert_eq!(tone_of(&of(&flat(255))).light, 1.0);
+        assert!((tone_of(&of(&flat(102))).light - 0.4).abs() < 0.01);
         // Separuh putih dan separuh hitam: tulisan di atasnya harus terbaca
         // juga di bagian yang putih.
         let mut halves = flat(0);
@@ -744,7 +773,7 @@ mod tests {
                 halves.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
             }
         }
-        assert_eq!(tone_of(&halves).light, 1.0);
+        assert_eq!(tone_of(&of(&halves)).light, 1.0);
         // Titik terang yang kecil di gambar gelap tidak dihitung.
         let mut dark = flat(20);
         for x in 0..12 {
@@ -752,7 +781,7 @@ mod tests {
                 dark.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
             }
         }
-        assert!(tone_of(&dark).light < 0.1);
+        assert!(tone_of(&of(&dark)).light < 0.1);
     }
 
     #[test]
@@ -899,6 +928,20 @@ mod tests {
         let again = wait_for(&mut images, &url("satu"), 48.0).expect("gambar pertama dibuat ulang").id;
         assert_ne!(again, first);
         assert_eq!(fetched.load(Ordering::Relaxed), 3, "berkasnya tidak diunduh ulang");
+    }
+
+    #[test]
+    fn pictures_are_made_again_after_a_rest() {
+        let ctx = egui::Context::default();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut images = Images::new(&ctx, recording(&asked, Ok(png(300, 300))));
+        wait_for(&mut images, COVER, 100.0).expect("sampul");
+        let color = images.color(COVER);
+        images.rest();
+        assert_eq!(images.usage(), (0, 0));
+        assert!(color.is_some() && images.color(COVER) == color, "warnanya tetap diingat");
+        wait_for(&mut images, COVER, 100.0).expect("sampul lagi");
+        assert_eq!(lock(&asked).len(), 1, "dari berkas yang sudah diunduh");
     }
 
     #[test]

@@ -6,11 +6,16 @@
 //! CPU, dan jumlah bingkai yang digambar di lima keadaan, yaitu beranda yang
 //! diam, beranda selama lagu berjalan, halaman Sedang diputar, layar lirik,
 //! dan jendela yang tersembunyi di baki. Semuanya selesai dalam kira-kira
-//! satu menit. Lagunya lagu pertama di beranda.
+//! satu menit. Lagunya lagu pertama di beranda, dan untuk dua halaman yang
+//! terakhir lagu pertama yang liriknya bertimer. Lirik lain tidak bergerak,
+//! jadi tidak menunjukkan seberapa berat gerakannya.
 //!
 //! ```text
 //! cargo run --release -p bftx-musik-app --example ukur
 //! ```
+//!
+//! Layar komputernya harus menyala. Selama layarnya mati, Windows menahan semua
+//! program dan jendelanya hanya digambar kira-kira dua kali sedetik.
 //!
 //! Memori yang dicetak pertama sama dengan kolom Memory di Task Manager.
 //! Memori kartu grafis dihitung sendiri oleh Windows dan tidak termasuk di
@@ -40,8 +45,9 @@ mod windows_check {
     use bftx_musik_app::store::{Settings, Store};
     use bftx_musik_app::view::{Load, Route};
     use bftx_musik_app::window::{self, Frame, Program};
+    use bftx_musik_core::lyrics::Lyrics;
     use bftx_musik_core::model::{Card, Song};
-    use bftx_musik_core::player::Status;
+    use bftx_musik_core::player::{Snapshot, Status};
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::Graphics::Dxgi::{
@@ -60,6 +66,8 @@ mod windows_check {
     /// Bingkai berturut-turut tanpa gambar yang masih ditunggu sebelum
     /// berandanya dianggap tampil.
     const CALM_FRAMES: u32 = 3;
+    /// Lagu tanpa lirik bertimer yang dilewati paling banyak.
+    const MOST_SKIPPED: usize = 8;
 
     /// Pemakaian proses ini.
     #[derive(Clone, Copy, Default)]
@@ -157,6 +165,7 @@ mod windows_check {
         first_frame: Option<Duration>,
         home_loaded: Option<Duration>,
         clicks: Vec<Event>,
+        skipped: Vec<String>,
         lines: Vec<String>,
         done: bool,
         outcome: Sender<Result<Vec<String>, String>>,
@@ -185,6 +194,29 @@ mod windows_check {
                 modifiers: Modifiers::NONE,
             };
             self.clicks = vec![Event::PointerMoved(pos), press(true), press(false), Event::PointerGone];
+        }
+
+        /// Lirik lagunya bertimer atau tidak. Kosong selama belum dimuat.
+        fn timed(&self, snapshot: &Snapshot) -> Option<bool> {
+            match self.app.lyrics(&snapshot.song.as_ref()?.video_id)? {
+                Load::Loading => None,
+                Load::Ready(Some(found)) => Some(matches!(found.lyrics, Lyrics::Synced(_))),
+                Load::Ready(None) | Load::Failed { .. } => Some(false),
+            }
+        }
+
+        /// Pindah ke lagu berikutnya, sekali untuk tiap lagu.
+        fn skip(&mut self, snapshot: &Snapshot) -> Result<(), String> {
+            let Some(song) = &snapshot.song else { return Ok(()) };
+            if self.skipped.last() == Some(&song.video_id) {
+                return Ok(());
+            }
+            if self.skipped.len() == MOST_SKIPPED {
+                return Err("tidak ada lagu dengan lirik bertimer".to_owned());
+            }
+            self.skipped.push(song.video_id.clone());
+            self.app.player().next();
+            Ok(())
         }
 
         /// Mengukur keadaan `name` selama [`WINDOW`]. Benar kalau selesai.
@@ -280,7 +312,11 @@ mod windows_check {
                     if !there && self.entered.elapsed() > Duration::from_secs(5) {
                         return Err("halaman Sedang diputar tidak terbuka".to_owned());
                     }
-                    if self.measure("Sedang diputar", playing && there) {
+                    let timed = self.timed(&snapshot);
+                    if there && timed == Some(false) {
+                        self.skip(&snapshot)?;
+                    }
+                    if self.measure("Sedang diputar", playing && there && timed == Some(true)) {
                         let (key, modifiers) = (Key::L, Modifiers::COMMAND);
                         self.clicks =
                             vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
@@ -343,6 +379,10 @@ mod windows_check {
             self.app.background()
         }
 
+        fn rest(&mut self) {
+            self.app.rest();
+        }
+
         fn ui(&mut self, ui: &mut egui::Ui) {
             self.frames += 1;
             if self.first_frame.is_none() {
@@ -398,6 +438,7 @@ mod windows_check {
                 first_frame: None,
                 home_loaded: None,
                 clicks: Vec::new(),
+                skipped: Vec::new(),
                 lines: Vec::new(),
                 done: false,
                 outcome,

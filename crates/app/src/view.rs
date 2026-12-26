@@ -392,8 +392,6 @@ pub enum WindowAction {
     Drag,
     /// Mulai mengubah ukuran jendela dari tepi atau sudutnya.
     Resize(ResizeDirection),
-    /// Penuhi layar dengan jendelanya, atau kembalikan seperti semula.
-    Fullscreen(bool),
 }
 
 /// Keadaan tampilan yang bertahan antar bingkai.
@@ -515,6 +513,15 @@ pub(crate) struct Sought {
 }
 
 impl ViewState {
+    /// Melepas yang hanya dibutuhkan untuk menggambar, selama jendelanya tidak
+    /// tampil.
+    pub(crate) fn rest(&mut self) {
+        self.roll = Roll::default();
+        if let Some(stage) = &mut self.stage {
+            stage.rest();
+        }
+    }
+
     fn open_settings(&mut self) {
         self.open_settings_at(self.settings_section);
     }
@@ -590,13 +597,12 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     follow_theme(ui, state, images, content);
     shortcuts(ui, state, content, &mut actions);
     if content.mini {
-        // Layar penuhnya ditinggalkan aplikasi sebelum jendelanya mengecil.
         state.stage = None;
         mini::draw(ui, state, images, content, &mut actions);
         return actions;
     }
     if content.player.song.is_none() {
-        stage::close(state, &mut actions);
+        stage::close(state);
     }
     let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
     if state.stage.is_some() {
@@ -606,7 +612,7 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         ordinary(ui, state, images, content, maximized, &mut actions);
     }
 
-    if !maximized && !stage::is_full(state) {
+    if !maximized {
         resize_edges(ui, window, &mut actions);
     }
     settings::show(ui.ctx(), window, state, images, content, &mut actions);
@@ -618,7 +624,7 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     own::show_dialog(ui.ctx(), state, images, content.playlists, &mut actions);
     // Halaman yang dibuka dari layar lirik tampil di jendela biasa.
     if actions.iter().any(|action| matches!(action, Action::Go(_))) {
-        stage::close(state, &mut actions);
+        stage::close(state);
     }
     notice_pill(ui, state, window, content.notice, content.player.song.is_some());
     actions
@@ -712,22 +718,15 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
     if !content.mini && state.settings.is_none() && state.playlist.is_none() {
         // Esc yang menutup menu tidak ikut menutup layar liriknya.
         let menu = Popup::is_any_open(ui.ctx());
-        let (lyrics, fill, leave) = ui.input_mut(|input| {
+        let (lyrics, leave) = ui.input_mut(|input| {
             let lyrics = pressed_once(input, Modifiers::COMMAND, Key::L);
-            let fill = pressed_once(input, Modifiers::NONE, Key::F11);
             let leave = state.stage.is_some() && !menu && pressed_once(input, Modifiers::NONE, Key::Escape);
-            (lyrics, fill, leave)
+            (lyrics, leave)
         });
-        if content.player.song.is_some() {
-            if lyrics {
-                stage::toggle(state, ui, actions);
-            }
-            if fill {
-                stage::toggle_full(state, ui, actions);
-            }
-        }
-        if leave {
-            stage::leave(state, actions);
+        if lyrics && content.player.song.is_some() {
+            stage::toggle(state, ui);
+        } else if leave {
+            stage::close(state);
         }
         if state.stage.is_none() && ui.input_mut(|input| pressed_once(input, Modifiers::COMMAND, Key::B)) {
             actions.push(Action::Set(Setting::SideOpen(!content.settings.side_open)));
@@ -741,7 +740,7 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
             (back, forward, find, input.consume_key(Modifiers::COMMAND, Key::Comma))
         });
         if back && state.stage.is_some() {
-            stage::close(state, actions);
+            stage::close(state);
         } else if back && content.can_go_back {
             actions.push(Action::Back);
         }
@@ -749,7 +748,7 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
             actions.push(Action::Forward);
         }
         if find {
-            stage::close(state, actions);
+            stage::close(state);
             state.focus_search = true;
         }
         if settings {

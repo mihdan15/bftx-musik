@@ -1,17 +1,13 @@
 //! Layar lirik: seluruh jendela berisi sampul besar dan lirik yang mengikuti
-//! lagu, di atas latar dari warna sampulnya. Jendelanya bisa memenuhi layar.
-//!
-//! Gerak barisnya ada di [`crate::roll`]. Selama layarnya penuh dan
-//! tetikusnya diam, yang tersisa hanya sampul dan liriknya.
-
-use std::time::Duration;
+//! lagu, di atas latar dari warna sampulnya. Gerak barisnya ada di
+//! [`crate::roll`].
 
 use bftx_musik_core::lyrics::{Found, Lyrics};
 use bftx_musik_core::model::Song;
 use bftx_musik_core::player::Status;
 use egui::{
-    Align, Color32, CursorIcon, Event, Id, Layout, Painter, PointerButton, Popup, Rangef, Rect, RichText, Role, Sense,
-    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Color32, Id, Layout, Painter, PointerButton, Popup, Rect, RichText, Role, Sense, Ui, UiBuilder, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 
 use crate::images::Images;
@@ -32,12 +28,6 @@ const ARRIVAL: f64 = 0.35;
 /// Lama sampul berpindah antara samping lirik dan tengah layar.
 const GLIDE: f32 = 0.35;
 
-/// Detik tanpa tetikus dan papan ketik sebelum kendalinya menghilang di layar
-/// penuh, lalu lama menghilang dan muncul laginya.
-const IDLE: f64 = 3.0;
-const HIDING: f32 = 0.5;
-const SHOWING: f32 = 0.16;
-
 /// Tinggi baris keterangan di atas bilah pemutar.
 const FOOTER: f32 = 44.0;
 /// Terang bagian latar yang paling terang, supaya tulisan di atasnya terbaca.
@@ -49,81 +39,27 @@ const OTHER_VERSION: &str = "Waktu lirik ini dibuat untuk versi lagu yang lebih 
 pub(crate) struct Stage {
     /// Kapan dibuka.
     since: f64,
-    /// Jendelanya diminta memenuhi layar.
-    full: bool,
-    /// Dibuka langsung sebagai layar penuh, jadi meninggalkan layar penuh
-    /// sekaligus menutupnya.
-    passing: bool,
-    /// Terakhir kali tetikus atau papan ketik dipakai.
-    touched: f64,
     /// Lagu yang tampil dan kapan ia mulai tampil.
     song: Option<(String, f64)>,
     backdrop: Backdrop,
     roll: Roll,
 }
 
-/// Yang diminta dari layar liriknya sendiri pada satu bingkai.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Wish {
-    Stay,
-    Close,
-    /// Penuhi layar, atau tinggalkan layar penuh.
-    Fill,
-}
-
-/// Benar kalau layar lirik sedang memenuhi layar.
-pub(crate) fn is_full(state: &ViewState) -> bool {
-    state.stage.as_ref().is_some_and(|stage| stage.full)
-}
-
-/// Membuka atau menutup layar lirik.
-pub(crate) fn toggle(state: &mut ViewState, ui: &Ui, actions: &mut Vec<Action>) {
+/// Membesarkan liriknya sampai mengisi jendela, atau mengecilkannya lagi.
+pub(crate) fn toggle(state: &mut ViewState, ui: &Ui) {
     if state.stage.is_some() {
-        close(state, actions);
+        close(state);
     } else {
-        state.stage = Some(Stage::opened(gerak::now(ui), false));
+        state.stage = Some(Stage::opened(gerak::now(ui)));
     }
     ui.ctx().request_repaint();
-}
-
-/// Memenuhi layar dengan layar lirik, atau meninggalkan layar penuh. Layar
-/// liriknya dibuka dulu kalau belum terbuka.
-pub(crate) fn toggle_full(state: &mut ViewState, ui: &Ui, actions: &mut Vec<Action>) {
-    if is_full(state) {
-        leave(state, actions);
-    } else {
-        let now = gerak::now(ui);
-        match &mut state.stage {
-            Some(stage) => {
-                stage.full = true;
-                stage.touched = now;
-            }
-            None => state.stage = Some(Stage::opened(now, true)),
-        }
-        actions.push(Action::Window(WindowAction::Fullscreen(true)));
-    }
-    ui.ctx().request_repaint();
-}
-
-/// Mundur satu langkah: dari layar penuh ke jendela biasa, atau menutup layar
-/// liriknya.
-pub(crate) fn leave(state: &mut ViewState, actions: &mut Vec<Action>) {
-    match &mut state.stage {
-        Some(stage) if stage.full && !stage.passing => {
-            stage.full = false;
-            actions.push(Action::Window(WindowAction::Fullscreen(false)));
-        }
-        _ => close(state, actions),
-    }
 }
 
 /// Menutup layar lirik kalau terbuka. Halaman di belakangnya memudar masuk.
-pub(crate) fn close(state: &mut ViewState, actions: &mut Vec<Action>) {
-    let Some(stage) = state.stage.take() else { return };
-    if stage.full {
-        actions.push(Action::Window(WindowAction::Fullscreen(false)));
+pub(crate) fn close(state: &mut ViewState) {
+    if state.stage.take().is_some() {
+        state.page_shown = None;
     }
-    state.page_shown = None;
 }
 
 /// Menggambar layar lirik di seluruh jendela.
@@ -135,12 +71,11 @@ pub(crate) fn draw(
     actions: &mut Vec<Action>,
 ) {
     let (Some(mut stage), Some(song)) = (state.stage.take(), &content.player.song) else { return };
-    let wish = stage.show(ui, state, images, content, song, actions);
+    let shrink = stage.show(ui, state, images, content, song, actions);
     state.stage = Some(stage);
-    match wish {
-        Wish::Stay => {}
-        Wish::Close => close(state, actions),
-        Wish::Fill => toggle_full(state, ui, actions),
+    if shrink {
+        close(state);
+        ui.ctx().request_repaint();
     }
 }
 
@@ -187,18 +122,16 @@ impl Places {
 }
 
 impl Stage {
-    fn opened(now: f64, full: bool) -> Stage {
-        Stage {
-            since: now,
-            full,
-            passing: full,
-            touched: now,
-            song: None,
-            backdrop: Backdrop::default(),
-            roll: Roll::default(),
-        }
+    fn opened(now: f64) -> Stage {
+        Stage { since: now, song: None, backdrop: Backdrop::default(), roll: Roll::default() }
     }
 
+    /// Melepas gambar barisnya, selama jendelanya tidak tampil.
+    pub fn rest(&mut self) {
+        self.roll = Roll::default();
+    }
+
+    /// Menggambar satu bingkai. Benar kalau diminta dikecilkan lagi.
     fn show(
         &mut self,
         ui: &mut Ui,
@@ -207,11 +140,9 @@ impl Stage {
         content: &Content<'_>,
         song: &Song,
         actions: &mut Vec<Action>,
-    ) -> Wish {
+    ) -> bool {
         let window = ui.max_rect();
         let places = Places::of(window, content.settings.lyrics_size.points());
-        let mut wish = Wish::Stay;
-
         let blurred = content.settings.blurred_backdrop;
         let _inks = blurred.then(theme::over_cover);
         if blurred {
@@ -219,14 +150,6 @@ impl Stage {
         } else {
             ui.painter().rect_filled(window, 0, theme::panel());
         }
-        // Di bawah semua kendali: klik dua kali di bidang kosongnya.
-        if ui.interact(window, Id::unique("bidang-lirik"), Sense::CLICK).double_clicked() {
-            wish = Wish::Fill;
-        }
-
-        let busy = state.settings.is_some() || state.playlist.is_some() || Popup::is_any_open(ui.ctx());
-        let playing = content.player.status == Status::Playing;
-        let (controls, hidden) = self.controls(ui, &places, busy, playing);
 
         let opened = gerak::progress(ui.ctx(), self.since, OPENING);
         let rise = vec2(0.0, (1.0 - opened) * RISE);
@@ -249,19 +172,16 @@ impl Stage {
             let timed = matches!(found.lyrics, Lyrics::Synced(_));
             let points = if timed { places.points } else { (places.points * 0.72).round() };
             let below = Extras { points, ..Extras::of(&mut cx, song, found, content) };
-            // Selama kendalinya menghilang, liriknya boleh sampai ke tepi.
+            let busy = state.settings.is_some() || state.playlist.is_some() || Popup::is_any_open(ui.ctx());
             // Barisnya naik ke tempatnya sendiri, jadi bidangnya diam.
-            let area = places.lane;
-            let edge = |shown: f32, all: f32| shown + (all - shown) * (1.0 - controls);
             let lane = Lane {
                 song,
                 lyrics: &found.lyrics,
                 extras: &below,
                 clock: Clock::read(state, player, song),
-                area,
-                reach: Rangef::new(edge(area.top(), window.top() + 16.0), edge(area.bottom(), window.bottom() - 16.0)),
-                playing,
-                pointing: !hidden && !busy,
+                area: places.lane,
+                playing: player.status == Status::Playing,
+                pointing: !busy,
             };
             self.roll.show(&mut inside, cx.actions, &lane);
             extras = Some((found, below));
@@ -272,56 +192,18 @@ impl Stage {
             searching(&mut inside, places.lane.translate(rise));
         }
 
-        if controls > 0.0 {
-            inside.multiply_opacity(controls);
-            match self.header(&mut inside, &mut cx, content, places.header) {
-                Wish::Stay => {}
-                asked => wish = asked,
+        let shrink = header(&mut inside, &mut cx, content, places.header);
+        match (&extras, missing) {
+            (Some((found, extras)), _) => footer(&mut inside, state, &mut cx, song, found, extras, places.footer),
+            (None, Some(lyrics)) => {
+                let start = places.cover.left() + aside.x;
+                absent(&mut inside, cx.actions, lyrics, places.footer, start);
             }
-            match (&extras, missing) {
-                (Some((found, extras)), _) => footer(&mut inside, state, &mut cx, song, found, extras, places.footer),
-                (None, Some(lyrics)) => {
-                    let start = places.cover.left() + aside.x;
-                    absent(&mut inside, cx.actions, lyrics, places.footer, start);
-                }
-                (None, None) => {}
-            }
-            let mut bar = inside.new_child(UiBuilder::new().max_rect(places.bar));
-            view::player_bar(&mut bar, state, cx.images, content, true, cx.actions);
+            (None, None) => {}
         }
-        if hidden {
-            ui.ctx().set_cursor_icon(CursorIcon::None);
-        }
-        wish
-    }
-
-    /// Seberapa tampak kendalinya, dari 0 sampai 1, dan benar-tidaknya sedang
-    /// disembunyikan. Kendalinya hanya disembunyikan di layar penuh, selama
-    /// lagunya berjalan dan tidak ada yang sedang dipakai. `busy` benar
-    /// selama ada menu atau dialog yang terbuka.
-    fn controls(&mut self, ui: &Ui, places: &Places, busy: bool, playing: bool) -> (f32, bool) {
-        let now = gerak::now(ui);
-        let (used, pointer) = ui.input(|input| {
-            let pressed =
-                |event: &Event| matches!(event, Event::Key { .. } | Event::PointerButton { .. } | Event::Touch { .. });
-            let moved = input.pointer.delta() != Vec2::ZERO || input.smooth_scroll_delta() != Vec2::ZERO;
-            let used = moved || input.pointer.any_down() || input.events.iter().any(pressed);
-            (used, input.pointer.hover_pos())
-        });
-        if used {
-            self.touched = now;
-        }
-        let near = pointer.is_some_and(|at| at.y < places.header.bottom() || at.y > places.footer.top());
-        let focused = ui.memory(|memory| memory.focused().is_some());
-        let left = self.touched + IDLE - now;
-        let may_hide = self.full && playing && !busy && !near && !focused;
-        let hidden = may_hide && left <= 0.0;
-        if may_hide && !hidden {
-            ui.ctx().request_repaint_after(Duration::from_secs_f64(left));
-        }
-        let id = Id::unique(("kendali-lirik", self.since.to_bits()));
-        let shown = ui.ctx().animate_bool_with_time(id, !hidden, if hidden { HIDING } else { SHOWING });
-        (shown, hidden)
+        let mut bar = inside.new_child(UiBuilder::new().max_rect(places.bar));
+        view::player_bar(&mut bar, state, cx.images, content, true, cx.actions);
+        shrink
     }
 
     /// Sampul, judul, dan penyanyi. Lagu yang berganti memudar masuk. `at`
@@ -355,39 +237,25 @@ impl Stage {
         let font = theme::semibold((places.title * 0.58).clamp(15.0, 18.0));
         parts::artist_links(&mut lines, actions, song, font, theme::strong().gamma_multiply(0.8));
     }
+}
 
-    /// Baris atas: tombol tutup di kiri; sakelar terjemahan, layar penuh, dan
-    /// tombol jendela di kanan. Bidang kosongnya menggeser jendela.
-    fn header(&self, ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>, rect: Rect) -> Wish {
-        let mut wish = Wish::Stay;
-        let mut right = rect.right() - 18.0;
-        if !self.full {
-            let grip = ui.interact(rect, Id::unique("pegangan-lirik"), Sense::CLICK | Sense::DRAG);
-            if grip.double_clicked() {
-                cx.actions.push(Action::Window(WindowAction::ToggleMaximize));
-            } else if grip.drag_started_by(PointerButton::Primary) {
-                cx.actions.push(Action::Window(WindowAction::Drag));
-            }
-            let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
-            right = view::window_buttons(ui, rect, maximized, cx.actions) - 10.0;
-        }
-        let button = |left: f32| Rect::from_min_size(pos2(left, rect.center().y - 18.0), Vec2::splat(36.0));
-        let id = |salt: &str| Id::unique(("layar-lirik", salt));
-        let look = ButtonLook::Soft;
-        let shut = button(rect.left() + 18.0);
-        if widgets::icon_button(ui, shut, id("tutup"), Icon::Down, "Tutup layar lirik", look, true).clicked() {
-            wish = Wish::Close;
-        }
-        let (icon, label) =
-            if self.full { (Icon::Unfill, "Keluar dari layar penuh") } else { (Icon::Fill, "Layar penuh") };
-        let fill = button(right - 36.0);
-        if widgets::icon_button(ui, fill, id("penuh"), icon, label, look, true).clicked() {
-            wish = Wish::Fill;
-        }
-        let row = rect.with_min_x(shut.right()).with_max_x(fill.left() - 12.0);
-        playing::lyrics_switches(ui, cx, content, row, row.left(), row.bottom());
-        wish
+/// Baris atas: sakelar terjemahan, tombol untuk mengecilkan liriknya, dan
+/// tombol jendela, semuanya di kanan. Bidang kosongnya menggeser jendela.
+/// Benar kalau liriknya diminta dikecilkan.
+fn header(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>, rect: Rect) -> bool {
+    let grip = ui.interact(rect, Id::unique("pegangan-lirik"), Sense::CLICK | Sense::DRAG);
+    if grip.double_clicked() {
+        cx.actions.push(Action::Window(WindowAction::ToggleMaximize));
+    } else if grip.drag_started_by(PointerButton::Primary) {
+        cx.actions.push(Action::Window(WindowAction::Drag));
     }
+    let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+    let right = view::window_buttons(ui, rect, maximized, cx.actions) - 10.0;
+    let shrink = Rect::from_min_size(pos2(right - 36.0, rect.center().y - 18.0), Vec2::splat(36.0));
+    let row = rect.with_max_x(shrink.left() - 12.0);
+    playing::lyrics_switches(ui, cx, content, row, row.left(), row.bottom());
+    let id = Id::unique(("layar-lirik", "kecilkan"));
+    widgets::icon_button(ui, shrink, id, Icon::Unfill, "Kecilkan lirik", ButtonLook::Soft, true).clicked()
 }
 
 /// Tanda liriknya masih dicari, di tempat baris pertamanya nanti.
