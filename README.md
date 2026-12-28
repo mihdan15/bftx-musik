@@ -2,7 +2,7 @@
 
 Pemutar YouTube Music untuk Windows dan Android, ditulis dengan Rust dan Kotlin. Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka playlist, album, penyanyi yang diikuti, dan riwayat YouTube Music sendiri.
 
-Versi terbaru: 0.7.0, 26 Desember 2026.
+Versi terbaru: 0.8.0, 28 Desember 2026.
 
 ## Unduh
 
@@ -10,16 +10,16 @@ Unduh di [musik.bftx.site](https://musik.bftx.site) atau di halaman [Releases](h
 
 Windows 10 dan 11 64-bit:
 
-- `bftx-musik-0.7.0-windows-x64-installer.exe`: dipasang tanpa izin administrator, dengan pintasan di menu Start dan desktop, dan bisa dihapus lewat Pengaturan Windows. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
-- `bftx-musik-0.7.0-windows-x64-portabel.zip`: ekstrak, lalu jalankan `bftx-musik.exe`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-musik-0.8.0-windows-x64-installer.exe`: dipasang tanpa izin administrator, dengan pintasan di menu Start dan desktop, dan bisa dihapus lewat Pengaturan Windows. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Musik`.
+- `bftx-musik-0.8.0-windows-x64-portabel.zip`: ekstrak, lalu jalankan `bftx-musik.exe`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Kalau sebelumnya memakai ZIP biasa, pasang installernya. Folder datanya sama, jadi koleksinya tetap ada.
 
 Android 8.0 ke atas, pilih satu sesuai prosesor HP:
 
-- `bftx-musik-0.7.0-android-arm64.apk`: hampir semua HP.
-- `bftx-musik-0.7.0-android-armv7.apk`: HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.
-- `bftx-musik-0.7.0-android-x86_64.apk`: emulator dan sebagian Chromebook.
+- `bftx-musik-0.8.0-android-arm64.apk`: hampir semua HP.
+- `bftx-musik-0.8.0-android-armv7.apk`: HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.
+- `bftx-musik-0.8.0-android-x86_64.apk`: emulator dan sebagian Chromebook.
 
 Aplikasi Windows tidak butuh Visual C++ Redistributable. Installer dan exe-nya belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Musik di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. APK dipasang dari luar Play Store, jadi Android meminta izin untuk sumber itu. Pembaruan bisa dipasang di atas versi lama tanpa kehilangan koleksi. `SHA256SUMS.txt` berisi sidik SHA-256 semua berkas rilis.
 
