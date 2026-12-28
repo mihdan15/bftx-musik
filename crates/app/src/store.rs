@@ -167,6 +167,9 @@ pub struct Settings {
     pub update_checked: Option<u64>,
     /// Versi terbaru yang terakhir ditemukan.
     pub update_found: Option<String>,
+    /// Versi yang terakhir dibuka, supaya yang baru diceritakan sekali sesudah
+    /// diperbarui. Versi sebelum 0.8.0 belum mencatatnya.
+    pub seen_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -202,6 +205,7 @@ impl Default for Settings {
             check_updates: true,
             update_checked: None,
             update_found: None,
+            seen_version: None,
         }
     }
 }
@@ -434,6 +438,12 @@ impl Store {
 
     pub fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
+    }
+
+    /// Foldernya sudah pernah dipakai aplikasi ini.
+    pub fn was_used(&self) -> bool {
+        let Some(folder) = &self.folder else { return false };
+        [SETTINGS, LIBRARY, SESSION].iter().any(|name| folder.join(name).is_file())
     }
 
     pub fn load_settings(&self) -> Settings {
@@ -670,6 +680,7 @@ mod tests {
             check_updates: false,
             update_checked: Some(1_797_900_000),
             update_found: Some("9.9.9".to_owned()),
+            seen_version: Some("0.8.0".to_owned()),
         };
         assert_eq!(settings.applied_gains(), equalizer::PRESETS[1].1);
         assert_eq!(Settings { equalizer: false, ..settings.clone() }.applied_gains(), equalizer::FLAT);

@@ -8,10 +8,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import site.bftx.musik.data.Change
 import site.bftx.musik.data.HomeMusic
 import site.bftx.musik.data.Json
 import site.bftx.musik.data.LyricsSize
 import site.bftx.musik.data.Mood
+import site.bftx.musik.data.News
 import site.bftx.musik.data.PaletJson
 import site.bftx.musik.data.Settings
 import site.bftx.musik.data.Store
@@ -45,6 +47,7 @@ class TampilanTest {
             checkUpdates = false,
             updateChecked = 1_800_000_000,
             updateFound = "9.9.9",
+            seenVersion = "0.8.0",
         )
         assertEquals(settings, Store.settings(JSONObject(Store.settingsJson(settings).toString())))
         assertEquals(Settings(), Store.settings(JSONObject(Store.settingsJson(Settings()).toString())))
@@ -135,6 +138,14 @@ class TampilanTest {
         )
         assertEquals(listOf(mood), explore.moods)
         assertTrue(explore.shelves.isEmpty())
+    }
+
+    @Test
+    fun newsIsRead() {
+        val told = Json.news(
+            JSONArray("""[{"version": "0.8.0", "changes": [{"mark": "offline", "title": "Karangan", "text": "Keterangan."}]}, {"version": "0.7.5", "changes": []}]"""),
+        )
+        assertEquals(listOf(News("0.8.0", listOf(Change("offline", "Karangan", "Keterangan."))), News("0.7.5", emptyList())), told)
     }
 
     @Test

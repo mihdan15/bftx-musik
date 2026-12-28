@@ -96,6 +96,19 @@ object Repo {
     /** Benar kalau [version] lebih baru daripada aplikasi ini. */
     fun isNewer(version: String): Boolean = engineCall("newer", JSONObject().put("version", version)) == true
 
+    /** Yang baru sejak versi [since] sampai versi ini, yang terbaru lebih dulu. Tanpa [since], semuanya. */
+    fun news(since: String?): List<News> = Json.news(array(engineCall("news", JSONObject().put("since", since ?: JSONObject.NULL))))
+
+    /**
+     * Yang baru sejak versi [seen] yang terakhir dibuka. Null kalau versi ini sudah pernah dibuka, atau HP ini
+     * pernah memakai versi yang lebih baru. Pemasangan baru ([fresh]) tidak diceritakan apa-apa.
+     */
+    fun untold(seen: String?, fresh: Boolean): List<News>? = when {
+        seen == null -> if (fresh) emptyList() else news(null)
+        seen == catalog.version || isNewer(seen) -> null
+        else -> news(seen)
+    }
+
     /** Pilihan dan angka tetap dari mesin. */
     val catalog: Catalog by lazy { Json.catalog(obj(engineCall("catalog"))) }
 

@@ -36,6 +36,7 @@ import site.bftx.musik.data.Link
 import site.bftx.musik.data.Lyrics
 import site.bftx.musik.data.Mood
 import site.bftx.musik.data.Named
+import site.bftx.musik.data.News
 import site.bftx.musik.data.OFFLINE_LIMIT
 import site.bftx.musik.data.Page
 import site.bftx.musik.data.Repo
@@ -221,6 +222,10 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
     var account by mutableStateOf<AccountUi>(AccountUi.SignedOut)
         private set
 
+    /** Yang baru di versi-versi yang baru dipasang, selama dialognya terbuka. */
+    var news by mutableStateOf<List<News>?>(null)
+        private set
+
     /** Dialog playlist yang sedang terbuka. */
     var asking by mutableStateOf<Ask?>(null)
         private set
@@ -273,6 +278,7 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
                 if (thumb != null) coverColors.of(thumb)?.let { coverColor = it }
             }
         }
+        viewModelScope.launch { tellNews() }
         // Versi baru yang sudah pernah ditemukan langsung diberitahukan lagi.
         val settings = store.settings.value
         val found = settings.updateFound
@@ -668,6 +674,26 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
     }
 
     // Versi baru.
+
+    /**
+     * Mencatat versi ini sebagai versi yang terakhir dibuka. Sesudah aplikasinya diperbarui, yang baru
+     * ditampilkan sekali. Pemasangan baru tidak diceritakan apa-apa.
+     */
+    private suspend fun tellNews() {
+        val seen = store.settings.value.seenVersion
+        val untold = withContext(Dispatchers.IO) { runCatching { Repo.untold(seen, store.isNew) }.getOrNull() } ?: return
+        store.update { it.copy(seenVersion = Repo.catalog.version) }
+        news = untold.ifEmpty { null }
+    }
+
+    /** Menampilkan yang baru di versi ini. */
+    fun showNews() {
+        news = runCatching { Repo.news(null).take(1) }.getOrNull()?.ifEmpty { null }
+    }
+
+    fun closeNews() {
+        news = null
+    }
 
     /** Mencari versi baru di GitHub kalau terakhir dicari lebih dari sehari yang lalu. */
     fun checkUpdateIfDue() {

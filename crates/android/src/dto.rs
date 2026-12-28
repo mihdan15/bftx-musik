@@ -19,6 +19,7 @@
 //!   Bacaan Latin hanya daftar barisnya.
 //! - Suasana: `{"title", "params", "color"}`
 //! - Jelajahi: `{"moods": [suasana], "shelves": [rak]}`
+//! - Yang baru: `[{"version", "changes": [{"mark", "title", "text"}]}]`
 //! - Warna: satu bilangan `0xAARRGGBB`.
 //! - Tema: semua warna [`Palette`], ditambah `picture` untuk isi di atas
 //!   gambar, atau null kalau warnanya sama saja.
@@ -30,6 +31,7 @@ use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
 use bftx_musik_core::model::{
     Account, AccountLibrary, Card, Explore, Link, Mood, Named, Page, Resolved, Shelf, Song, Target, is_video_id,
 };
+use bftx_musik_core::news::News;
 use bftx_musik_core::offline::Key;
 use bftx_musik_core::palette::{self, ACCENTS, Palette, Rgb, THEMES};
 use bftx_musik_core::translate::{self, LANGUAGES, Translation};
@@ -332,6 +334,17 @@ pub fn pairs(value: &Value) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
+/// Yang baru di tiap versi.
+pub fn news(list: &[News]) -> Value {
+    let versions = list.iter().map(|news| {
+        let changes = news.changes.iter();
+        let changes =
+            changes.map(|change| json!({ "mark": change.mark.key(), "title": change.title, "text": change.text }));
+        json!({ "version": news.version, "changes": changes.collect::<Vec<_>>() })
+    });
+    json!(versions.collect::<Vec<_>>())
+}
+
 /// Kunci lagu offline di isian `key`, ditulis sebagai 64 angka heksadesimal.
 pub fn key_from(value: &Value) -> Option<Key> {
     let text = value.get("key")?.as_str()?;
@@ -447,6 +460,16 @@ mod tests {
         let pixels = pixels_from(&json!({ "pixels": [0xFF01_0203_u32, 0x0004_0506_u32] }));
         assert_eq!(pixels, Some(vec![[1, 2, 3, 0xFF], [4, 5, 6, 0]]));
         assert_eq!(pixels_from(&json!({ "pixels": [1, "x"] })), None);
+    }
+
+    #[test]
+    fn news_keeps_its_marks() {
+        use bftx_musik_core::news::{Platform, since};
+        let told = news(&since(None, "0.8.0", Platform::Android));
+        assert_eq!(told[0]["version"], "0.8.0");
+        assert_eq!(told[0]["changes"][0]["mark"], "offline");
+        assert_eq!(told[0]["changes"][0]["title"], "Simpan offline");
+        assert_eq!(told[0]["changes"][1]["mark"], "queue");
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::pages::{CHECKING, SESSION_EXPIRED, SIGNING_IN};
 use crate::store::{LyricsSize, MiniLook};
 use crate::view::{AccountState, Action, Content, Setting, UpdateState, ViewState};
 use crate::widgets::{self, ButtonLook, ChipState, ChoiceLook, CoverShape, Fader, Icon, PillLook};
-use crate::{gerak, paint, parts, theme};
+use crate::{gerak, news, paint, parts, theme};
 
 /// Alamat kode sumber aplikasi.
 const REPOSITORY: &str = "https://github.com/mihdan15/bftx-musik";
@@ -57,6 +57,7 @@ const PLAY_HISTORY: &str = "Riwayat putar";
 const SEARCH_HISTORY: &str = "Riwayat pencarian";
 const CHECK_UPDATES: &str = "Beri tahu kalau ada versi baru";
 const VERSION: &str = "Versi";
+const NEWS: &str = "Yang baru di versi ini";
 const SOURCE: &str = "Kode sumber dan lisensi";
 
 /// Satu bagian Pengaturan.
@@ -120,7 +121,7 @@ impl Section {
 
 /// Yang bisa dicari: bagiannya, judul barisnya, dan kata lain yang mungkin
 /// diketik orang untuk mencarinya.
-const ENTRIES: [(Section, &str, &str); 27] = [
+const ENTRIES: [(Section, &str, &str); 28] = [
     (Section::Playback, AUTOPLAY, "autoplay radio otomatis lanjut"),
     (Section::Playback, NORMALIZE, "normalisasi volume nyaring loudness"),
     (Section::Equalizer, EQUALIZER, "eq nada suara"),
@@ -146,6 +147,7 @@ const ENTRIES: [(Section, &str, &str); 27] = [
     (Section::Data, SEARCH_HISTORY, "hapus cari"),
     (Section::Keys, "Tombol papan ketik", "keyboard shortcut spasi"),
     (Section::About, VERSION, "update pembaruan unduh"),
+    (Section::About, NEWS, "perubahan fitur pembaruan update"),
     (Section::About, CHECK_UPDATES, "update pembaruan pemberitahuan"),
     (Section::About, SOURCE, "github gpl situs"),
 ];
@@ -1190,6 +1192,12 @@ fn about(ui: &mut Ui, dialog: &mut Dialog, content: &Content<'_>, actions: &mut 
         }
     }
     dialog.mark(ui, VERSION, row);
+    if let Some(news) = news::latest() {
+        let titles: Vec<&str> = news.changes.iter().map(|change| change.title).collect();
+        if button_row(ui, dialog, NEWS, &titles.join(", "), "Lihat", "Lihat yang baru di versi ini") {
+            actions.push(Action::ShowNews);
+        }
+    }
 
     let settings = content.settings;
     let detail = "Sekali sehari aplikasi melihat nomor versi terbaru di GitHub.";

@@ -107,7 +107,7 @@ fun AppRoot(vm: AppVm) {
         else -> Layer.MAIN
     }
     val settingsOpen = vm.screen is Screen.Settings
-    val asking = vm.asking != null
+    val asking = vm.asking != null || vm.news != null
 
     // Letak gulungan tiap halaman diingat sampai halamannya keluar dari tumpukan.
     val kept = rememberSaveableStateHolder()
@@ -191,6 +191,7 @@ fun AppRoot(vm: AppVm) {
         }
         SettingsLayer(vm)
         PlaylistLayer(vm)
+        NewsLayer(vm)
 
         // Keterangan singkat: di atas pemutar kecil, atau di bawah bilah atas halaman Sedang diputar.
         // Teks terakhirnya diingat supaya keterangan bisa memudar keluar.

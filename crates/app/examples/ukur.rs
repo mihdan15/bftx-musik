@@ -443,6 +443,7 @@ mod windows_check {
         let words: Vec<String> = std::env::args().skip(1).collect();
         let said = |word: &str| words.iter().any(|said| said == word);
         let settings = Settings {
+            seen_version: Some("999.0.0".to_owned()),
             volume: 0.0,
             tray_hint_shown: true,
             check_updates: false,

@@ -93,6 +93,11 @@ data class Settings(
     val updateChecked: Long = 0,
     /** Versi terbaru yang terakhir ditemukan. */
     val updateFound: String? = null,
+    /**
+     * Versi yang terakhir dibuka, supaya yang baru diceritakan sekali sesudah diperbarui. Versi sebelum 0.8.0
+     * belum mencatatnya.
+     */
+    val seenVersion: String? = null,
 ) {
     /** Penguatan [bands] pita yang dikirim ke pemutar: nol semua kalau equalizernya mati. */
     fun appliedGains(bands: Int): FloatArray =
@@ -110,6 +115,9 @@ class Store(private val folder: File) {
 
     /** Penulisan pengaturan yang masih menunggu. */
     private var settingsWrite: ScheduledFuture<*>? = null
+
+    /** Aplikasinya baru dipasang: belum ada yang pernah disimpan. */
+    val isNew: Boolean = listOf(LIBRARY, PLAYLISTS, SETTINGS, SESSION).none { File(folder, it).exists() }
 
     private val _library = MutableStateFlow(readLibrary())
     val library: StateFlow<LocalLibrary> = _library
@@ -267,6 +275,7 @@ class Store(private val folder: File) {
             .put("checkUpdates", s.checkUpdates)
             .put("updateChecked", s.updateChecked)
             .put("updateFound", s.updateFound ?: JSONObject.NULL)
+            .put("seenVersion", s.seenVersion ?: JSONObject.NULL)
 
         /** Isian yang tidak ada, misalnya dari versi lama, memakai nilai bawaan. */
         fun settings(o: JSONObject): Settings {
@@ -287,6 +296,7 @@ class Store(private val folder: File) {
                 checkUpdates = o.optBoolean("checkUpdates", usual.checkUpdates),
                 updateChecked = o.optLong("updateChecked", usual.updateChecked),
                 updateFound = Json.str(o, "updateFound"),
+                seenVersion = Json.str(o, "seenVersion"),
             )
         }
 

@@ -26,6 +26,7 @@ pub mod login;
 pub mod logo;
 pub mod media;
 mod mini;
+pub mod news;
 pub mod offline;
 mod own;
 mod pages;
@@ -702,7 +703,8 @@ impl App {
             for_covers.picture(url, |url| for_images.fetch_image(url).map_err(|err| err.to_string()))
         });
         let (for_arrivals, arrivals) = mpsc::channel();
-        let settings = store.load_settings();
+        let used = store.was_used();
+        let mut settings = store.load_settings();
         let library = store.load_library();
         let playlists = store.load_playlists();
         // Temanya sudah terpasang sebelum jendelanya digambar pertama kali.
@@ -738,17 +740,25 @@ impl App {
             _ => UpdateState::Unknown,
         };
         let update_due = Instant::now() + until_update_check(settings.update_checked, unix_now());
+        // Yang baru diceritakan sekali sesudah aplikasinya diperbarui.
+        let seen = settings.seen_version.as_deref();
+        let mut view = ViewState::default();
+        view.tell(news::untold(seen, used, update::RUNNING));
+        let first_time = seen.is_none_or(|seen| update::is_newer(update::RUNNING, seen));
+        if first_time {
+            settings.seen_version = Some(update::RUNNING.to_owned());
+        }
         let mut app = App {
             engine,
             player,
             images: Images::new(ctx, fetch),
-            view: ViewState::default(),
+            view,
             route: Route::Home,
             history: Vec::new(),
             forward: Vec::new(),
             store,
             settings,
-            settings_changed: None,
+            settings_changed: first_time.then(Instant::now),
             library,
             playlists,
             offline,
@@ -1448,7 +1458,7 @@ impl App {
                 self.save_library();
             }
             // Dialognya milik tampilan, dan diambil di sana.
-            Action::AskPlaylist(_) => {}
+            Action::AskPlaylist(_) | Action::ShowNews => {}
             Action::CreatePlaylist { name, songs } => {
                 let Some(id) = self.playlists.create(&name, &songs) else { return };
                 let saved = self.save_playlists();
@@ -2913,6 +2923,34 @@ mod tests {
         assert!(later.sent().is_empty());
         assert_eq!(cover_of(&later.app.library, &video), Some(COVER));
         assert_eq!(cover_of(&later.app.library, &Snapshot::default()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_version_is_noted_so_its_news_is_told_once() {
+        let mut desk = Desk::new("yang-baru");
+        assert!(desk.app.view.news.is_none(), "baru dipasang");
+        assert_eq!(desk.app.settings.seen_version.as_deref(), Some(update::RUNNING));
+        desk.app.save_all();
+        let again = Desk::reopened(desk.store.clone());
+        assert!(again.app.view.news.is_none() && again.app.settings_changed.is_none());
+
+        // Pengaturan dari versi yang belum mencatatnya, seperti sesudah
+        // diperbarui.
+        desk.store.save_settings(&Settings { volume: 0.3, ..Settings::default() }).unwrap();
+        let mut updated = Desk::reopened(desk.store.clone());
+        let told = !news::untold(None, true, update::RUNNING).is_empty();
+        assert_eq!(updated.app.view.news.is_some(), told);
+        updated.app.save_all();
+        assert_eq!(desk.store.load_settings().volume, 0.3);
+        assert!(Desk::reopened(desk.store.clone()).app.view.news.is_none(), "sekali saja");
+
+        // Versi yang lebih baru pernah dibuka dengan folder data ini.
+        let newer = Settings { seen_version: Some("999.0.0".to_owned()), ..Settings::default() };
+        desk.store.save_settings(&newer).unwrap();
+        let older = Desk::reopened(desk.store.clone());
+        assert!(older.app.view.news.is_none());
+        assert_eq!(older.app.settings.seen_version.as_deref(), Some("999.0.0"));
     }
 
     #[cfg(windows)]

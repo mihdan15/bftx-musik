@@ -8,9 +8,8 @@
 use bftx_musik_core::model::Song;
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    self, Align, Align2, Color32, Context, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modal, Popup,
-    PopupCloseBehavior, Rect, RectAlign, RichText, Role, ScrollArea, Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui,
-    Vec2, WidgetInfo, pos2, vec2,
+    self, Align, Context, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Popup, PopupCloseBehavior, Rect,
+    RectAlign, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::images::Images;
@@ -18,7 +17,7 @@ use crate::parts::{self, Cx, Lead, Place};
 use crate::playlists::{NAME_LENGTH, Playlist, PlaylistId, Playlists, clean_name};
 use crate::view::{Action, Route, ViewState};
 use crate::widgets::{self, ButtonLook, Icon, PillLook};
-use crate::{gerak, pages, reorder, theme};
+use crate::{pages, reorder, theme};
 
 /// Pilihan di menu lagu, dan judul dialognya.
 pub const ADD: &str = "Tambah ke playlist";
@@ -64,7 +63,6 @@ impl Dialog {
 }
 
 const WIDTH: f32 = 400.0;
-const RADIUS: u8 = 20;
 
 /// Menggambar dialognya, kalau sedang terbuka.
 pub fn show_dialog(
@@ -75,48 +73,20 @@ pub fn show_dialog(
     actions: &mut Vec<Action>,
 ) {
     let Some(mut dialog) = state.playlist.take() else { return };
-    let now = ctx.input(|input| input.time);
-    let shown = gerak::progress(ctx, *dialog.opened.get_or_insert(now), gerak::PAGE);
-    let id = Id::unique("dialog-playlist");
+    let mut opened = dialog.opened;
     let title = match &dialog.ask {
         Ask::Choose(_) => ADD,
         Ask::Create(_) => NEW,
         Ask::Rename(_) => "Ganti nama playlist",
         Ask::Delete(_) => "Hapus playlist",
     };
-    let frame = Frame::new()
-        .fill(theme::panel())
-        .stroke(Stroke::new(1.0, theme::line()))
-        .corner_radius(RADIUS)
-        .inner_margin(Margin::same(22))
-        .shadow(Shadow { offset: [0, 12], blur: 48, spread: 0, color: theme::shadow(140) });
-    let response = Modal::new(id)
-        .area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, vec2(0.0, (1.0 - shown) * 12.0)))
-        .frame(frame)
-        .backdrop_color(Color32::from_black_alpha((150.0 * shown) as u8))
-        .show(ctx, |ui| {
-            ui.set_opacity(shown);
-            ui.set_width(WIDTH);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let closed = heading(ui, title);
-            closed | contents(ui, &mut dialog, images, playlists, actions)
-        });
+    let closed = parts::dialog(ctx, "playlist", title, WIDTH, &mut opened, |ui| {
+        contents(ui, &mut dialog, images, playlists, actions)
+    });
     // Mini player menggantikan jendela besar, jadi dialognya ikut tertutup.
-    let left = actions.contains(&Action::ToggleMini);
-    if !(response.inner || response.should_close() || left) {
-        state.playlist = Some(dialog);
+    if !closed && !actions.contains(&Action::ToggleMini) {
+        state.playlist = Some(Dialog { opened, ..dialog });
     }
-}
-
-/// Judul dialog dan tombol tutupnya. Mengembalikan benar kalau diminta tutup.
-fn heading(ui: &mut Ui, title: &str) -> bool {
-    let (row, response) = ui.allocate_exact_size(vec2(WIDTH, 30.0), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::Dialog, true, title));
-    let close = Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), Vec2::splat(28.0));
-    let text = RichText::new(title).font(theme::bold(20.0)).color(theme::strong());
-    parts::text_in(ui, row.with_max_x(close.left() - 12.0), Align::Min, text);
-    let id = Id::unique("tutup-dialog-playlist");
-    widgets::icon_button(ui, close, id, Icon::Close, "Tutup dialog", ButtonLook::Ghost, true).clicked()
 }
 
 /// Isi dialog di bawah judulnya. Mengembalikan benar kalau sudah selesai.

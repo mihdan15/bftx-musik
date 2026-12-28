@@ -174,7 +174,8 @@ mod windows_check {
         // ikon baki dianggap sudah pernah tampil, supaya tidak muncul di layar.
         let folder = std::env::temp_dir().join(format!("bftx-musik-kontrol-{}", std::process::id()));
         let store = Store::at(folder.clone());
-        let settings = Settings { volume: 0.0, tray_hint_shown: true, ..Settings::default() };
+        let seen_version = Some("999.0.0".to_owned());
+        let settings = Settings { volume: 0.0, tray_hint_shown: true, seen_version, ..Settings::default() };
         if let Err(err) = store.save_settings(&settings) {
             eprintln!("Folder data sementara tidak bisa ditulis: {err}");
             return ExitCode::FAILURE;

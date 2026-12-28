@@ -450,6 +450,7 @@ fn made_up_songs() -> Vec<Song> {
 fn with_panel(folder: &std::path::Path, songs: &[Song], close_to_tray: bool) -> Store {
     let store = Store::at(folder.join("data"));
     let settings = Settings {
+        seen_version: Some("999.0.0".to_owned()),
         mini_look: MiniLook::Top,
         volume: 0.0,
         close_to_tray,

@@ -173,6 +173,13 @@ fn portrait(harness: &mut Harness, folder: Option<&Path>, name: &str, size: Vec2
     harness.step();
 }
 
+/// Pengaturan yang dipakai semua uji ini: senyap, tanpa ikon baki, dan tanpa
+/// pemberitahuan tentang versi baru atau yang baru saja dipasang.
+fn quiet() -> Settings {
+    let seen_version = Some("999.0.0".to_owned());
+    Settings { volume: 0.0, close_to_tray: false, check_updates: false, seen_version, ..Settings::default() }
+}
+
 /// Folder data sementara. Dihapus saat uji selesai, juga kalau ujinya gagal.
 struct DataFolder(PathBuf);
 
@@ -255,8 +262,7 @@ fn browse_search_play_and_open_pages() {
     // baki dimatikan, supaya tidak muncul di baki sistem selama uji. Putar
     // otomatis tetap menyala seperti bawaannya.
     let data = DataFolder::new("jelajah");
-    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
-    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    data.store().save_settings(&quiet()).expect("folder data sementara bisa ditulis");
     let mut harness = open(builder, data.store());
 
     // Senyap dulu, sebelum ada lagu.
@@ -564,8 +570,7 @@ fn ids(snapshot: &Snapshot) -> Vec<String> {
 #[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
 fn queue_menu_sleep_timer_radio_and_last_session() {
     let data = DataFolder::new("antrean");
-    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
-    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    data.store().save_settings(&quiet()).expect("folder data sementara bisa ditulis");
     let mut harness = silent_app(&data);
     pump(&mut harness, "memuat beranda", Duration::from_secs(40), |app| !app.home().is_loading());
 
@@ -760,8 +765,7 @@ fn write(harness: &mut Harness, text: &str) {
 #[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
 fn own_playlist_is_built_played_and_kept() {
     let data = DataFolder::new("playlist");
-    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
-    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    data.store().save_settings(&quiet()).expect("folder data sementara bisa ditulis");
     let mut harness = silent_app(&data);
     harness.get_by_role(Role::TextInput).click();
     harness.step();
@@ -910,8 +914,7 @@ fn open_settings(harness: &mut Harness, section: &str) {
 #[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
 fn explore_themes_equalizer_and_translation() {
     let data = DataFolder::new("jelajahi");
-    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
-    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    data.store().save_settings(&quiet()).expect("folder data sementara bisa ditulis");
     let mut harness = silent_app(&data);
 
     // Halaman Jelajahi, lalu satu suasana.
@@ -1069,8 +1072,7 @@ fn saved_songs_play_without_internet() {
         return play_without_internet(Store::at(folder.into()));
     }
     let data = DataFolder::new("offline");
-    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
-    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    data.store().save_settings(&quiet()).expect("folder data sementara bisa ditulis");
     let mut harness = open(Harness::builder().with_size(TALL).allow_missing_glyphs(), data.store());
     harness.state().player().set_volume(0.0);
     harness.get_by_role(Role::TextInput).focus();

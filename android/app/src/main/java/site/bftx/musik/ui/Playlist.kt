@@ -1,12 +1,5 @@
 package site.bftx.musik.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,12 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -57,8 +47,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -190,56 +178,19 @@ fun LazyListScope.ownShelf(vm: AppVm, playlists: List<OwnPlaylist>) {
 /** Dialog playlist di atas halaman yang sedang dibuka, kalau ada yang ditanyakan. */
 @Composable
 fun PlaylistLayer(vm: AppVm) {
-    val ask = vm.asking
-    // Yang terakhir ditanyakan diingat, supaya dialognya tidak kosong selagi memudar keluar.
-    var last by remember { mutableStateOf<Ask?>(null) }
-    SideEffect { if (ask != null) last = ask }
-    BackHandler(enabled = ask != null) { vm.closeAsk() }
-    Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(ask != null, enter = fadeIn(tween(Gerak.HALAMAN)), exit = fadeOut(tween(Gerak.HILANG))) {
-            Scrim { vm.closeAsk() }
-        }
-        AnimatedVisibility(
-            ask != null,
-            modifier = Modifier.align(Alignment.Center),
-            enter = fadeIn(tween(Gerak.HILANG)) + slideInVertically(tween(Gerak.HALAMAN)) { it / 12 },
-            exit = fadeOut(tween(Gerak.HILANG)) + slideOutVertically(tween(Gerak.HILANG)) { it / 12 },
-        ) {
-            (ask ?: last)?.let { AskCard(vm, it) }
-        }
-    }
+    DialogLayer(vm.asking, onClose = { vm.closeAsk() }) { AskCard(vm, it) }
 }
 
 @Composable
 private fun AskCard(vm: AppVm, ask: Ask) {
     val playlists by vm.store.playlists.collectAsStateWithLifecycle()
-    val shape = RoundedCornerShape(24.dp)
     val title = when (ask) {
         is Ask.Choose -> ADD_TO_PLAYLIST
         is Ask.Create -> NEW_PLAYLIST
         is Ask.Rename -> "Ganti nama playlist"
         is Ask.Delete -> "Hapus playlist"
     }
-    Column(
-        Modifier
-            .systemBarsPadding()
-            .imePadding()
-            .padding(20.dp)
-            .widthIn(max = 400.dp)
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Warna.Panel)
-            .border(1.dp, Warna.Garis, shape)
-            .holdTaps()
-            .semantics { paneTitle = title }
-            .padding(top = 6.dp, bottom = 20.dp),
-    ) {
-        Row(Modifier.padding(start = 20.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = Gaya.JudulBagian, modifier = Modifier.weight(1f).semantics { heading() })
-            IconButton(onClick = { vm.closeAsk() }) {
-                Icon(Ikon.Tutup, contentDescription = "Tutup dialog", tint = Warna.Redup)
-            }
-        }
+    DialogCard(title, onClose = { vm.closeAsk() }) {
         when (ask) {
             is Ask.Choose -> {
                 AskNote(described(ask.songs))

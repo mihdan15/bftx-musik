@@ -16,6 +16,7 @@ use std::time::Duration;
 use bftx_musik_core::equalizer::Gains;
 use bftx_musik_core::lyrics::Found;
 use bftx_musik_core::model::{Account, AccountLibrary, Explore, HomeMusic, Link, Mood, Page, Shelf, Song, Target};
+use bftx_musik_core::news::News;
 use bftx_musik_core::palette::{self, Rgb};
 use bftx_musik_core::player::{Snapshot, Status, TroubleKind};
 use bftx_musik_core::queue::Repeat;
@@ -40,7 +41,7 @@ use crate::stage::Stage;
 use crate::store::{Library, LyricsSize, MiniLook, Settings};
 use crate::ticker::Ticker;
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
-use crate::{gerak, island, mini, own, pages, playing, profile, reorder, stage, theme};
+use crate::{gerak, island, mini, news, own, pages, playing, profile, reorder, stage, theme};
 
 /// Halaman yang bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -312,6 +313,9 @@ pub enum Action {
     SlideMini(Slide),
     /// Cari versi baru aplikasi sekarang.
     CheckUpdate,
+    /// Tampilkan yang baru di versi ini. Diambil [`draw`], seperti
+    /// [`Action::AskPlaylist`].
+    ShowNews,
     /// Buka folder data di Explorer.
     OpenDataFolder,
     /// Sukai lagu yang belum disukai, atau sebaliknya.
@@ -454,6 +458,8 @@ pub struct ViewState {
     pub(crate) settings_section: Section,
     /// Dialog playlist, kalau sedang terbuka.
     pub(crate) playlist: Option<own::Dialog>,
+    /// Dialog Yang baru, kalau sedang terbuka.
+    pub(crate) news: Option<news::Dialog>,
     /// Lagu di playlist sendiri atau di antrean yang sedang digeser ke urutan
     /// lain.
     pub(crate) moving: Option<reorder::Moving>,
@@ -525,6 +531,7 @@ impl Default for ViewState {
             settings: None,
             settings_section: Section::default(),
             playlist: None,
+            news: None,
             moving: None,
             cover_color: None,
             banner: pages::Banner::default(),
@@ -560,6 +567,11 @@ pub(crate) struct Sought {
 }
 
 impl ViewState {
+    /// Menampilkan yang baru sejak versi yang terakhir dibuka, kalau ada.
+    pub fn tell(&mut self, told: Vec<News>) {
+        self.news = news::Dialog::new(told);
+    }
+
     /// Melepas yang hanya dibutuhkan untuk menggambar, selama jendelanya tidak
     /// tampil.
     pub(crate) fn rest(&mut self) {
@@ -678,6 +690,10 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         state.playlist = Some(own::Dialog::new(ask, content.playlists));
     }
     own::show_dialog(ui.ctx(), state, images, content.playlists, &mut actions);
+    if actions.extract_if(.., |action| *action == Action::ShowNews).count() > 0 {
+        state.tell(news::latest().into_iter().collect());
+    }
+    news::show(ui.ctx(), state, &actions);
     // Halaman yang dibuka dari layar lirik tampil di jendela biasa.
     if actions.iter().any(|action| matches!(action, Action::Go(_))) {
         stage::close(state);
@@ -777,7 +793,8 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
         actions.push(Action::ToggleMini);
     }
     // Halaman di belakang dialog tidak ikut berpindah.
-    if content.mini.is_none() && state.settings.is_none() && state.playlist.is_none() {
+    let behind = state.settings.is_some() || state.playlist.is_some() || state.news.is_some();
+    if content.mini.is_none() && !behind {
         // Esc yang menutup menu tidak ikut menutup layar liriknya.
         let menu = Popup::is_any_open(ui.ctx());
         let (lyrics, leave) = ui.input_mut(|input| {
@@ -1023,7 +1040,8 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, content: &Conten
     let glass = Rect::from_center_size(pos2(field.rect.left() + 24.0, field.rect.center().y), Vec2::splat(16.0));
     widgets::paint_icon(painter, glass, Icon::Search, if focused { theme::text() } else { theme::muted() });
 
-    if state.focus_search {
+    // Selama dialog Yang baru terbuka, ketikannya tidak masuk ke kolom ini.
+    if state.focus_search && state.news.is_none() {
         field.request_focus();
         state.focus_search = false;
         state.suggest_open = !std::mem::take(&mut state.quiet_focus);

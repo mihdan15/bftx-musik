@@ -15,6 +15,7 @@ pub mod innertube;
 pub mod lyrics;
 mod lyricsfile;
 pub mod model;
+pub mod news;
 pub mod offline;
 #[cfg(feature = "playback")]
 pub mod output;

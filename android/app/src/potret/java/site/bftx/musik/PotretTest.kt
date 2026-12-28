@@ -69,7 +69,9 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import site.bftx.musik.data.Account
 import site.bftx.musik.data.AccountLibrary
+import site.bftx.musik.data.Change
 import site.bftx.musik.data.HomeMusic
+import site.bftx.musik.data.News
 import site.bftx.musik.data.Offline
 import site.bftx.musik.data.OfflineList
 import site.bftx.musik.data.OwnPlaylists
@@ -142,6 +144,8 @@ class PotretTest {
         Scene("26-antrean-acak", scale = 0.45f) { antreanAcak() },
         Scene("27-offline") { offline() },
         Scene("28-offline-sempit", "w360dp-h720dp-xhdpi", 0.6f) { offlineSempit() },
+        Scene("29-yang-baru") { yangBaru() },
+        Scene("30-yang-baru-sempit", "w320dp-h568dp-xhdpi", 0.6f, font = 1.3f) { yangBaru() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -665,6 +669,32 @@ class PotretTest {
         shot("beranda gagal")
         press("Lagu offline")
         check(vm.tab == Tab.KOLEKSI) { "tidak sampai ke Koleksi" }
+    }
+
+    private fun yangBaru() {
+        play(playing())
+        val told = listOf(
+            News(
+                "0.8.0",
+                listOf(
+                    Change("offline", "Simpan offline", "Tombolnya di samping tanda hati. Lagu yang disimpan ada di Koleksi dan bisa diputar tanpa internet."),
+                    Change("queue", "Antrean", "Sesudah acak ditekan, daftarnya langsung menampilkan lagu yang sedang diputar."),
+                ),
+            ),
+        )
+        put("news", told)
+        shot("yang baru")
+        press("Tutup")
+        check(vm.news == null) { "masih terbuka" }
+        put("news", told + News("0.7.5", listOf(Change("lyrics", "Perubahan lama", "Keterangan karangan untuk versi sebelumnya."))))
+        shot("dua versi")
+        pressBack()
+        check(vm.news == null && vm.tab == Tab.BERANDA) { "tombol kembali menutup dialognya saja" }
+        settings { it.copy(theme = "terang") }
+        vm.openSection(Section.ABOUT)
+        shot("tentang")
+        put("news", told)
+        shot("dari Tentang")
     }
 
     private fun offlineSempit() {

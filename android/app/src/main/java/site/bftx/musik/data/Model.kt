@@ -120,6 +120,12 @@ data class Catalog(
 /** Versi terbaru di GitHub. [newer] benar kalau lebih baru daripada aplikasi ini. */
 data class Latest(val version: String, val newer: Boolean)
 
+/** Satu perubahan di versi baru. [mark] nama gambarnya, [text] di mana menemukannya. */
+data class Change(val mark: String, val title: String, val text: String)
+
+/** Yang baru di versi [version]. */
+data class News(val version: String, val changes: List<Change>)
+
 data class Account(val name: String, val handle: String?, val photo: String?)
 
 /**
@@ -298,6 +304,17 @@ object Json {
             maxGain = o.getDouble("maxGain").toFloat(),
             version = o.getString("version"),
             website = o.getString("website"),
+        )
+    }
+
+    fun news(a: JSONArray): List<News> = (0 until a.length()).map { index ->
+        val news = a.getJSONObject(index)
+        val changes = news.getJSONArray("changes")
+        News(
+            news.getString("version"),
+            (0 until changes.length()).map { number ->
+                changes.getJSONObject(number).let { Change(it.getString("mark"), it.getString("title"), it.getString("text")) }
+            },
         )
     }
 

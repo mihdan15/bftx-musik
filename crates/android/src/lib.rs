@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use bftx_musik_core::account::Session;
 use bftx_musik_core::model::{HomeMusic, SearchKind};
+use bftx_musik_core::news::{self, Platform};
 use bftx_musik_core::offline::{self, Saving, Trouble};
 use bftx_musik_core::{Engine, Error, palette, translate, update};
 use jni::JNIEnv;
@@ -181,6 +182,11 @@ fn dispatch(method: &str, args: &str) -> Answer {
         "newer" => Ok(json!(update::is_newer(&text(&args, "version")?, update::RUNNING))),
         // Perintah di bawah ini hanya menghitung, tidak menunggu jaringan.
         "catalog" => Ok(dto::catalog()),
+        // Yang baru sejak versi `since`, atau semuanya kalau isian itu kosong.
+        "news" => {
+            let since = args.get("since").and_then(Value::as_str);
+            Ok(dto::news(&news::since(since, update::RUNNING, Platform::Android)))
+        }
         "palette" => {
             let look = dto::look_from(&args);
             Ok(dto::palette(&palette::resolve(&look.theme, look.accent.as_deref(), look.cover)))
@@ -408,6 +414,14 @@ mod tests {
         assert_eq!(catalog["maxGain"], 12.0);
         assert_eq!(catalog["version"], update::RUNNING);
         assert_eq!(catalog["website"], update::WEBSITE);
+    }
+
+    #[test]
+    fn news_is_told_up_to_the_running_version() {
+        let all = answer("news", "{}")["ok"].clone();
+        let told = news::since(None, update::RUNNING, Platform::Android);
+        assert_eq!(all.as_array().unwrap().len(), told.len());
+        assert_eq!(answer("news", r#"{"since": "99.0.0"}"#)["ok"], json!([]));
     }
 
     #[test]

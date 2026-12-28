@@ -158,7 +158,14 @@ mod windows_check {
 
     /// Menjalankan program ini sebagai aplikasi di `folder`.
     fn start(role: &str, folder: &PathBuf) -> Result<Child, String> {
-        let settings = Settings { volume: 0.0, tray_hint_shown: true, start_menu: Some(false), ..Settings::default() };
+        let seen_version = Some("999.0.0".to_owned());
+        let settings = Settings {
+            volume: 0.0,
+            tray_hint_shown: true,
+            start_menu: Some(false),
+            seen_version,
+            ..Settings::default()
+        };
         Store::at(folder.clone()).save_settings(&settings)?;
         let program = std::env::current_exe().map_err(|err| err.to_string())?;
         let mut command = Command::new(program);

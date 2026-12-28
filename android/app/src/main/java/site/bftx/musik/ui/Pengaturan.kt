@@ -183,7 +183,7 @@ val SETTING_ENTRIES = listOf(
     SettingEntry(Section.ACCOUNT, GOOGLE, "masuk login keluar youtube"),
     SettingEntry(Section.DATA, PLAY_HISTORY, "hapus"),
     SettingEntry(Section.DATA, SEARCH_HISTORY, "hapus cari"),
-    SettingEntry(Section.ABOUT, VERSION, "update pembaruan unduh"),
+    SettingEntry(Section.ABOUT, VERSION, "update pembaruan unduh yang baru perubahan fitur"),
     SettingEntry(Section.ABOUT, CHECK_UPDATES, "update pembaruan pemberitahuan"),
     SettingEntry(Section.ABOUT, SOURCE, "github gpl situs"),
 )
@@ -965,11 +965,16 @@ private fun AboutSection(vm: AppVm, settings: Settings, finder: Finder) {
         Text("$VERSION ${catalog.version}", style = Gaya.Utama)
         if (detail != null) Text(detail, style = Gaya.Kecil)
         Spacer(Modifier.height(10.dp))
-        when (update) {
-            is UpdateUi.Newer -> Pill("Buka halaman unduhan", icon = Ikon.Unduh) { openUrl(context, catalog.website) }
-            else -> {
-                val label = if (update == UpdateUi.Latest || update == UpdateUi.Failed) "Cek lagi" else "Cek versi baru"
-                Pill(label, look = PillLook.Outline, description = "Cek versi baru") { vm.checkUpdate() }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (update) {
+                is UpdateUi.Newer -> Pill("Buka halaman unduhan", icon = Ikon.Unduh) { openUrl(context, catalog.website) }
+                else -> {
+                    val label = if (update == UpdateUi.Latest || update == UpdateUi.Failed) "Cek lagi" else "Cek versi baru"
+                    Pill(label, look = PillLook.Outline, description = "Cek versi baru") { vm.checkUpdate() }
+                }
+            }
+            if (remember { Repo.news(null).isNotEmpty() }) {
+                Pill("Yang baru", look = PillLook.Outline, description = "Lihat yang baru di versi ini") { vm.showNews() }
             }
         }
     }

@@ -36,6 +36,7 @@ use bftx_musik_app::{logo, theme};
 use bftx_musik_core::equalizer::{FLAT, PRESETS};
 use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source, Word, paced};
 use bftx_musik_core::model::{Account, AccountLibrary, Card, Explore, Link, Mood, Named, Page, Shelf, Song, Target};
+use bftx_musik_core::news::{self, Change, Mark, News, Platform};
 use bftx_musik_core::palette::{self, THEMES};
 use bftx_musik_core::player::{Snapshot, Status, Trouble, TroubleKind};
 use bftx_musik_core::queue::Repeat;
@@ -1986,6 +1987,58 @@ fn offline_songs_are_offered_without_a_connection() {
     harness.state_mut().setup.offline.songs.truncate(2);
     harness.run_steps(6);
     assert!(harness.query_by_label("Lagu offline").is_none());
+}
+
+/// Yang baru di versi 0.8.0, dan di versi karangan sebelumnya.
+fn told(old: bool) -> Vec<News> {
+    const OLD: &[Change] =
+        &[Change { mark: Mark::Queue, title: "Perubahan lama", text: "Keterangan karangan untuk versi sebelumnya." }];
+    let mut told = news::since(None, "0.8.0", Platform::Windows);
+    if old {
+        told.push(News { version: "0.7.5", changes: OLD });
+    }
+    told
+}
+
+#[test]
+fn an_updated_app_tells_what_is_new() {
+    let title = "Yang baru di versi 0.8.0";
+    let mut harness = harness(with_player(playing(1)));
+    let open = |harness: &mut Harness| {
+        harness.state_mut().state.tell(told(true));
+        harness.run();
+        harness.get_by_role_and_label(Role::Dialog, title);
+    };
+    let is_open = |harness: &Harness| harness.query_by_role_and_label(Role::Dialog, title).is_some();
+    open(&mut harness);
+    for text in ["Simpan offline", "Panel atas", "Lirik di mini player", "Versi 0.7.5", "Perubahan lama"] {
+        assert!(harness.query_all_by_label(text).next().is_some(), "{text}");
+    }
+    // Tombol papan ketik jendelanya tidak berlaku di belakangnya.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    harness.run();
+    assert_eq!(taken(&mut harness), []);
+    press(&mut harness, "Tutup dialog");
+    assert!(!is_open(&harness));
+
+    open(&mut harness);
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(!is_open(&harness), "Esc menutupnya");
+    open(&mut harness);
+    // Tombol jendela di pojok kanan atas juga bernama Tutup.
+    let close = harness
+        .query_all_by_role_and_label(Role::Button, "Tutup")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    close.expect("ada tombolnya").click();
+    harness.run();
+    assert!(!is_open(&harness));
+    assert_eq!(taken(&mut harness), []);
+
+    // Tidak ada yang diceritakan, tidak ada dialognya.
+    harness.state_mut().state.tell(Vec::new());
+    harness.run();
+    assert!(!is_open(&harness));
 }
 
 #[test]
@@ -4521,6 +4574,9 @@ fn potret() {
             WINDOW,
             Setup { lyrics: Some(Load::Ready(Some(made_up_lyrics()))), player: playing(4), ..on_offline("bftx") },
         ),
+        ("106-yang-baru", WINDOW, Setup { player: playing(1), ..base() }),
+        ("106-yang-baru-terang", WINDOW, on_theme("terang")),
+        ("106-yang-baru-terkecil", SMALLEST, Setup { player: playing(1), ..base() }),
         ("40-tema-terang-beranda", WINDOW, on_theme("terang")),
         ("41-tema-krem-beranda", WINDOW, on_theme("krem")),
         ("42-tema-hitam-beranda", WINDOW, on_theme("hitam")),
@@ -4793,6 +4849,10 @@ fn potret() {
                 harness.run();
                 harness.key_press(Key::ArrowDown);
                 harness.run();
+                harness.remove_cursor();
+            }
+            "106-yang-baru" | "106-yang-baru-terang" | "106-yang-baru-terkecil" => {
+                harness.state_mut().state.tell(told(name.ends_with("terkecil")));
                 harness.remove_cursor();
             }
             "101-offline-menu" => {

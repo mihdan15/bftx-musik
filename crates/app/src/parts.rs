@@ -10,9 +10,9 @@ use bftx_musik_core::model::{Card, Link, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
 use egui::text::LayoutJob;
 use egui::{
-    Align, Color32, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, Popup, Rect, RectAlign, Response, RichText,
-    Role, ScrollArea, Sense, Shadow, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, scroll_area::ScrollBarVisibility,
-    vec2,
+    Align, Align2, Color32, Context, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, Modal, Popup, Rect,
+    RectAlign, Response, RichText, Role, ScrollArea, Sense, Shadow, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2,
+    scroll_area::ScrollBarVisibility, vec2,
 };
 
 use crate::images::Images;
@@ -22,7 +22,7 @@ use crate::playlists::{Playlist, PlaylistId, Playlists};
 use crate::store::Library;
 use crate::view::{Action, Route, clock};
 use crate::widgets::{self, ButtonLook, CoverShape, Icon, PillLook};
-use crate::{own, theme};
+use crate::{gerak, own, theme};
 
 /// Yang dibawa tiap potongan tampilan selagi menggambar.
 pub struct Cx<'a> {
@@ -403,6 +403,47 @@ pub fn menu_frame() -> Frame {
         .corner_radius(14)
         .inner_margin(Margin::same(6))
         .shadow(Shadow { offset: [0, 10], blur: 28, spread: 0, color: theme::shadow(120) })
+}
+
+/// Dialog kecil selebar `width` di tengah jendela: judulnya, tombol tutup, lalu
+/// `contents`, yang mengembalikan benar kalau sudah selesai. `opened` kapan
+/// dialognya dibuka, dan diisi di bingkai pertamanya. Mengembalikan benar kalau
+/// dialognya ditutup.
+pub fn dialog(
+    ctx: &Context,
+    name: &str,
+    title: &str,
+    width: f32,
+    opened: &mut Option<f64>,
+    contents: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    let now = ctx.input(|input| input.time);
+    let shown = gerak::progress(ctx, *opened.get_or_insert(now), gerak::PAGE);
+    let id = Id::unique(("dialog", name));
+    let frame = Frame::new()
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::line()))
+        .corner_radius(20)
+        .inner_margin(Margin::same(22))
+        .shadow(Shadow { offset: [0, 12], blur: 48, spread: 0, color: theme::shadow(140) });
+    let response = Modal::new(id)
+        .area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, vec2(0.0, (1.0 - shown) * 12.0)))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha((150.0 * shown) as u8))
+        .show(ctx, |ui| {
+            ui.set_opacity(shown);
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (row, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+            response.widget_info(|| WidgetInfo::labeled(Role::Dialog, true, title));
+            let close = Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), Vec2::splat(28.0));
+            let text = RichText::new(title).font(theme::bold(20.0)).color(theme::strong());
+            text_in(ui, row.with_max_x(close.left() - 12.0), Align::Min, text);
+            let (id, look) = (Id::unique(("tutup-dialog", name)), ButtonLook::Ghost);
+            let closed = widgets::icon_button(ui, close, id, Icon::Close, "Tutup dialog", look, true).clicked();
+            closed | contents(ui)
+        });
+    response.inner || response.should_close()
 }
 
 /// Pilihan di menu untuk menyimpan `song` offline, membatalkannya, atau
