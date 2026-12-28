@@ -49,6 +49,9 @@ const NEWS: f64 = 3.0;
 const QUIET: f64 = 8.0;
 /// Lama isinya berganti.
 const FADE: f64 = 0.26;
+/// Tombol yang baru muncul belum bisa ditekan selama ini. Klik kedua dari klik
+/// dua kali jatuh di tempat yang tadinya masih kosong.
+const NOT_YET: f64 = 0.36;
 /// Kekuatan pegas yang mengubah ukurannya.
 const PULL: f32 = 21.0;
 /// Sudut bawahnya.
@@ -332,11 +335,22 @@ impl Island {
             // Baris terakhirnya tidak muncul lagi waktu liriknya kembali.
             state.ticker = mini::Ticker::default();
         }
+        let not_yet = self.since + NOT_YET - now;
+        if not_yet > 0.0 {
+            // Tombolnya baru bisa ditekan sesudah digambar sekali lagi.
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(not_yet));
+        }
         let shown = [(self.before, 1.0 - past / 0.4), (Some(self.look), gerak::ease_out((past - 0.3) / 0.7))];
         for (look, opacity) in shown {
             if let Some(look) = look.filter(|_| opacity > 0.0) {
                 let frame = Frame { rest: rest(look), left: cover.right(), right: shape.right() };
-                contents(&mut child(ui, opacity), state, content, look, frame, actions);
+                let mut ui = child(ui, opacity);
+                if not_yet > 0.0 {
+                    // Tanpa meredupkannya.
+                    ui.visuals_mut().disabled_alpha = 1.0;
+                    ui.disable();
+                }
+                contents(&mut ui, state, content, look, frame, actions);
             }
         }
     }

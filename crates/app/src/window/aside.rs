@@ -100,3 +100,69 @@ fn is_dragged(window: HWND) -> bool {
         thread != 0 && GetGUIThreadInfo(thread, &mut about).is_ok() && about.flags.contains(GUI_INMOVESIZE)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Instant;
+
+    use windows::Win32::UI::Accessibility::NotifyWinEvent;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+        QS_ALLINPUT, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    /// Kabar dari jendela lain langsung membangunkan utas yang sedang menunggu
+    /// dengan cara winit menunggu, tanpa menunggu pemeriksaan berikutnya.
+    #[test]
+    fn other_windows_wake_the_waiting_thread() {
+        let told = Rc::new(Cell::new(0));
+        let count = Rc::clone(&told);
+        let lookout = Lookout::new(move || count.set(count.get() + 1));
+        assert_eq!(lookout.hooks.len(), 2, "Windows menerima kedua pengamatnya");
+        let other = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(80));
+            // Aman: jendela kecil yang tidak pernah tampil, dibuat dan ditutup
+            // di utas ini.
+            unsafe {
+                let window = CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("jendelanya bisa dibuat");
+                let at = Instant::now();
+                NotifyWinEvent(EVENT_SYSTEM_MOVESIZEEND, window, 0, 0);
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = DestroyWindow(window);
+                at
+            }
+        });
+        let started = Instant::now();
+        while told.get() == 0 && started.elapsed() < Duration::from_secs(5) {
+            // Aman: hanya menunggu dan menjalankan pesan utas ini sendiri.
+            unsafe {
+                MsgWaitForMultipleObjectsEx(None, 5000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                let mut message = MSG::default();
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {}
+            }
+        }
+        let heard = Instant::now();
+        let sent = other.join().unwrap();
+        assert!(told.get() > 0, "kabarnya tidak sampai");
+        assert!(heard - sent < Duration::from_millis(300), "sampainya sesudah {:?}", heard - sent);
+    }
+}

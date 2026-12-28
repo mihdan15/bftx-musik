@@ -3517,6 +3517,30 @@ fn top_panel_follows_the_pointer_along_the_edge() {
 }
 
 #[test]
+fn a_double_click_never_hits_a_button_that_just_appeared() {
+    // Tombol tutup muncul tepat di ujung kanan panel lirik.
+    let build = || {
+        let setup = Setup { mini: TOP, ..with_lyrics() };
+        let mut harness = build(builder(CANVAS).with_step_dt(0.02), setup);
+        harness.run_steps(200);
+        harness
+    };
+    let mut open = build();
+    open_top_panel(&mut open);
+    open.run_steps(30);
+    let close = open.get_by_role_and_label(Role::Button, "Tutup").rect().center();
+
+    let mut harness = build();
+    harness.get_by_label("Angin sore membawa kabar baru");
+    // Seperlima detik di antara kedua kliknya, seperti jari manusia.
+    click_in_panel(&mut harness, close);
+    harness.run_steps(8);
+    click_in_panel(&mut harness, close);
+    harness.run_steps(2);
+    assert_eq!(taken(&mut harness), [Action::ToggleMini]);
+}
+
+#[test]
 fn top_panel_tells_the_song_and_its_lyrics() {
     let mut harness = top_panel(with_lyrics());
     // Baris yang sedang dinyanyikan tepat di tengah panelnya.
