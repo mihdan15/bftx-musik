@@ -126,19 +126,19 @@ impl Lane<'_> {
 /// Nilai yang ditarik ke tujuannya seperti pegas yang teredam pas: mulai
 /// pelan, lalu berhenti tanpa melewati tujuannya.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Spring {
-    at: f32,
+pub(crate) struct Spring {
+    pub at: f32,
     speed: f32,
 }
 
 impl Spring {
-    fn still(at: f32) -> Spring {
+    pub fn still(at: f32) -> Spring {
         Spring { at, speed: 0.0 }
     }
 
     /// Maju `dt` detik menuju `goal`. Jarak `near` sudah dianggap sampai.
     /// Benar selama masih bergerak.
-    fn pull(&mut self, goal: f32, strength: f32, dt: f32, near: f32) -> bool {
+    pub fn pull(&mut self, goal: f32, strength: f32, dt: f32, near: f32) -> bool {
         let away = self.at - goal;
         if away.abs() < near && self.speed.abs() < near * 20.0 {
             *self = Spring::still(goal);

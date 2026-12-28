@@ -7,7 +7,8 @@
 //! untuk berpindah halaman; lembar isi di tengah; dan bilah pemutar di bawah.
 //! Pengaturan dibuka sebagai dialog di atasnya ([`crate::settings`]). Seluruh
 //! jendelanya bisa diisi liriknya ([`crate::stage`]), atau mengecil menjadi
-//! mini player ([`crate::mini`]).
+//! mini player: kartu ([`crate::mini`]) atau panel di tepi atas layar
+//! ([`crate::island`]).
 
 use std::path::Path;
 use std::time::Duration;
@@ -28,15 +29,16 @@ use egui::{
 };
 
 use crate::images::Images;
+use crate::island::Island;
 use crate::paint;
 use crate::parts::{self, Cx, Place};
 use crate::playlists::{PlaylistId, Playlists};
 use crate::roll::Roll;
 use crate::settings::{self, Dialog, Section};
 use crate::stage::Stage;
-use crate::store::{Library, LyricsSize, Settings};
+use crate::store::{Library, LyricsSize, MiniLook, Settings};
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
-use crate::{gerak, mini, own, pages, playing, profile, reorder, stage, theme};
+use crate::{gerak, island, mini, own, pages, playing, profile, reorder, stage, theme};
 
 /// Halaman yang bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -186,6 +188,7 @@ pub enum Setting {
     TranslateTo(&'static str),
     Latin(bool),
     LyricsSize(LyricsSize),
+    MiniLook(MiniLook),
     MiniOnTop(bool),
     MiniLyrics(bool),
     CheckUpdates(bool),
@@ -253,8 +256,8 @@ pub struct Content<'a> {
     /// Akun Google dan pustaka YouTube Music-nya.
     pub account: &'a AccountState,
     pub update: &'a UpdateState,
-    /// Jendelanya sedang menjadi mini player.
-    pub mini: bool,
+    /// Mini player yang menggantikan jendela besarnya.
+    pub mini: Option<Mini>,
     pub player: &'a Snapshot,
     /// Gambar lagu yang sedang diputar: sampul albumnya, atau gambar lagunya
     /// sendiri kalau albumnya tidak ketemu.
@@ -301,6 +304,8 @@ pub enum Action {
     Set(Setting),
     /// Kecilkan jendela menjadi mini player, atau besarkan lagi.
     ToggleMini,
+    /// Panel atas digeser di sepanjang tepi atas layar.
+    SlideMini(Slide),
     /// Cari versi baru aplikasi sekarang.
     CheckUpdate,
     /// Buka folder data di Explorer.
@@ -386,6 +391,28 @@ pub enum Action {
     Window(WindowAction),
 }
 
+/// Mini player yang sedang dipakai.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mini {
+    /// Jendelanya sendiri, yang mengecil menjadi kartu.
+    Card,
+    /// Panel di tepi atas layar, di jendela seluas [`island::CANVAS`].
+    Top {
+        /// Jarak tempat panelnya dari tengah jendelanya, dalam titik.
+        lean: f32,
+        /// Panelnya perlu menyingkir ke balik tepi atas layar.
+        aside: bool,
+    },
+}
+
+/// Panel atas yang sedang digeser. Letaknya mengikuti penunjuk di layar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slide {
+    Start,
+    Move,
+    End,
+}
+
 /// Yang diminta dari jendela. Bilah judul Windows tidak dipakai, jadi
 /// tombol, geser, dan ubah ukuran jendela dikerjakan aplikasi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,6 +491,8 @@ pub struct ViewState {
     bar_song: Option<(String, f64)>,
     /// Baris lirik di mini player.
     pub(crate) ticker: mini::Ticker,
+    /// Panel atas, selama dipakai.
+    pub(crate) island: Island,
     /// Layar lirik, kalau sedang terbuka.
     pub(crate) stage: Option<Stage>,
     /// Kapan isi di samping sampul halaman Sedang diputar terakhir berganti.
@@ -504,6 +533,7 @@ impl Default for ViewState {
             notice_shown: None,
             bar_song: None,
             ticker: mini::Ticker::default(),
+            island: Island::default(),
             stage: None,
             beside_since: f64::NEG_INFINITY,
             suggest_since: f64::NEG_INFINITY,
@@ -602,10 +632,19 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     let window = ui.max_rect();
     follow_theme(ui, state, images, content);
     shortcuts(ui, state, content, &mut actions);
-    if content.mini {
-        state.stage = None;
-        mini::draw(ui, state, images, content, &mut actions);
-        return actions;
+    match content.mini {
+        Some(Mini::Top { lean, aside }) => {
+            state.stage = None;
+            island::draw(ui, state, images, content, island::Spot { lean, aside }, &mut actions);
+            return actions;
+        }
+        Some(Mini::Card) => {
+            state.stage = None;
+            mini::draw(ui, state, images, content, &mut actions);
+            return actions;
+        }
+        // Lain kali panelnya muncul dari balik tepi atas layar lagi.
+        None => state.island = Island::default(),
     }
     if content.player.song.is_none() {
         stage::close(state);
@@ -721,7 +760,7 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
         actions.push(Action::ToggleMini);
     }
     // Halaman di belakang dialog tidak ikut berpindah.
-    if !content.mini && state.settings.is_none() && state.playlist.is_none() {
+    if content.mini.is_none() && state.settings.is_none() && state.playlist.is_none() {
         // Esc yang menutup menu tidak ikut menutup layar liriknya.
         let menu = Popup::is_any_open(ui.ctx());
         let (lyrics, leave) = ui.input_mut(|input| {

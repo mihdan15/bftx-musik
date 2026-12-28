@@ -151,8 +151,9 @@ pub fn over_picture() -> Inks {
     swapped(current().over_picture())
 }
 
-/// Seperti [`over_picture`], untuk layar lirik. Warna sampulnya memenuhi
-/// seluruh jendela, jadi teks redupnya abu-abu terang tanpa rona tema.
+/// Seperti [`over_picture`], untuk layar lirik dan panel atas. Warna sampulnya
+/// memenuhi seluruh bidangnya, jadi teks redupnya abu-abu terang tanpa rona
+/// tema.
 pub fn over_cover() -> Inks {
     swapped(Palette { muted: [203, 203, 208], faint: [160, 160, 166], ..current().over_picture() })
 }

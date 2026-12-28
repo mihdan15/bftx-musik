@@ -1,5 +1,7 @@
-//! Mini player: jendela yang mengecil menjadi kotak pemutar, dengan sampul,
-//! tombol, posisi lagu, dan baris lirik yang sedang dinyanyikan.
+//! Mini player berbentuk kartu: jendela yang mengecil menjadi kotak pemutar,
+//! dengan sampul, tombol, posisi lagu, dan baris lirik yang sedang dinyanyikan.
+//! Bentuk lainnya ada di [`crate::island`], dan memakai bagian-bagian dari
+//! sini.
 //!
 //! Bidang kosongnya menggeser jendela, dan klik dua kali padanya kembali ke
 //! jendela besar.
@@ -32,6 +34,10 @@ const PAD: f32 = 16.0;
 /// Tinggi baris lirik dan baris posisi lagu.
 const LYRIC: f32 = 30.0;
 const TRACK: f32 = 40.0;
+/// Jarak antara dua gambar selama huruf liriknya menyala satu per satu. Untuk
+/// huruf sekecil ini kira-kira 30 kali sedetik sudah halus, dan mini player
+/// biasanya terbuka berjam-jam.
+const LIT_EVERY: Duration = Duration::from_millis(40);
 
 /// Ukuran jendela mini player. Lebih tinggi kalau baris liriknya tampil.
 pub fn size(settings: &Settings) -> Vec2 {
@@ -42,8 +48,7 @@ pub fn size(settings: &Settings) -> Vec2 {
 /// Menggambar seluruh jendela sebagai mini player.
 pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &Content<'_>, actions: &mut Vec<Action>) {
     let window = ui.max_rect();
-    let player = content.player;
-    let song = player.song.as_ref();
+    let song = content.player.song.as_ref();
     let url = content.cover;
 
     // Latar: sampul kabur, atau warna tema.
@@ -71,43 +76,16 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         actions.push(Action::Window(WindowAction::Drag));
     }
 
-    // Kembali ke jendela besar dan tutup, di pojok kanan atas. Tanda silangnya
-    // sejajar dengan tepi kanan isi yang lain.
-    let button =
-        |right: f32| Rect::from_center_size(pos2(window.right() - right, window.top() + PAD + 9.0), Vec2::splat(28.0));
-    let id = |salt: &str| Id::unique(("mini", salt));
-    let look = ButtonLook::Ghost;
-    if widgets::icon_button(ui, button(PAD + 37.0), id("besar"), Icon::Expand, "Kembali ke jendela besar", look, true)
-        .clicked()
-    {
-        actions.push(Action::ToggleMini);
-    }
-    if widgets::icon_button(ui, button(PAD + 6.0), id("tutup"), Icon::Close, "Tutup", look, true).clicked() {
-        actions.push(Action::Window(WindowAction::Close));
-    }
-
     let cover = Rect::from_min_size(window.min + vec2(PAD, PAD), Vec2::splat(COVER));
     let side = Rect::from_min_max(pos2(cover.right() + PAD, cover.top()), pos2(window.right() - PAD, cover.bottom()));
-    let texts = Rect::from_min_max(side.min, pos2(side.right() - 56.0, side.top() + 40.0));
+    corner(ui, side, actions);
     let Some(song) = song else {
-        painter_disc(ui, cover);
-        let text = "Belum ada lagu yang diputar. Kembali ke jendela besar untuk memilih lagu.";
-        let mut lines = parts::column(ui, texts.with_max_y(cover.bottom()), Align::Min);
-        lines.add(Label::new(RichText::new(text).font(theme::regular(13.5)).color(theme::muted())).wrap());
+        disc(ui, cover);
+        nothing(ui, side);
         return;
     };
     widgets::cover(ui, images, cover, url, CoverShape::Square);
-
-    let mut lines = parts::column(ui, texts, Align::Min);
-    lines.spacing_mut().item_spacing.y = 1.0;
-    lines.add(parts::plain_label(RichText::new(&song.title).font(theme::semibold(15.0)).color(theme::strong())));
-    let (second, ink) = match (&player.trouble, player.status) {
-        (Some(_), _) => ("Lagu ini tidak bisa diputar.".to_owned(), theme::warn()),
-        (None, Status::Loading) => ("Memuat lagu".to_owned(), theme::muted()),
-        (None, _) => (song.artist_line(), theme::strong().gamma_multiply(0.74)),
-    };
-    lines.add(parts::plain_label(RichText::new(second).font(theme::regular(13.0)).color(ink)));
-
+    names(ui, content, song, side);
     buttons(ui, content, song, side, actions);
     let mut top = cover.bottom();
     if content.settings.mini_lyrics {
@@ -119,8 +97,54 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     track(ui, state, content, row, actions);
 }
 
+/// Kembali ke jendela besar dan tutup, di pojok kanan atas `side`. Tanda
+/// silangnya sejajar dengan tepi kanannya.
+pub(crate) fn corner(ui: &mut Ui, side: Rect, actions: &mut Vec<Action>) {
+    let button = |right: f32| Rect::from_center_size(pos2(side.right() - right, side.top() + 9.0), Vec2::splat(28.0));
+    let id = |salt: &str| Id::unique(("mini", salt));
+    let look = ButtonLook::Ghost;
+    let name = "Kembali ke jendela besar";
+    if widgets::icon_button(ui, button(37.0), id("besar"), Icon::Expand, name, look, true).clicked() {
+        actions.push(Action::ToggleMini);
+    }
+    if widgets::icon_button(ui, button(6.0), id("tutup"), Icon::Close, "Tutup", look, true).clicked() {
+        actions.push(Action::Window(WindowAction::Close));
+    }
+}
+
+/// Bagian atas `side` di kiri tombol-tombol [`corner`].
+fn beside_corner(side: Rect) -> Rect {
+    side.with_max_x(side.right() - 56.0)
+}
+
+/// Keterangan di tempat judul, selama belum ada lagu.
+pub(crate) fn nothing(ui: &mut Ui, side: Rect) {
+    let text = "Belum ada lagu yang diputar. Kembali ke jendela besar untuk memilih lagu.";
+    let mut lines = parts::column(ui, beside_corner(side), Align::Min);
+    lines.add(Label::new(RichText::new(text).font(theme::regular(13.5)).color(theme::muted())).wrap());
+}
+
+/// Judul lagu dan penyanyinya, di atas `side`.
+pub(crate) fn names(ui: &mut Ui, content: &Content<'_>, song: &Song, side: Rect) {
+    let mut lines = parts::column(ui, beside_corner(side).with_max_y(side.top() + 40.0), Align::Min);
+    lines.spacing_mut().item_spacing.y = 1.0;
+    lines.add(parts::plain_label(RichText::new(&song.title).font(theme::semibold(15.0)).color(theme::strong())));
+    let (second, ink) = second_line(content, song);
+    lines.add(parts::plain_label(RichText::new(second).font(theme::regular(13.0)).color(ink)));
+}
+
+/// Yang tertulis di bawah judul: penyanyinya, atau apa yang sedang terjadi
+/// pada lagunya.
+pub(crate) fn second_line(content: &Content<'_>, song: &Song) -> (String, Color32) {
+    match (&content.player.trouble, content.player.status) {
+        (Some(_), _) => ("Lagu ini tidak bisa diputar.".to_owned(), theme::warn()),
+        (None, Status::Loading) => ("Memuat lagu".to_owned(), theme::muted()),
+        (None, _) => (song.artist_line(), theme::strong().gamma_multiply(0.74)),
+    }
+}
+
 /// Gambar piringan di tempat sampul, selama belum ada lagu.
-fn painter_disc(ui: &Ui, rect: Rect) {
+pub(crate) fn disc(ui: &Ui, rect: Rect) {
     ui.painter().rect_filled(rect, widgets::cover_radius(rect.width()), theme::surface());
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.34));
     widgets::paint_icon(ui.painter(), icon, Icon::Disc, theme::muted());
@@ -129,7 +153,7 @@ fn painter_disc(ui: &Ui, rect: Rect) {
 /// Hati, sebelumnya, putar, berikutnya, dan ulang, berjarak sama di sepanjang
 /// dasar `side`. Ikon pertamanya sejajar dengan judul lagu, dan yang terakhir
 /// dengan tepi kanannya.
-fn buttons(ui: &mut Ui, content: &Content<'_>, song: &Song, side: Rect, actions: &mut Vec<Action>) {
+pub(crate) fn buttons(ui: &mut Ui, content: &Content<'_>, song: &Song, side: Rect, actions: &mut Vec<Action>) {
     const MAIN: f32 = 38.0;
     const SMALL: f32 = 32.0;
     /// Setengah lebar gambar hati dan panah ulang di dalam tombolnya.
@@ -173,7 +197,14 @@ fn buttons(ui: &mut Ui, content: &Content<'_>, song: &Song, side: Rect, actions:
 
 /// Baris lirik yang sedang dinyanyikan. Mengekliknya tidak berbuat apa-apa,
 /// jadi jendelanya tetap bisa digeser dari sini.
-fn lyric(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, song: &Song, row: Rect, actions: &mut Vec<Action>) {
+pub(crate) fn lyric(
+    ui: &mut Ui,
+    state: &mut ViewState,
+    content: &Content<'_>,
+    song: &Song,
+    row: Rect,
+    actions: &mut Vec<Action>,
+) {
     let quiet = theme::strong().gamma_multiply(0.5);
     let mut sung = None;
     let (text, ink) = match content.lyrics {
@@ -194,7 +225,7 @@ fn lyric(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, song: &Song,
         Some(Load::Failed { .. }) => ("Lirik tidak bisa dimuat", quiet),
     };
     if state.ticker.show(ui, row, text, ink, sung) && content.player.status == Status::Playing {
-        gerak::keep_fading(ui.ctx());
+        ui.ctx().request_repaint_after(LIT_EVERY);
     }
 }
 
@@ -287,11 +318,11 @@ impl Said {
 }
 
 /// Posisi lagu, dengan waktu berjalan dan panjangnya.
-fn track(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, row: Rect, actions: &mut Vec<Action>) {
+pub(crate) fn track(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, row: Rect, actions: &mut Vec<Action>) {
     let player = content.player;
     let length = player.duration.filter(|length| !length.is_zero());
     let hours = length.is_some_and(|length| length.as_secs() >= 3600);
-    let width = if hours { 54.0 } else { 38.0 };
+    let width = if hours { 60.0 } else { 38.0 };
     let bar = Rect::from_min_max(pos2(row.left() + width, row.top()), pos2(row.right() - width, row.bottom()));
     let sought = state.seek_bar(ui, player, bar, Id::unique(("mini", "posisi")));
     if let Some(position) = sought.chosen {

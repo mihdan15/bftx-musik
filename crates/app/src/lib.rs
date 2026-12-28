@@ -21,6 +21,7 @@ mod gerak;
 pub mod gpu;
 pub mod identity;
 pub mod images;
+pub mod island;
 pub mod login;
 pub mod logo;
 pub mod media;
@@ -69,10 +70,10 @@ use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
 use crate::playlists::{PlaylistId, Playlists};
 use crate::single::{Ask, Asks};
-use crate::store::{Library, SavedAccount, Session as LastSession, Settings, Store};
+use crate::store::{Library, MiniLook, SavedAccount, Session as LastSession, Settings, Store};
 use crate::tray::{Tray, TrayCommand};
 use crate::view::{
-    AccountState, Action, Content, Load, Route, SearchResults, Setting, SleepChoice, SleepShown, UpdateState,
+    AccountState, Action, Content, Load, Route, SearchResults, Setting, SleepChoice, SleepShown, Slide, UpdateState,
     ViewState, WindowAction,
 };
 
@@ -475,12 +476,44 @@ fn window_title(player: &Snapshot) -> String {
     }
 }
 
+/// Layar tempat titik `at`, dalam piksel. Kalau layarnya sudah dicabut, layar
+/// utama.
+fn top_screen(at: egui::Pos2) -> egui::Rect {
+    let main = || place::screen(egui::Pos2::ZERO);
+    place::screen(at).or_else(main).unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0)))
+}
+
 /// Lapisan jendela mini player.
 fn mini_level(on_top: bool) -> egui::WindowLevel {
     if on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }
 }
 
-/// Jendela besar sebelum mengecil menjadi mini player.
+/// Panel atas yang digeser ke dekat tengah layar menempel di tengahnya. Dalam
+/// titik.
+const DRAWN_IN: f32 = 24.0;
+
+/// Mini player yang menggantikan jendela besarnya.
+#[derive(Debug, Clone, Copy)]
+enum Mini {
+    /// Jendelanya sendiri mengecil menjadi kartu. Isinya jendela besarnya
+    /// sebelum itu.
+    Card(BigWindow),
+    Top(TopPanel),
+}
+
+/// Panel di tepi atas layar. Jendela besarnya disembunyikan utuh.
+#[derive(Debug, Clone, Copy)]
+struct TopPanel {
+    /// Titik di layar tempat panelnya, dalam piksel layar. Hanya untuk
+    /// mengenali layarnya. Letaknya di pengaturan.
+    screen: egui::Pos2,
+    /// Jarak penunjuk dari tengah panelnya selama digeser, dalam piksel.
+    grip: Option<f32>,
+    /// Panelnya perlu menyingkir.
+    aside: bool,
+}
+
+/// Jendela besar sebelum mengecil menjadi kartu.
 #[derive(Debug, Clone, Copy)]
 struct BigWindow {
     /// Ukuran isinya, dalam titik.
@@ -528,8 +561,10 @@ pub struct App {
     /// Hasil pemeriksaan versi baru, dan kapan versi baru dicari lagi.
     update: UpdateState,
     update_due: Instant,
-    /// Jendela besar yang ditinggalkan selama mini player dipakai.
-    mini: Option<BigWindow>,
+    /// Mini player, selama dipakai.
+    mini: Option<Mini>,
+    /// Panel atas tidak bisa dibuka di komputer ini, jadi yang dipakai kartu.
+    no_panel: bool,
     /// Akun Google dan pustaka YouTube Music-nya.
     account: AccountState,
     /// Bertambah tiap kali sesi akun berganti, supaya jawaban untuk sesi
@@ -675,6 +710,7 @@ impl App {
             update,
             update_due,
             mini: None,
+            no_panel: false,
             account,
             account_generation: 0,
             checkups: Checkups::default(),
@@ -822,7 +858,7 @@ impl App {
         &self.update
     }
 
-    /// Jendelanya sedang menjadi mini player.
+    /// Mini player sedang menggantikan jendela besarnya.
     pub fn is_mini(&self) -> bool {
         self.mini.is_some()
     }
@@ -1065,7 +1101,13 @@ impl App {
                 .and_then(|song| self.translations.get(&(song.video_id.clone(), self.settings.translate_to.clone()))),
             latin: snapshot.song.as_ref().and_then(|song| self.latin.get(&song.video_id)),
             update: &self.update,
-            mini: self.mini.is_some(),
+            mini: self.mini.map(|mini| match mini {
+                Mini::Card(_) => view::Mini::Card,
+                Mini::Top(top) => {
+                    let lean = self.top_place(top).1 / self.ctx.pixels_per_point();
+                    view::Mini::Top { lean, aside: top.aside }
+                }
+            }),
             player: &snapshot,
             cover: cover_of(&self.library, &snapshot),
             suggestions: self.suggestions.as_ref(),
@@ -1258,6 +1300,7 @@ impl App {
             }
             Action::Set(setting) => self.set(setting),
             Action::ToggleMini => self.toggle_mini(),
+            Action::SlideMini(slide) => self.slide_mini(slide, place::cursor()),
             Action::CheckUpdate => self.check_update(),
             Action::OpenDataFolder => {
                 if let Some(folder) = self.store.folder() {
@@ -1437,9 +1480,10 @@ impl App {
             Setting::TranslateTo(code) => settings.translate_to = code.to_owned(),
             Setting::Latin(on) => settings.latin = on,
             Setting::LyricsSize(size) => settings.lyrics_size = size,
+            Setting::MiniLook(look) => settings.mini_look = look,
             Setting::MiniOnTop(on) => {
                 settings.mini_on_top = on;
-                if self.mini.is_some() {
+                if matches!(self.mini, Some(Mini::Card(_))) {
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(mini_level(on)));
                 }
             }
@@ -1468,9 +1512,57 @@ impl App {
         }
     }
 
-    /// Mengecilkan jendela menjadi mini player, atau mengembalikan jendela
-    /// besarnya ke ukuran dan tempat semula.
+    /// Membuka mini player dengan bentuk pilihan pengguna, atau kembali ke
+    /// jendela besarnya.
     fn toggle_mini(&mut self) {
+        match (self.mini, self.settings.mini_look) {
+            (Some(Mini::Top(_)), _) => self.mini = None,
+            (None, MiniLook::Top) if !self.no_panel => {
+                // Di layar tempat jendela besarnya.
+                let screen = self.ctx.input(|input| {
+                    let outer = input.viewport().outer_rect;
+                    outer.map(|outer| outer.center() * input.pixels_per_point())
+                });
+                let screen = screen.unwrap_or_default();
+                self.mini = Some(Mini::Top(TopPanel { screen, grip: None, aside: false }));
+            }
+            _ => self.toggle_card(),
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// Tengah jendela panel atas di layar, dan jarak tempat panelnya dari sana.
+    /// Keduanya dalam piksel.
+    fn top_place(&self, top: TopPanel) -> (egui::Pos2, f32) {
+        let scale = self.ctx.pixels_per_point();
+        place::on_top(top_screen(top.screen), self.settings.mini_top, island::SMALL * scale, island::WIDEST * scale)
+    }
+
+    /// Menggeser panel atas mengikuti penunjuk yang ada di `cursor`. Panelnya
+    /// bisa dibawa ke layar lain.
+    fn slide_mini(&mut self, slide: Slide, cursor: Option<egui::Pos2>) {
+        let (Some(Mini::Top(mut top)), Some(cursor)) = (self.mini, cursor) else { return };
+        match (slide, top.grip) {
+            (Slide::Start, _) => {
+                let (middle, lean) = self.top_place(top);
+                top.grip = Some(cursor.x - middle.x - lean);
+            }
+            (Slide::Move, Some(grip)) => {
+                top.screen = cursor;
+                let near = DRAWN_IN * self.ctx.pixels_per_point();
+                self.settings.mini_top = place::part_of(top_screen(cursor), cursor.x - grip, near);
+                self.settings_changed = Some(Instant::now());
+            }
+            (Slide::Move, None) => {}
+            (Slide::End, _) => top.grip = None,
+        }
+        self.mini = Some(Mini::Top(top));
+        self.ctx.request_repaint();
+    }
+
+    /// Mengecilkan jendelanya menjadi kartu, atau mengembalikan jendela
+    /// besarnya ke ukuran dan tempat semula.
+    fn toggle_card(&mut self) {
         use egui::ViewportCommand as Command;
         let ctx = self.ctx.clone();
         let send = |command: Command| ctx.send_viewport_cmd(command);
@@ -1486,7 +1578,7 @@ impl App {
         });
         // Dalam piksel layar.
         let now = outer.map(|outer| outer * scale);
-        if let Some(big) = self.mini.take() {
+        if let Some(Mini::Card(big)) = self.mini.take() {
             snaps(true);
             send(Command::WindowLevel(egui::WindowLevel::Normal));
             // Dipindahkan dulu, supaya ukurannya dihitung dengan skala layar
@@ -1504,11 +1596,11 @@ impl App {
         let size = mini::size(&self.settings);
         let last = self.settings.mini_corner.map(|[x, y]| egui::pos2(x as f32, y as f32));
         let corner = place::folded(last, size * scale, now, place::screen);
-        self.mini = Some(BigWindow {
+        self.mini = Some(Mini::Card(BigWindow {
             size: self.settings.window.unwrap_or(WINDOW).into(),
             corner: now.filter(|_| !maximized).map(|now| now.min),
             maximized,
-        });
+        }));
         if maximized {
             send(Command::Maximized(false));
         }
@@ -1798,7 +1890,12 @@ impl App {
         }
     }
 
+    /// Menampilkan jendelanya. Panel atas ditutup, karena panelnya sendiri
+    /// sudah selalu terlihat: yang dicari pengguna jendela besarnya.
     fn show_window(&mut self, ctx: &egui::Context) {
+        if matches!(self.mini, Some(Mini::Top(_))) {
+            self.mini = None;
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1842,9 +1939,14 @@ impl App {
     }
 
     /// Mencatat ukuran dan letak jendelanya, untuk dibuka seperti itu lain
-    /// kali.
+    /// kali. Letak panel atas dicatat waktu digeser.
     fn follow_window(&mut self, ctx: &egui::Context) {
-        let (settings, mini) = (&mut self.settings, self.mini.is_some());
+        let mini = match self.mini {
+            None => false,
+            Some(Mini::Card(_)) => true,
+            Some(Mini::Top(_)) => return,
+        };
+        let settings = &mut self.settings;
         let changed = ctx.input(|input| {
             let window = input.viewport();
             if mini {
@@ -2139,6 +2241,9 @@ impl window::Program for App {
             crash::opened();
         }
         self.attach_media(frame.handle());
+        if let Some(Mini::Top(top)) = &mut self.mini {
+            top.aside = frame.aside();
+        }
         self.tick(ctx);
     }
 
@@ -2149,6 +2254,23 @@ impl window::Program for App {
 
     fn background(&self) -> egui::Color32 {
         theme::bg()
+    }
+
+    fn panel(&self) -> Option<window::Panel> {
+        let Some(Mini::Top(top)) = self.mini else { return None };
+        let (middle, _) = self.top_place(top);
+        let panel = &self.view.island;
+        let gone = self.hidden || (top.aside && panel.is_gone());
+        Some(window::Panel {
+            corner: middle - egui::vec2(island::CANVAS.x / 2.0 * self.ctx.pixels_per_point(), 0.0),
+            size: island::CANVAS,
+            area: (!gone).then(|| panel.area()),
+        })
+    }
+
+    fn without_panel(&mut self, _why: String) {
+        (self.no_panel, self.mini) = (true, None);
+        self.toggle_card();
     }
 
     fn rest(&mut self) {
@@ -2167,6 +2289,7 @@ mod tests {
     use bftx_musik_core::model::Named;
 
     use super::*;
+    use crate::window::Program as _;
 
     /// Aplikasi dengan data di folder kosong, dan permintaannya hanya dicatat.
     #[cfg(windows)]
@@ -2307,6 +2430,94 @@ mod tests {
         let saved = desk.store.load_session().expect("sesinya tersimpan");
         assert_eq!(titles(&saved.queue), ["satu", "dua", "empat", "tiga"]);
         assert_eq!((saved.index, saved.position), (1, 30.0));
+    }
+
+    /// Aplikasi dengan panel atas yang sedang terbuka.
+    #[cfg(windows)]
+    fn on_top_panel(name: &str) -> Desk {
+        let mut desk = Desk::new(name);
+        assert_eq!(desk.app.panel(), None);
+        desk.app.apply(Action::Set(Setting::MiniLook(MiniLook::Top)));
+        desk.app.apply(Action::ToggleMini);
+        assert!(desk.app.is_mini());
+        desk
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_top_panel_hangs_from_the_middle_of_the_screen() {
+        let mut desk = on_top_panel("panel");
+        let screen = top_screen(egui::Pos2::ZERO);
+        let panel = desk.app.panel().expect("panelnya terbuka");
+        assert_eq!(panel.size, island::CANVAS);
+        assert_eq!(panel.corner, egui::pos2(screen.center().x - island::CANVAS.x / 2.0, screen.top()));
+        let area = panel.area.expect("panelnya tampil");
+        assert!((area.center().x - island::CANVAS.x / 2.0).abs() < 0.1, "{area:?}");
+
+        // Digeser 300 piksel ke kiri, dan ke dekat tengah lagi.
+        let at = |x: f32| Some(egui::pos2(screen.center().x + x, screen.top() + 8.0));
+        desk.app.apply(Action::SlideMini(Slide::Move));
+        assert_eq!(desk.app.settings.mini_top, 0.5, "belum dipegang");
+        desk.app.slide_mini(Slide::Start, at(40.0));
+        desk.app.slide_mini(Slide::Move, at(-260.0));
+        assert!((desk.app.panel().unwrap().corner.x - (panel.corner.x - 300.0)).abs() < 0.1);
+        desk.app.slide_mini(Slide::Move, at(50.0));
+        assert_eq!(desk.app.settings.mini_top, 0.5, "menempel di tengah");
+        // Di ujung layar, panel kecilnya sampai ke tepinya.
+        desk.app.slide_mini(Slide::Move, at(-5000.0));
+        desk.app.slide_mini(Slide::End, at(-5000.0));
+        let Some(Mini::Top(top)) = desk.app.mini else { panic!("panelnya tertutup") };
+        let (middle, lean) = desk.app.top_place(top);
+        assert!((middle.x + lean - screen.left() - island::SMALL / 2.0).abs() < 0.1);
+        assert!(desk.app.settings_changed.is_some(), "letaknya disimpan");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_top_panel_leaves_the_screen_and_comes_back() {
+        let mut desk = on_top_panel("panel-menyingkir");
+        // Baru hilang sesudah seluruhnya naik keluar dari layar.
+        let aside = |desk: &mut Desk, aside: bool| {
+            let Some(Mini::Top(top)) = &mut desk.app.mini else { panic!("panelnya tertutup") };
+            top.aside = aside;
+        };
+        let draw = |desk: &mut Desk, frames: usize| {
+            let ctx = desk.app.ctx.clone();
+            for _ in 0..frames {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| desk.app.frame(ui));
+                output.textures_delta.clear();
+            }
+        };
+        draw(&mut desk, 120);
+        aside(&mut desk, true);
+        assert!(desk.app.panel().unwrap().area.is_some());
+        draw(&mut desk, 120);
+        assert_eq!(desk.app.panel().unwrap().area, None);
+        aside(&mut desk, false);
+        assert!(desk.app.panel().unwrap().area.is_some(), "digambar dulu, lalu turun lagi");
+
+        // Tombol tutup menyembunyikannya, dan ikon baki membuka jendela besar.
+        desk.app.hidden = true;
+        assert_eq!(desk.app.panel().unwrap().area, None);
+        let ctx = desk.app.ctx.clone();
+        desk.app.show_window(&ctx);
+        assert_eq!((desk.app.panel(), desk.app.is_mini(), desk.app.hidden), (None, false, false));
+        desk.app.apply(Action::ToggleMini);
+        desk.app.apply(Action::ToggleMini);
+        assert_eq!((desk.app.panel(), desk.app.is_mini()), (None, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_card_is_used_where_the_top_panel_cannot_open() {
+        let mut desk = on_top_panel("tanpa-panel");
+        desk.app.without_panel("tidak didukung".to_owned());
+        assert_eq!((desk.app.panel(), desk.app.is_mini()), (None, true));
+        desk.app.apply(Action::ToggleMini);
+        assert!(!desk.app.is_mini());
+        desk.app.apply(Action::ToggleMini);
+        assert_eq!((desk.app.panel(), desk.app.is_mini()), (None, true), "tidak dicoba lagi");
+        assert_eq!(desk.app.settings.mini_look, MiniLook::Top, "pilihannya tetap");
     }
 
     #[cfg(windows)]

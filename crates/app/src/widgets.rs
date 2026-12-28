@@ -1,5 +1,6 @@
 //! Kendali yang digambar sendiri: ikon, tombol, batang geser, dan sampul.
 
+use std::cell::Cell;
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
 
@@ -122,6 +123,31 @@ pub enum ButtonLook {
     Close,
 }
 
+thread_local! {
+    /// Nama tombol tidak muncul saat ditunjuk, lihat [`without_hints`].
+    static NO_HINTS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Selama nilai ini dipegang, nama tombol tidak muncul saat tombolnya
+/// ditunjuk. Untuk jendela yang terlalu kecil untuk memuatnya.
+#[must_use = "keterangannya langsung kembali kalau nilai ini tidak dipegang"]
+pub struct NoHints(bool);
+
+pub fn without_hints() -> NoHints {
+    NoHints(NO_HINTS.replace(true))
+}
+
+impl Drop for NoHints {
+    fn drop(&mut self) {
+        NO_HINTS.set(self.0);
+    }
+}
+
+/// Memunculkan nama tombolnya selama ditunjuk.
+fn hint(response: Response, label: &str) -> Response {
+    if NO_HINTS.get() { response } else { response.on_hover_text(label) }
+}
+
 /// Tombol berisi ikon. `label` dibacakan pembaca layar dan muncul saat tombol
 /// ditunjuk.
 pub fn icon_button(
@@ -218,7 +244,7 @@ pub fn icon_button(
         paint_icon(painter, area, icon, ink);
     }
 
-    if enabled { response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label) } else { response }
+    if enabled { hint(response.on_hover_cursor(CursorIcon::PointingHand), label) } else { response }
 }
 
 /// Menggambar ikon di dalam `area`. Titik-titiknya ditulis dalam satuan 0
@@ -596,7 +622,7 @@ pub fn heart_button(ui: &mut Ui, rect: Rect, id: Id, liked: bool, label: &str) -
         (false, false) => (Icon::Heart, theme::muted()),
     };
     paint_icon(painter, area, icon, color);
-    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
+    hint(response.on_hover_cursor(CursorIcon::PointingHand), label)
 }
 
 /// Tiga perempat lingkaran yang berputar, tanda sesuatu sedang dimuat. Digambar

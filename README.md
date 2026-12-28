@@ -40,7 +40,7 @@ Aplikasi Windows tidak butuh Visual C++ Redistributable. Installer dan exe-nya b
 - Koleksi di perangkat: lagu disukai, playlist buatan sendiri, album, playlist, dan penyanyi yang disimpan, dan riwayat putar.
 - Masuk dengan akun Google dengan cara tidak resmi yang sama seperti Aeri, untuk membaca pustaka YouTube Music akun itu. Foto akunnya tampil di kanan atas. Kata sandi diketik di halaman Google sendiri, dan sesinya disimpan terenkripsi.
 - Pemberitahuan di dalam aplikasi kalau ada versi baru. Bisa dimatikan di Pengaturan.
-- Windows: mini player, tombol media di papan ketik, kontrol media Windows, ikon di baki sistem, dan mode portabel. Ctrl+M membuka mini player, dan pintasan lainnya ada di Pengaturan.
+- Windows: mini player berupa kartu atau panel di tepi atas layar, tombol media di papan ketik, kontrol media Windows, ikon di baki sistem, dan mode portabel. Ctrl+M membuka mini player, dan pintasan lainnya ada di Pengaturan.
 - Android: musik tetap berjalan saat layar mati atau aplikasi ditutup, dengan notifikasi pemutar dan tombol headset.
 
 ## Membangun

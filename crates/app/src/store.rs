@@ -25,7 +25,7 @@ use bftx_musik_core::model::{Account, HomeMusic, Link, Song, Target};
 use bftx_musik_core::palette;
 use bftx_musik_core::queue::Repeat;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::playlists::Playlists;
 
@@ -73,6 +73,31 @@ impl LyricsSize {
             LyricsSize::Large => 30.0,
         }
     }
+}
+
+/// Bentuk mini player.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MiniLook {
+    /// Jendelanya mengecil menjadi kartu.
+    #[default]
+    Card,
+    /// Panel kecil yang menempel di tepi atas layar.
+    Top,
+}
+
+impl MiniLook {
+    pub const ALL: [(MiniLook, &str); 2] = [(MiniLook::Card, "Kartu"), (MiniLook::Top, "Panel atas")];
+}
+
+/// Nilai yang belum dikenal versi ini, misalnya sesudah kembali dari versi yang
+/// lebih baru, dibaca sebagai nilai bawaan. Pengaturan yang lain tetap.
+fn known<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// Pengaturan yang diingat antar sesi.
@@ -126,12 +151,16 @@ pub struct Settings {
     /// Bacaan Latin tampil di bawah lirik beraksara lain.
     pub latin: bool,
     pub lyrics_size: LyricsSize,
-    /// Mini player tetap di atas jendela lain.
+    #[serde(deserialize_with = "known")]
+    pub mini_look: MiniLook,
+    /// Mini player tetap di atas jendela lain. Panel atas selalu begitu.
     pub mini_on_top: bool,
     /// Mini player menampilkan baris lirik yang sedang dinyanyikan.
     pub mini_lyrics: bool,
-    /// Pojok kiri atas mini player terakhir, dalam piksel layar.
+    /// Pojok kiri atas kartunya yang terakhir, dalam piksel layar.
     pub mini_corner: Option<[i32; 2]>,
+    /// Letak tengah panel atas di sepanjang tepi atas layar, dari 0 sampai 1.
+    pub mini_top: f32,
     /// Sekali sehari aplikasi memeriksa apakah ada versi baru.
     pub check_updates: bool,
     /// Saat versi baru terakhir diperiksa, dalam detik sejak 1970.
@@ -165,9 +194,11 @@ impl Default for Settings {
             translate_to: "id".to_owned(),
             latin: false,
             lyrics_size: LyricsSize::Medium,
+            mini_look: MiniLook::Card,
             mini_on_top: true,
             mini_lyrics: true,
             mini_corner: None,
+            mini_top: 0.5,
             check_updates: true,
             update_checked: None,
             update_found: None,
@@ -626,9 +657,11 @@ mod tests {
             translate_to: "en".to_owned(),
             latin: true,
             lyrics_size: LyricsSize::Large,
+            mini_look: MiniLook::Top,
             mini_on_top: false,
             mini_lyrics: false,
             mini_corner: Some([-40, 900]),
+            mini_top: 0.25,
             check_updates: false,
             update_checked: Some(1_797_900_000),
             update_found: Some("9.9.9".to_owned()),
@@ -655,6 +688,11 @@ mod tests {
         // Isian yang hilang memakai nilai bawaan, isian yang tidak dikenal dilewati.
         fs::write(folder.join(SETTINGS), r#"{"volume": 0.4, "tema": "gelap"}"#).unwrap();
         assert_eq!(store.load_settings(), Settings { volume: 0.4, ..Settings::default() });
+        // Bentuk mini player dari versi yang lebih baru dibaca sebagai kartu.
+        fs::write(folder.join(SETTINGS), r#"{"volume": 0.4, "mini_look": "Piringan"}"#).unwrap();
+        assert_eq!(store.load_settings(), Settings { volume: 0.4, ..Settings::default() });
+        fs::write(folder.join(SETTINGS), r#"{"mini_look": "Top"}"#).unwrap();
+        assert_eq!(store.load_settings().mini_look, MiniLook::Top);
 
         // Berkas rusak disisihkan, tidak ditimpa.
         fs::write(folder.join(LIBRARY), "{ bukan json").unwrap();

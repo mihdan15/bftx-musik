@@ -16,7 +16,7 @@ use egui::{
 
 use crate::images::Images;
 use crate::pages::{CHECKING, SESSION_EXPIRED, SIGNING_IN};
-use crate::store::LyricsSize;
+use crate::store::{LyricsSize, MiniLook};
 use crate::view::{AccountState, Action, Content, Setting, UpdateState, ViewState};
 use crate::widgets::{self, ButtonLook, ChipState, ChoiceLook, CoverShape, Fader, Icon, PillLook};
 use crate::{gerak, paint, parts, theme};
@@ -45,6 +45,7 @@ const ACCENT: &str = "Warna aksen";
 const BACKDROP: &str = "Latar dari sampul lagu";
 const SIDE_COVER: &str = "Sampul di sisi kiri";
 const HOME_MUSIC: &str = "Musik di beranda";
+const MINI_LOOK: &str = "Bentuk mini player";
 const OPEN_MINI: &str = "Buka mini player";
 const MINI_ON_TOP: &str = "Tetap di atas jendela lain";
 const MINI_LYRICS: &str = "Baris lirik di mini player";
@@ -119,7 +120,7 @@ impl Section {
 
 /// Yang bisa dicari: bagiannya, judul barisnya, dan kata lain yang mungkin
 /// diketik orang untuk mencarinya.
-const ENTRIES: [(Section, &str, &str); 26] = [
+const ENTRIES: [(Section, &str, &str); 27] = [
     (Section::Playback, AUTOPLAY, "autoplay radio otomatis lanjut"),
     (Section::Playback, NORMALIZE, "normalisasi volume nyaring loudness"),
     (Section::Equalizer, EQUALIZER, "eq nada suara"),
@@ -133,6 +134,7 @@ const ENTRIES: [(Section, &str, &str); 26] = [
     (Section::Look, BACKDROP, "blur kabur gambar"),
     (Section::Look, SIDE_COVER, "gambar album"),
     (Section::Look, HOME_MUSIC, "fyp internasional luar negeri barat kpop lokal indonesia"),
+    (Section::Mini, MINI_LOOK, "kartu panel atas dynamic island notch"),
     (Section::Mini, OPEN_MINI, "jendela kecil"),
     (Section::Mini, MINI_ON_TOP, "always on top"),
     (Section::Mini, MINI_LYRICS, "jendela kecil"),
@@ -484,9 +486,14 @@ fn button_row(ui: &mut Ui, dialog: &mut Dialog, title: &'static str, detail: &st
 
 /// Judul kecil di atas sekelompok pilihan.
 fn heading(ui: &mut Ui, dialog: &mut Dialog, title: &'static str) {
+    let rect = heading_text(ui, title);
+    dialog.mark(ui, title, rect);
+}
+
+fn heading_text(ui: &mut Ui, title: &str) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     parts::text_in(ui, rect, Align::Min, RichText::new(title).font(theme::semibold(15.0)).color(theme::strong()));
-    dialog.mark(ui, title, rect);
+    rect
 }
 
 fn note(ui: &mut Ui, text: &str, size: f32) {
@@ -697,17 +704,37 @@ fn theme_card(
     size: Vec2,
     selected: bool,
 ) -> Response {
-    const ROUND: u8 = 12;
+    let about = About { kind: "Tema", name, detail: "" };
+    picture_card(ui, about, size, selected, |ui, sample| {
+        let _inks = theme::preview(colors);
+        theme_sample(ui, images, sample, picture, CARD_ROUND);
+    })
+}
+
+/// Sudut gambar di kartu pilihan.
+const CARD_ROUND: u8 = 12;
+
+/// Tulisan di bawah gambar sebuah kartu pilihan. `kind` jenis pilihannya,
+/// dibacakan pembaca layar sebelum namanya.
+struct About<'a> {
+    kind: &'a str,
+    name: &'a str,
+    /// Boleh kosong.
+    detail: &'a str,
+}
+
+/// Pilihan berupa gambar dari `paint`, dengan namanya di bawahnya.
+fn picture_card(ui: &mut Ui, about: About<'_>, size: Vec2, selected: bool, paint: impl FnOnce(&Ui, Rect)) -> Response {
+    const ROUND: u8 = CARD_ROUND;
+    let About { kind, name, detail } = about;
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, format!("Tema {name}")));
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, format!("{kind} {name}")));
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let sample = rect.with_max_y(rect.bottom() - 32.0);
-    {
-        let _inks = theme::preview(colors);
-        theme_sample(ui, images, sample, picture, ROUND);
-    }
+    let below = if detail.is_empty() { 32.0 } else { 32.0 + DETAIL };
+    let sample = rect.with_max_y(rect.bottom() - below);
+    paint(ui, sample);
     let lit = response.hovered() || response.has_focus();
     let painter = ui.painter();
     if selected {
@@ -720,15 +747,23 @@ fn theme_card(
         let edge = if lit { theme::veil(110) } else { theme::line() };
         painter.rect_stroke(sample, ROUND, Stroke::new(1.0, edge), StrokeKind::Outside);
     }
-    let label = Rect::from_min_max(pos2(rect.left() + 2.0, sample.bottom() + 2.0), rect.max);
+    let label = Rect::from_min_size(sample.left_bottom() + vec2(2.0, 2.0), vec2(rect.width() - 4.0, 30.0));
     let (font, ink) = if selected {
         (theme::semibold(13.5), theme::strong())
     } else {
         (theme::regular(13.5), if lit { theme::strong() } else { theme::text() })
     };
     parts::text_in(ui, label, Align::Min, RichText::new(name).font(font).color(ink));
+    if !detail.is_empty() {
+        let area = Rect::from_min_max(pos2(label.left(), label.bottom() - 2.0), rect.max);
+        let text = parts::clamped_label(detail, theme::regular(12.5), theme::muted(), 2);
+        parts::column(ui, area, Align::Min).add(text);
+    }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
+
+/// Tinggi dua baris keterangan di bawah nama sebuah kartu pilihan.
+const DETAIL: f32 = 34.0;
 
 /// Contoh jendela di `rect`, digambar dengan warna yang sedang dipakai:
 /// sisi kiri, lembar isi dengan spanduk dan sampul, dan bilah pemutar.
@@ -838,17 +873,122 @@ fn look(ui: &mut Ui, dialog: &mut Dialog, content: &Content<'_>, actions: &mut V
 
 fn mini(ui: &mut Ui, dialog: &mut Dialog, content: &Content<'_>, actions: &mut Vec<Action>) {
     let settings = content.settings;
-    let detail = "Jendela mengecil menjadi kotak pemutar. Tombolnya juga ada di bilah pemutar, dan pintasannya Ctrl+M.";
+    let look = settings.mini_look;
+    mini_looks(ui, dialog, look, actions);
+    let detail = match look {
+        MiniLook::Card => "Tombolnya juga ada di bilah pemutar, dan pintasannya Ctrl+M.",
+        MiniLook::Top => {
+            "Tombolnya juga ada di bilah pemutar, dan pintasannya Ctrl+M. Klik dua kali panelnya untuk kembali ke jendela ini."
+        }
+    };
     if button_row(ui, dialog, OPEN_MINI, detail, "Buka", "Buka mini player") {
         actions.push(Action::ToggleMini);
     }
-    let detail = "Mini player tidak tertutup jendela aplikasi lain.";
+    let detail = match look {
+        MiniLook::Card => "Mini player tidak tertutup jendela aplikasi lain.",
+        MiniLook::Top => "Hanya untuk bentuk Kartu. Panel atas selalu di atas jendela lain.",
+    };
     if switch(ui, dialog, MINI_ON_TOP, detail, settings.mini_on_top) {
         actions.push(Action::Set(Setting::MiniOnTop(!settings.mini_on_top)));
     }
-    let detail = "Baris yang sedang dinyanyikan tampil di bawah judul lagu.";
+    let detail = match look {
+        MiniLook::Card => "Baris yang sedang dinyanyikan tampil di bawah judul lagu.",
+        MiniLook::Top => "Baris yang sedang dinyanyikan tampil menggantikan judul lagu.",
+    };
     if switch(ui, dialog, MINI_LYRICS, detail, settings.mini_lyrics) {
         actions.push(Action::Set(Setting::MiniLyrics(!settings.mini_lyrics)));
+    }
+}
+
+/// Pilihan bentuk mini player, masing-masing dengan gambar tempatnya di layar.
+fn mini_looks(ui: &mut Ui, dialog: &mut Dialog, chosen: MiniLook, actions: &mut Vec<Action>) {
+    const GAP: f32 = 16.0;
+    const COLUMNS: usize = 2;
+    let side = (ui.available_width() - GAP) / COLUMNS as f32;
+    let size = vec2(side, (side * 0.44).round() + 32.0 + DETAIL);
+    let top = heading_text(ui, MINI_LOOK).top();
+    ui.add_space(2.0);
+    for row in MiniLook::ALL.chunks(COLUMNS) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for (look, name) in row {
+                let detail = match look {
+                    MiniLook::Card => "Kotak kecil yang bisa ditaruh di mana saja di layar.",
+                    MiniLook::Top => "Menempel di tepi atas layar dan membesar saat ditunjuk. Bisa digeser ke samping.",
+                };
+                let about = About { kind: "Bentuk", name, detail };
+                let paint = |ui: &Ui, rect: Rect| look_sample(ui, rect, *look);
+                if picture_card(ui, about, size, *look == chosen, paint).clicked() && *look != chosen {
+                    actions.push(Action::Set(Setting::MiniLook(*look)));
+                }
+            }
+        });
+    }
+    let area = Rect::from_min_max(pos2(ui.min_rect().left(), top), ui.min_rect().right_bottom());
+    dialog.mark(ui, MINI_LOOK, area);
+}
+
+/// Layar kecil di `rect` dengan satu jendela aplikasi lain dan bilah tugas, dan
+/// mini player berbentuk `look` di tempatnya.
+fn look_sample(ui: &Ui, rect: Rect, look: MiniLook) {
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let unit = rect.width() / 280.0;
+    let bottom = rect.height() / unit;
+    let area = |left: f32, top: f32, right: f32, bottom: f32| {
+        Rect::from_min_max(rect.min + vec2(left, top) * unit, rect.min + vec2(right, bottom) * unit)
+    };
+    let bar = |left: f32, top: f32, width: f32, height: f32, color: Color32| {
+        painter.rect_filled(area(left, top, left + width, top + height), height * unit / 2.0, color);
+    };
+    painter.rect_filled(rect, CARD_ROUND, theme::mix(theme::surface(), theme::accent(), 0.16));
+    // Jendela aplikasi lain.
+    painter.rect_filled(area(38.0, 12.0, 242.0, bottom - 24.0), 6.0 * unit, theme::panel());
+    painter.rect_filled(area(38.0, 24.0, 242.0, 25.0), 0, theme::line());
+    for (row, width) in [92.0, 128.0, 74.0, 110.0].into_iter().enumerate() {
+        bar(52.0, 38.0 + 13.0 * row as f32, width, 4.0, theme::surface_high());
+    }
+    // Bilah tugas.
+    let corners = CornerRadius { sw: CARD_ROUND, se: CARD_ROUND, ..CornerRadius::ZERO };
+    painter.rect_filled(area(0.0, bottom - 14.0, 280.0, bottom), corners, theme::bg());
+    for icon in 0..5 {
+        bar(116.0 + 11.0 * icon as f32, bottom - 9.5, 5.0, 5.0, theme::faint().gamma_multiply(0.6));
+    }
+
+    // Mini playernya gelap seperti aslinya, juga di tema terang.
+    let _inks = theme::over_cover();
+    let fill = theme::mix(theme::bg(), theme::accent(), 0.10);
+    let outline = Stroke::new(1.0, theme::veil(44));
+    let art = theme::mix(theme::surface_high(), theme::accent(), 0.6);
+    match look {
+        MiniLook::Card => {
+            let (left, top) = (164.0, bottom - 74.0);
+            let card = area(left, top, 272.0, top + 54.0);
+            painter.rect_filled(card, 7.0 * unit, fill);
+            painter.rect_stroke(card, 7.0 * unit, outline, StrokeKind::Inside);
+            painter.rect_filled(area(left + 7.0, top + 7.0, left + 35.0, top + 35.0), 4.0 * unit, art);
+            bar(left + 42.0, top + 9.0, 42.0, 4.0, theme::strong());
+            bar(left + 42.0, top + 16.0, 26.0, 3.0, theme::muted());
+            for (index, side) in [(0.0, 4.0), (1.0, 9.0), (2.0, 4.0)] {
+                let center = rect.min + vec2(left + 50.0 + 17.0 * index, top + 29.0) * unit;
+                let ink = if index == 1.0 { theme::accent() } else { theme::strong() };
+                painter.circle_filled(center, side / 2.0 * unit, ink);
+            }
+            bar(left + 7.0, top + 43.0, 94.0, 3.0, theme::veil(46));
+            bar(left + 7.0, top + 43.0, 38.0, 3.0, theme::accent());
+        }
+        MiniLook::Top => {
+            let round = (8.0 * unit) as u8;
+            let corners = CornerRadius { sw: round, se: round, ..CornerRadius::ZERO };
+            let panel = area(78.0, -4.0, 202.0, 34.0);
+            painter.rect_filled(panel, corners, fill);
+            painter.rect_stroke(panel, corners, outline, StrokeKind::Inside);
+            painter.rect_filled(area(86.0, 6.0, 108.0, 28.0), 4.0 * unit, art);
+            bar(115.0, 10.0, 48.0, 5.0, theme::strong());
+            bar(115.0, 19.0, 30.0, 3.5, theme::muted());
+            for (index, height) in [6.0, 12.0, 9.0, 5.0].into_iter().enumerate() {
+                bar(180.0 + 4.0 * index as f32, 23.0 - height, 2.2, height, theme::accent());
+            }
+        }
     }
 }
 

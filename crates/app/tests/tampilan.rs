@@ -24,11 +24,12 @@ use std::thread;
 use std::time::Duration;
 
 use bftx_musik_app::images::{Fetcher, Images};
+use bftx_musik_app::island::CANVAS;
 use bftx_musik_app::playlists::{PlaylistId, Playlists};
-use bftx_musik_app::store::{Library, LyricsSize, Settings};
+use bftx_musik_app::store::{Library, LyricsSize, MiniLook, Settings};
 use bftx_musik_app::view::{
-    self, AccountState, Action, Content, Load, Route, SearchResults, Setting, SleepChoice, SleepShown, UpdateState,
-    ViewState, WindowAction,
+    self, AccountState, Action, Content, Load, Mini, Route, SearchResults, Setting, SleepChoice, SleepShown, Slide,
+    UpdateState, ViewState, WindowAction,
 };
 use bftx_musik_app::{logo, theme};
 use bftx_musik_core::equalizer::{FLAT, PRESETS};
@@ -54,6 +55,10 @@ const TALL: Vec2 = vec2(1180.0, 1600.0);
 const SITE: Vec2 = vec2(1040.0, 680.0);
 /// Jendela mini player dengan baris lirik.
 const MINI: Vec2 = vec2(392.0, 174.0);
+/// Panel atas di tengah layar.
+const TOP: Option<Mini> = Some(Mini::Top { lean: 0.0, aside: false });
+/// Bagian layar di sekitar panel atas, untuk gambarnya.
+const AROUND_TOP: Vec2 = vec2(560.0, 184.0);
 
 const OFFLINE: &str = "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.";
 
@@ -79,7 +84,10 @@ struct Setup {
     data_folder: Option<PathBuf>,
     account: AccountState,
     update: UpdateState,
-    mini: bool,
+    mini: Option<Mini>,
+    /// Digambar di atas peramban karangan yang terang atau gelap, seperti panel
+    /// atas di layar.
+    over_browser: Option<Browser>,
     player: Snapshot,
     suggestions: Option<(String, Vec<String>)>,
     sleep: Option<SleepShown>,
@@ -112,7 +120,8 @@ impl Default for Setup {
             data_folder: None,
             account: AccountState::SignedOut,
             update: UpdateState::Unknown,
-            mini: false,
+            mini: None,
+            over_browser: None,
             player: Snapshot::default(),
             suggestions: None,
             sleep: None,
@@ -137,6 +146,9 @@ impl Scene {
     fn ui(&mut self, ui: &mut egui::Ui) {
         self.images.begin_frame();
         let setup = &self.setup;
+        if let Some(look) = setup.over_browser {
+            browser(ui, look);
+        }
         let content = Content {
             route: &setup.route,
             can_go_back: setup.can_go_back,
@@ -167,6 +179,42 @@ impl Scene {
         };
         let actions = view::draw(ui, &mut self.state, &mut self.images, &content);
         self.actions.extend(actions);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Browser {
+    Light,
+    Dark,
+}
+
+/// Jendela peramban karangan yang dibesarkan, sebagai yang ada di belakang
+/// panel atas: deretan tab, bilah alamat, dan halamannya.
+fn browser(ui: &egui::Ui, look: Browser) {
+    let (painter, window) = (ui.painter(), ui.max_rect());
+    let gray = |light: u8| egui::Color32::from_gray(if look == Browser::Dark { 30 + (255 - light) / 2 } else { light });
+    let part = |left: f32, top: f32, wide: f32, tall: f32| Rect::from_min_size(pos2(left, top), vec2(wide, tall));
+    painter.rect_filled(window, 0, gray(255));
+    painter.rect_filled(part(0.0, 0.0, window.width(), 41.0), 0, gray(222));
+    for (tab, name) in ["Kotak masuk", "Laporan bulanan", "Jadwal rapat"].into_iter().enumerate() {
+        let area = part(8.0 + 178.0 * tab as f32, 7.0, 170.0, 34.0);
+        let fill = if tab == 0 { gray(255) } else { gray(222) };
+        painter.rect_filled(area, egui::CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 }, fill);
+        painter.circle_filled(area.left_center() + vec2(18.0, 0.0), 6.0, gray(150));
+        painter.text(
+            area.left_center() + vec2(32.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            name,
+            theme::regular(12.0),
+            gray(60),
+        );
+    }
+    painter.rect_filled(part(70.0, 48.0, window.width() - 150.0, 28.0), 14, gray(238));
+    painter.text(pos2(90.0, 62.0), egui::Align2::LEFT_CENTER, "contoh.id/kotak-masuk", theme::regular(12.5), gray(90));
+    for row in 0..6 {
+        let top = 100.0 + 26.0 * row as f32;
+        painter.rect_filled(part(40.0, top, 90.0 + 13.0 * ((row * 7) % 5) as f32, 9.0), 4, gray(205));
+        painter.rect_filled(part(210.0, top, 250.0 - 21.0 * ((row * 3) % 4) as f32, 9.0), 4, gray(226));
     }
 }
 
@@ -3059,7 +3107,7 @@ fn letters_light_up_while_they_are_sung() {
 
     // Begitu juga di mini player.
     let player = Snapshot { status: Status::Paused, ..at(13.0) };
-    let mut harness = build(alat::painted(builder(MINI)), Setup { mini: true, player, ..setup() });
+    let mut harness = build(alat::painted(builder(MINI)), Setup { mini: Some(Mini::Card), player, ..setup() });
     harness.run_steps(6);
     let [sung, unsung] = halves(&mut harness, label);
     assert!(sung > 200 && unsung < 170, "{sung} {unsung}");
@@ -3281,7 +3329,7 @@ fn explore_lists_moods_new_releases_and_charts() {
 fn mini_player_controls_the_song() {
     let song = songs()[4].clone();
     let lyrics = Some(Load::Ready(Some(made_up_lyrics())));
-    let setup = Setup { mini: true, player: playing(4), lyrics, ..Setup::default() };
+    let setup = Setup { mini: Some(Mini::Card), player: playing(4), lyrics, ..Setup::default() };
     let mut harness = harness_sized(setup, MINI);
     harness.run();
     harness.get_by_label("Lampu Kota");
@@ -3335,7 +3383,7 @@ fn mini_player_controls_the_song() {
     harness.run();
     assert!(!taken(&mut harness).iter().any(wanted));
 
-    let mut empty = harness_sized(Setup { mini: true, ..Setup::default() }, MINI);
+    let mut empty = harness_sized(Setup { mini: Some(Mini::Card), ..Setup::default() }, MINI);
     empty.run();
     empty.get_by_label("Belum ada lagu yang diputar. Kembali ke jendela besar untuk memilih lagu.");
     press(&mut empty, "Kembali ke jendela besar");
@@ -3344,7 +3392,7 @@ fn mini_player_controls_the_song() {
 
 #[test]
 fn mini_player_buttons_are_evenly_spaced() {
-    let mut harness = harness_sized(Setup { mini: true, ..with_lyrics() }, MINI);
+    let mut harness = harness_sized(Setup { mini: Some(Mini::Card), ..with_lyrics() }, MINI);
     harness.run();
     let middle = |label: &str| harness.get_by_role_and_label(Role::Button, label).rect().center();
     let row =
@@ -3362,6 +3410,155 @@ fn mini_player_buttons_are_evenly_spaced() {
     assert_eq!(taken(&mut harness), [Action::CycleRepeat]);
 }
 
+/// Panel atas yang sudah selesai menyebutkan lagunya.
+fn top_panel(setup: Setup) -> Harness {
+    let mut harness = harness_sized(Setup { mini: TOP, ..setup }, CANVAS);
+    harness.run_steps(24);
+    harness
+}
+
+/// Menunjuk panel atas sampai tombol-tombolnya keluar.
+fn open_top_panel(harness: &mut Harness) {
+    harness.hover_at(pos2(CANVAS.x / 2.0, 10.0));
+    harness.run_steps(16);
+}
+
+/// Mengeklik tombol di panel atas. Sesudah mengeklik, penunjuk ujinya hilang,
+/// jadi panelnya dibuka lagi dulu.
+fn press_in_panel(harness: &mut Harness, label: &str) {
+    open_top_panel(harness);
+    let at = harness.get_by_role_and_label(Role::Button, label).rect().center();
+    click_in_panel(harness, at);
+}
+
+fn click_in_panel(harness: &mut Harness, at: Pos2) {
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.step();
+    harness.drop_at(at);
+    harness.step();
+}
+
+#[test]
+fn top_panel_shows_its_buttons_when_pointed_at() {
+    let song = songs()[4].clone();
+    let mut harness = top_panel(with_player(playing(4)));
+    harness.get_by_label("Lampu Kota");
+    assert!(harness.query_by_label("Rana").is_none(), "judulnya saja");
+    assert!(harness.query_by_role_and_label(Role::Button, "Jeda").is_none(), "tombolnya belum keluar");
+    assert!(harness.query_by_label("Beranda").is_none(), "hanya panelnya yang tampil");
+
+    open_top_panel(&mut harness);
+    harness.get_by_label("Rana");
+    harness.get_by_label("0:42");
+    harness.get_by_label("3:17");
+    for label in ["Jeda", "Lagu berikutnya", "Lagu sebelumnya", "Sukai lagu yang sedang diputar", "Ulang antrean"] {
+        press_in_panel(&mut harness, label);
+    }
+    press_in_panel(&mut harness, "Kembali ke jendela besar");
+    press_in_panel(&mut harness, "Tutup");
+    assert_eq!(
+        taken(&mut harness),
+        [
+            Action::TogglePause,
+            Action::Next,
+            Action::Previous,
+            Action::ToggleLike(song),
+            Action::CycleRepeat,
+            Action::ToggleMini,
+            Action::Window(WindowAction::Close)
+        ]
+    );
+    // Nama tombolnya tidak melayang: jendelanya terlalu kecil untuk itu.
+    open_top_panel(&mut harness);
+    harness.get_by_role_and_label(Role::Button, "Tutup").hover();
+    harness.run_steps(8);
+    assert_eq!(harness.get_all_by_label("Tutup").count(), 1);
+    // Batang posisinya bisa diklik.
+    let bar = harness.get_by_role_and_label(Role::Slider, "Posisi lagu").rect().center();
+    click_in_panel(&mut harness, bar);
+    let actions = taken(&mut harness);
+    assert!(matches!(actions.as_slice(), [Action::Seek(_)]), "{actions:?}");
+
+    // Penunjuknya pergi, dan panelnya mengecil lagi.
+    harness.remove_cursor();
+    harness.run_steps(16);
+    assert!(harness.query_by_role_and_label(Role::Button, "Jeda").is_none());
+    harness.get_by_label("Lampu Kota");
+}
+
+#[test]
+fn top_panel_follows_the_pointer_along_the_edge() {
+    let mut harness = top_panel(with_player(playing(4)));
+    let from = pos2(CANVAS.x / 2.0, 12.0);
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.run_steps(2);
+    for step in 1..=3 {
+        harness.hover_at(from + vec2(12.0 * step as f32, 0.0));
+        harness.step();
+    }
+    harness.drop_at(from + vec2(36.0, 0.0));
+    harness.run_steps(2);
+    let slides = taken(&mut harness);
+    assert_eq!(slides.first(), Some(&Action::SlideMini(Slide::Start)));
+    assert_eq!(slides.last(), Some(&Action::SlideMini(Slide::End)));
+    assert!(slides[1..slides.len() - 1].iter().all(|slide| *slide == Action::SlideMini(Slide::Move)), "{slides:?}");
+    assert!(slides.len() > 3, "{slides:?}");
+
+    // Klik dua kali di bidang kosongnya kembali ke jendela besar.
+    let mut harness = build(builder(CANVAS).with_step_dt(0.02), Setup { mini: TOP, ..with_player(playing(4)) });
+    harness.run_steps(60);
+    for _ in 0..2 {
+        click_in_panel(&mut harness, pos2(CANVAS.x / 2.0 + 40.0, 6.0));
+    }
+    harness.run_steps(2);
+    assert_eq!(taken(&mut harness), [Action::ToggleMini]);
+}
+
+#[test]
+fn top_panel_tells_the_song_and_its_lyrics() {
+    let mut harness = top_panel(with_lyrics());
+    // Baris yang sedang dinyanyikan tepat di tengah panelnya.
+    let line = harness.get_by_label("Angin sore membawa kabar baru").rect();
+    assert!((line.center().x - CANVAS.x / 2.0).abs() < 0.6, "{line:?}");
+    assert!(harness.query_by_label("Lampu Kota").is_none());
+    // Lagu baru disebutkan dulu, dengan penyanyinya.
+    harness.state_mut().setup.player = playing(0);
+    harness.run_steps(6);
+    harness.get_by_label("Pagi di Teras");
+    harness.get_by_label("Senja Kala");
+    harness.run_steps(24);
+    harness.get_by_label("Angin sore membawa kabar baru");
+
+    // Lirik yang belum ada diminta. Tanpa baris lirik tidak ada yang diminta.
+    let wanted = |action: &Action| matches!(action, Action::NeedLyrics { .. });
+    harness.state_mut().setup.lyrics = None;
+    harness.step();
+    assert!(taken(&mut harness).iter().any(wanted));
+    harness.state_mut().setup.settings.mini_lyrics = false;
+    harness.run_steps(16);
+    taken(&mut harness);
+    harness.run_steps(2);
+    assert!(!taken(&mut harness).iter().any(wanted));
+    harness.get_by_label("Pagi di Teras");
+}
+
+#[test]
+fn top_panel_without_a_song_leads_back_to_the_big_window() {
+    let mut harness = harness_sized(Setup { mini: TOP, ..Setup::default() }, CANVAS);
+    harness.run_steps(4);
+    harness.get_by_label("Belum ada lagu");
+    // Sesudah agak lama tinggal garis tipis tanpa tulisan.
+    harness.run_steps(60);
+    assert!(harness.query_by_label("Belum ada lagu").is_none());
+    harness.hover_at(pos2(CANVAS.x / 2.0, 2.0));
+    harness.run_steps(16);
+    harness.get_by_label("Belum ada lagu yang diputar. Kembali ke jendela besar untuk memilih lagu.");
+    press_in_panel(&mut harness, "Kembali ke jendela besar");
+    assert_eq!(taken(&mut harness), [Action::ToggleMini]);
+}
+
 #[test]
 fn mini_player_opens_from_the_bar_and_settings() {
     let mut harness = harness(with_player(playing(1)));
@@ -3371,6 +3568,27 @@ fn mini_player_opens_from_the_bar_and_settings() {
     press(&mut harness, "Buka mini player");
     assert_eq!(taken(&mut harness), [Action::ToggleMini, Action::ToggleMini]);
     assert!(!settings_open(&harness), "dialognya tertutup bersama jendela besarnya");
+}
+
+#[test]
+fn mini_player_shape_is_chosen_from_pictures() {
+    let mut harness = harness(with_player(playing(1)));
+    harness.run();
+    open_settings(&mut harness, "Mini player");
+    assert!(is_on(&harness, Role::RadioButton, "Bentuk Kartu"));
+    assert!(!is_on(&harness, Role::RadioButton, "Bentuk Panel atas"));
+    let choose = |harness: &mut Harness, name: &str| {
+        harness.get_by_role_and_label(Role::RadioButton, name).click();
+        harness.run();
+    };
+    choose(&mut harness, "Bentuk Kartu");
+    assert!(taken(&mut harness).is_empty(), "yang sudah terpilih tidak diganti");
+    choose(&mut harness, "Bentuk Panel atas");
+    assert_eq!(taken(&mut harness), [Action::Set(Setting::MiniLook(MiniLook::Top))]);
+    harness.state_mut().setup.settings.mini_look = MiniLook::Top;
+    harness.run();
+    assert!(is_on(&harness, Role::RadioButton, "Bentuk Panel atas"));
+    assert!(!is_on(&harness, Role::RadioButton, "Bentuk Kartu"));
 }
 
 #[test]
@@ -3683,7 +3901,20 @@ fn film() {
     let quick = [0, 2, 4, 6, 8, 10, 12, 15];
     let sung = [20, 50, 80, 110, 150, 200, 260, 320];
     let mini = [0, 6, 12, 18, 40, 90, 160, 240];
+    // Panel atas baru membuka sesudah ditunjuk sebelas bingkai, dan menutup
+    // sesudah ditinggal dua puluh satu bingkai.
+    let (opening, closing) = ([10, 13, 15, 17, 20, 24, 29, 40], [20, 23, 25, 27, 30, 34, 39, 50]);
+    let on_top = |lyrics: bool| Setup {
+        mini: TOP,
+        over_browser: Some(Browser::Light),
+        lyrics: Some(Load::Ready(lyrics.then(longer_lyrics))),
+        ..base()
+    };
+    let whole = area(0.0, 0.0, AROUND_TOP.x, AROUND_TOP.y);
     let scenes = [
+        ("film-panel-buka", AROUND_TOP, whole, opening, on_top(false)),
+        ("film-panel-tutup", AROUND_TOP, whole, closing, on_top(false)),
+        ("film-panel-lagu-baru", AROUND_TOP, whole, [0, 3, 5, 8, 12, 20, 186, 196], on_top(true)),
         ("film-layar-lirik", WINDOW, area(520.0, 56.0, 1180.0, 640.0), slow, base()),
         ("film-berjalan", WINDOW, area(520.0, 180.0, 1180.0, 420.0), sung, base()),
         ("film-tab-lirik", WINDOW, area(660.0, 60.0, 1180.0, 670.0), slow, Setup { route: Route::Playing, ..base() }),
@@ -3694,7 +3925,7 @@ fn film() {
             quick,
             Setup { route: Route::Playing, queue: songs(), ..base() },
         ),
-        ("film-mini", MINI, area(0.0, 0.0, 392.0, 174.0), mini, Setup { mini: true, ..base() }),
+        ("film-mini", MINI, area(0.0, 0.0, 392.0, 174.0), mini, Setup { mini: Some(Mini::Card), ..base() }),
         ("film-masuk", WINDOW, area(0.0, 0.0, 1180.0, 760.0), quick, base()),
         ("film-menu-samping", WINDOW, area(0.0, 0.0, 700.0, 760.0), quick, base()),
     ];
@@ -3715,6 +3946,17 @@ fn film() {
             "film-masuk" => harness.key_press_modifiers(Modifiers::COMMAND, Key::L),
             "film-menu-samping" => harness.state_mut().setup.settings.side_open = false,
             "film-pindah-tab" => harness.get_by_role_and_label(Role::Button, "Antrean").click(),
+            "film-panel-buka" => harness.hover_at(pos2(size.x / 2.0, 12.0)),
+            "film-panel-tutup" => {
+                harness.hover_at(pos2(size.x / 2.0, 12.0));
+                harness.run_steps(60);
+                harness.remove_cursor();
+            }
+            "film-panel-lagu-baru" => {
+                let mut next = songs()[6].clone();
+                next.thumbnail = Some(cover_url(&next.video_id));
+                harness.state_mut().setup.player.song = Some(next);
+            }
             _ => {}
         }
         let crop = |image: &image::RgbaImage| {
@@ -3731,7 +3973,7 @@ fn film() {
             harness.state_mut().setup.player.position += Duration::from_secs_f32(FRAME);
         }
         let (wide, tall) = tiles[0].dimensions();
-        let columns = if name == "film-mini" { 2 } else { 4 };
+        let columns = if name == "film-mini" || name.contains("panel") { 2 } else { 4 };
         let rows = tiles.len() as u32 / columns;
         let mut sheet = image::RgbaImage::new(columns * (wide + 8) - 8, rows * (tall + 8) - 8);
         for (index, tile) in tiles.iter().enumerate() {
@@ -3834,6 +4076,25 @@ fn potret() {
     }
     let suggested = ["senja", "senja kala", "senja di pelabuhan", "senja hari"].map(str::to_owned).to_vec();
 
+    // Panel atas di atas peramban karangan.
+    let on_top = |player: Snapshot, lyrics: bool| Setup {
+        mini: TOP,
+        over_browser: Some(Browser::Light),
+        player,
+        lyrics: Some(Load::Ready(lyrics.then(made_up_lyrics))),
+        ..base()
+    };
+    let in_dark = |setup: Setup| Setup { over_browser: Some(Browser::Dark), ..setup };
+    let plain =
+        |setup: Setup, theme: &str| Setup { settings: Settings { blurred_backdrop: false, ..themed(theme) }, ..setup };
+    let on_panel = |theme: &str| Setup {
+        settings: Settings { mini_look: MiniLook::Top, ..themed(theme) },
+        player: playing(1),
+        ..base()
+    };
+    let english_at = |seconds: f64| Snapshot { position: Duration::from_secs_f64(seconds), ..playing(4) };
+    let paused = |index: usize| Snapshot { status: Status::Paused, ..playing(index) };
+
     let mut own = own_playlists();
     own.create("Di jalan", &songs()[6..]);
     own.create("Pagi hari", &songs()[..3]);
@@ -3855,7 +4116,11 @@ fn potret() {
             WINDOW,
             Setup { route: Route::Search, search: Some(found(1)), can_go_back: true, player: playing(1), ..base() },
         ),
-        ("06-cari-sebagian", WINDOW, Setup { route: Route::Search, search: Some(partial), player: loading, ..base() }),
+        (
+            "06-cari-sebagian",
+            WINDOW,
+            Setup { route: Route::Search, search: Some(partial), player: loading.clone(), ..base() },
+        ),
         (
             "07-album",
             WINDOW,
@@ -3897,7 +4162,7 @@ fn potret() {
                 route: Route::Page(album.target.clone()),
                 page: Some(Load::Ready(album)),
                 can_go_back: true,
-                player: paused_long,
+                player: paused_long.clone(),
                 ..base()
             },
         ),
@@ -4004,19 +4269,48 @@ fn potret() {
         (
             "34-mini",
             MINI,
-            Setup { mini: true, player: playing(4), lyrics: Some(Load::Ready(Some(made_up_lyrics()))), ..base() },
+            Setup {
+                mini: Some(Mini::Card),
+                player: playing(4),
+                lyrics: Some(Load::Ready(Some(made_up_lyrics()))),
+                ..base()
+            },
         ),
         (
             "35-mini-terang",
             MINI,
             Setup {
-                mini: true,
+                mini: Some(Mini::Card),
                 player: playing(1),
                 settings: Settings { blurred_backdrop: false, ..themed("terang") },
                 ..base()
             },
         ),
-        ("36-mini-kosong", MINI, Setup { mini: true, ..base() }),
+        ("36-mini-kosong", MINI, Setup { mini: Some(Mini::Card), ..base() }),
+        ("86-panel-kecil", AROUND_TOP, on_top(playing(4), false)),
+        ("87-panel-lagu-baru", AROUND_TOP, on_top(playing(4), false)),
+        ("88-panel-ditunjuk", AROUND_TOP, on_top(playing(4), false)),
+        ("89-panel-lirik", AROUND_TOP, on_top(english_at(43.3), true)),
+        ("90-panel-garis", AROUND_TOP, on_top(paused(4), false)),
+        ("91-panel-panjang-lagu-baru", AROUND_TOP, on_top(playing(2), false)),
+        ("92-panel-panjang-ditunjuk", AROUND_TOP, on_top(paused_long, false)),
+        ("93-panel-kosong-kecil", AROUND_TOP, Setup { player: Snapshot::default(), ..on_top(playing(4), false) }),
+        ("94-panel-kosong-ditunjuk", AROUND_TOP, Setup { player: Snapshot::default(), ..on_top(playing(4), false) }),
+        ("95-panel-memuat-lagu-baru", AROUND_TOP, on_top(loading, false)),
+        ("96-panel-terang-ditunjuk", AROUND_TOP, plain(on_top(playing(1), false), "terang")),
+        ("97-panel-terang-kecil", AROUND_TOP, plain(on_top(playing(1), false), "terang")),
+        ("98-panel-dijeda", AROUND_TOP, on_top(paused(1), false)),
+        ("98-panel-gelap-kecil", AROUND_TOP, in_dark(on_top(playing(4), false))),
+        ("98-panel-gelap-ditunjuk", AROUND_TOP, in_dark(on_top(playing(6), false))),
+        ("98-panel-gelap-lirik", AROUND_TOP, in_dark(on_top(english_at(43.3), true))),
+        (
+            "98-panel-gelap-kosong",
+            AROUND_TOP,
+            in_dark(Setup { player: Snapshot::default(), ..on_top(playing(4), false) }),
+        ),
+        ("99-pengaturan-mini", WINDOW, Setup { player: playing(1), ..base() }),
+        ("99-pengaturan-mini-terang", WINDOW, on_panel("terang")),
+        ("99-pengaturan-mini-terkecil", SMALLEST, on_panel("laut")),
         ("40-tema-terang-beranda", WINDOW, on_theme("terang")),
         ("41-tema-krem-beranda", WINDOW, on_theme("krem")),
         ("42-tema-hitam-beranda", WINDOW, on_theme("hitam")),
@@ -4308,6 +4602,10 @@ fn potret() {
                 press(&mut harness, "Bahasa terjemahan: Indonesia");
                 harness.get_by_role_and_label(Role::MenuItem, "Inggris").hover();
             }
+            "99-pengaturan-mini" | "99-pengaturan-mini-terang" | "99-pengaturan-mini-terkecil" => {
+                open_settings(&mut harness, "Mini player");
+                harness.remove_cursor();
+            }
             "26-pengaturan-pintasan" => open_settings(&mut harness, "Pintasan"),
             "27-pengaturan-tentang" => open_settings(&mut harness, "Tentang"),
             "28-pengaturan-dicari" => {
@@ -4366,6 +4664,22 @@ fn potret() {
                 hover(&mut harness, "Titik Temu, Dua Arah");
                 press(&mut harness, "Menu Titik Temu");
             }
+            // Panel atas disebutkan dulu selama tiga detik, lalu mengecil.
+            name if name.contains("panel-") => {
+                harness.remove_cursor();
+                let player = std::mem::replace(&mut harness.state_mut().setup.player, playing(6));
+                harness.run_steps(24);
+                harness.state_mut().setup.player = player;
+                harness.run_steps(match name {
+                    _ if name.contains("lagu-baru") => 10,
+                    "90-panel-garis" => 60,
+                    _ => 24,
+                });
+                if name.contains("ditunjuk") {
+                    harness.hover_at(pos2(size.x / 2.0 - 20.0, 2.0));
+                    harness.run_steps(16);
+                }
+            }
             // Diklik supaya kotak cari tidak menyala.
             "situs-lirik" | "situs-koleksi" => {
                 press(&mut harness, if name == "situs-lirik" { "Lirik" } else { "Koleksi" });
@@ -4398,8 +4712,11 @@ fn potret() {
             }
             _ => harness.remove_cursor(),
         }
-        // Sampul yang baru terlihat sesudah klik dimuat dulu.
-        settle(&mut harness);
+        // Sampul yang baru terlihat sesudah klik dimuat dulu. Panel atas akan
+        // sudah berganti keadaan selama itu.
+        if !name.contains("panel-") {
+            settle(&mut harness);
+        }
         if name == "02-beranda-memutar" {
             harness.remove_cursor();
             harness.run_steps(6);

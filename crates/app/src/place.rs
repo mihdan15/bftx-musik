@@ -1,9 +1,10 @@
-//! Letak jendela besar dan mini player di layar, dan yang diingat darinya.
+//! Letak jendela besar dan kedua bentuk mini player di layar, dan yang diingat
+//! darinya.
 //!
 //! Letaknya dalam piksel layar. Titik egui tidak bisa dipakai, karena panjang
 //! satu titik berbeda di layar yang skalanya berbeda.
 
-use egui::{Pos2, Rect, Vec2, ViewportInfo, vec2};
+use egui::{Pos2, Rect, Vec2, ViewportInfo, pos2, vec2};
 
 use crate::SMALLEST;
 use crate::store::Settings;
@@ -72,6 +73,44 @@ pub fn note_mini(settings: &mut Settings, window: &ViewportInfo, scale: f32) -> 
     changed
 }
 
+/// Tempat panel atas di layar seluas `area`: tengah jendelanya, dan jarak
+/// tempat panelnya dari sana. `part` letaknya di sepanjang tepi atas layar,
+/// dari 0 sampai 1. Panel selebar `small` boleh sampai ke ujung layar, tetapi
+/// jendelanya selalu menyisakan tempat untuk panel selebar `widest`.
+pub fn on_top(area: Rect, part: f32, small: f32, widest: f32) -> (Pos2, f32) {
+    let within = |x: f32, width: f32| {
+        let room = ((area.width() - width) / 2.0).max(0.0);
+        x.clamp(area.center().x - room, area.center().x + room)
+    };
+    let wanted = within(area.left() + area.width() * part.clamp(0.0, 1.0), small);
+    let middle = within(wanted, widest);
+    (pos2(middle, area.top()), wanted - middle)
+}
+
+/// Letak panel atas yang tengahnya digeser ke `x` di layar seluas `area`.
+/// Kurang dari `near` dari tengah layar, panelnya ditarik ke tengah.
+pub fn part_of(area: Rect, x: f32, near: f32) -> f32 {
+    let x = if (x - area.center().x).abs() < near { area.center().x } else { x };
+    ((x - area.left()) / area.width().max(1.0)).clamp(0.0, 1.0)
+}
+
+/// Letak penunjuk tetikus di layar.
+#[cfg(windows)]
+pub fn cursor() -> Option<Pos2> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut at = POINT::default();
+    // Aman: hanya membaca letaknya.
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some(pos2(at.x as f32, at.y as f32))
+}
+
+#[cfg(not(windows))]
+pub fn cursor() -> Option<Pos2> {
+    None
+}
+
 /// Layar tempat titik `at` berada, tanpa bilah tugasnya. Kosong kalau tidak ada
 /// layar di sana.
 #[cfg(windows)]
@@ -97,8 +136,6 @@ pub fn screen(_at: Pos2) -> Option<Rect> {
 
 #[cfg(test)]
 mod tests {
-    use egui::pos2;
-
     use super::*;
 
     const LAPTOP: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1920.0, 1032.0) };
@@ -192,6 +229,32 @@ mod tests {
         // Dikecilkan ke bilah tugas.
         assert!(!note_mini(&mut settings, &window(false, true, area), 1.25));
         assert_eq!(settings.mini_corner, Some([-400, 765]));
+    }
+
+    #[test]
+    fn the_top_panel_stays_on_its_screen() {
+        // Di tengah: panelnya tepat di tengah jendelanya.
+        assert_eq!(on_top(LAPTOP, 0.5, 190.0, 400.0), (pos2(960.0, 0.0), 0.0));
+        assert_eq!(on_top(SECOND, 0.5, 190.0, 400.0), (pos2(3200.0, -300.0), 0.0));
+        // Di ujung kiri: jendelanya berhenti, dan panel kecilnya di tepi layar.
+        assert_eq!(on_top(LAPTOP, 0.0, 190.0, 400.0), (pos2(200.0, 0.0), -105.0));
+        assert_eq!(on_top(LAPTOP, 1.0, 190.0, 400.0), (pos2(1720.0, 0.0), 105.0));
+        assert_eq!(on_top(LAPTOP, 0.08, 190.0, 400.0).0, pos2(200.0, 0.0));
+        // Layar yang lebih sempit daripada panelnya.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0));
+        assert_eq!(on_top(narrow, 0.9, 190.0, 400.0), (pos2(150.0, 0.0), 55.0));
+    }
+
+    #[test]
+    fn the_top_panel_is_drawn_to_the_middle() {
+        assert_eq!(part_of(LAPTOP, 480.0, 25.0), 0.25);
+        assert_eq!(part_of(LAPTOP, 940.0, 25.0), 0.5);
+        assert!((part_of(LAPTOP, 930.0, 25.0) - 930.0 / 1920.0).abs() < 1e-6);
+        assert_eq!(part_of(SECOND, 1920.0 - 50.0, 25.0), 0.0);
+        assert_eq!(part_of(SECOND, 9000.0, 25.0), 1.0);
+        // Yang disimpan mengembalikan tempat yang sama.
+        let part = part_of(LAPTOP, 700.0, 25.0);
+        assert!((on_top(LAPTOP, part, 190.0, 400.0).0.x - 700.0).abs() < 0.01);
     }
 
     #[test]

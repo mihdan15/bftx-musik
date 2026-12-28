@@ -14,6 +14,10 @@
 //! cargo run --release -p bftx-musik-app --example ukur
 //! ```
 //!
+//! Dengan kata `panel`, yang diukur sesudah berandanya panel atas: selama lagu
+//! berjalan dengan baris liriknya, lalu selama dijeda sampai tinggal garis.
+//! Dengan `panel judul`, panelnya menampilkan judul lagunya, tanpa lirik.
+//!
 //! Layar komputernya harus menyala. Selama layarnya mati, Windows menahan semua
 //! program dan jendelanya hanya digambar kira-kira dua kali sedetik.
 //!
@@ -42,9 +46,9 @@ mod windows_check {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use bftx_musik_app::App;
-    use bftx_musik_app::store::{Settings, Store};
+    use bftx_musik_app::store::{MiniLook, Settings, Store};
     use bftx_musik_app::view::{Load, Route};
-    use bftx_musik_app::window::{self, Frame, Program};
+    use bftx_musik_app::window::{self, Frame, Panel, Program};
     use bftx_musik_core::lyrics::Lyrics;
     use bftx_musik_core::model::{Card, Song};
     use bftx_musik_core::player::{Snapshot, Status};
@@ -148,6 +152,8 @@ mod windows_check {
         HomePlaying,
         PagePlaying,
         LyricsPlaying,
+        TopPlaying,
+        TopPaused,
         Hidden,
         Back,
     }
@@ -194,6 +200,12 @@ mod windows_check {
                 modifiers: Modifiers::NONE,
             };
             self.clicks = vec![Event::PointerMoved(pos), press(true), press(false), Event::PointerGone];
+        }
+
+        /// Menekan Ctrl dan `key`.
+        fn press(&mut self, key: Key) {
+            let modifiers = Modifiers::COMMAND;
+            self.clicks = vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
         }
 
         /// Lirik lagunya bertimer atau tidak. Kosong selama belum dimuat.
@@ -299,6 +311,30 @@ mod windows_check {
                         self.go(Stage::HomePlaying);
                     }
                 }
+                Stage::HomePlaying if self.app.settings().mini_look == MiniLook::Top => {
+                    if self.measure("Beranda, lagu berjalan", playing) {
+                        self.press(Key::M);
+                        self.go(Stage::TopPlaying);
+                    }
+                }
+                Stage::TopPlaying => {
+                    let timed = !self.app.settings().mini_lyrics || self.timed(&snapshot) == Some(true);
+                    if self.app.settings().mini_lyrics && self.timed(&snapshot) == Some(false) {
+                        self.skip(&snapshot)?;
+                    }
+                    if self.measure("Panel atas", playing && timed && self.app.is_mini()) {
+                        self.app.player().toggle_pause();
+                        self.go(Stage::TopPaused);
+                    }
+                }
+                Stage::TopPaused => {
+                    // Panelnya tinggal garis sesudah delapan detik.
+                    let thin = self.entered.elapsed() > Duration::from_secs(9);
+                    if self.measure("Panel atas, dijeda", thin) {
+                        self.press(Key::M);
+                        self.go(Stage::Back);
+                    }
+                }
                 Stage::HomePlaying => {
                     if self.measure("Beranda, lagu berjalan", playing) {
                         // Sampul di kiri bilah pemutar membuka Sedang diputar.
@@ -317,9 +353,7 @@ mod windows_check {
                         self.skip(&snapshot)?;
                     }
                     if self.measure("Sedang diputar", playing && there && timed == Some(true)) {
-                        let (key, modifiers) = (Key::L, Modifiers::COMMAND);
-                        self.clicks =
-                            vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+                        self.press(Key::L);
                         self.go(Stage::LyricsPlaying);
                     }
                 }
@@ -379,6 +413,15 @@ mod windows_check {
             self.app.background()
         }
 
+        fn panel(&self) -> Option<Panel> {
+            // Di luar layar, seperti jendela besarnya.
+            self.app.panel().map(|panel| Panel { corner: pos2(-20000.0, -20000.0), ..panel })
+        }
+
+        fn without_panel(&mut self, why: String) {
+            let _ = self.outcome.send(Err(format!("panelnya tidak bisa dibuka: {why}")));
+        }
+
         fn rest(&mut self) {
             self.app.rest();
         }
@@ -397,7 +440,16 @@ mod windows_check {
         // pengguna tidak tersentuh dan tidak ada suara.
         let folder = std::env::temp_dir().join(format!("bftx-musik-ukur-{}", std::process::id()));
         let store = Store::at(folder.clone());
-        let settings = Settings { volume: 0.0, tray_hint_shown: true, check_updates: false, ..Settings::default() };
+        let words: Vec<String> = std::env::args().skip(1).collect();
+        let said = |word: &str| words.iter().any(|said| said == word);
+        let settings = Settings {
+            volume: 0.0,
+            tray_hint_shown: true,
+            check_updates: false,
+            mini_look: if said("panel") { MiniLook::Top } else { MiniLook::Card },
+            mini_lyrics: !said("judul"),
+            ..Settings::default()
+        };
         if let Err(err) = store.save_settings(&settings) {
             eprintln!("Folder data sementara tidak bisa ditulis: {err}");
             return ExitCode::FAILURE;

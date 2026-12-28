@@ -5,11 +5,14 @@
 //! dikecilkan ke bilah tugas, hanya [`Program::logic`] yang jalan dan tidak
 //! ada yang digambar. Jendela yang tertutup seluruhnya oleh jendela lain
 //! digambar sesekali saja, untuk gambar kecilnya di bilah tugas.
+//!
+//! Programnya bisa meminta [`Panel`]: selama itu jendelanya disembunyikan, dan
+//! isinya digambar di panel kecil di atas jendela-jendela lain.
 
 use std::cell::Cell;
 use std::fmt;
 
-use egui::{Color32, Context, IconData, RawInput, Ui, ViewportBuilder};
+use egui::{Color32, Context, IconData, Pos2, RawInput, Rect, Ui, Vec2, ViewportBuilder};
 
 /// Isi jendela.
 pub trait Program {
@@ -24,8 +27,17 @@ pub trait Program {
     /// mengeklik dan mengetik.
     fn input(&mut self, _ctx: &Context, _input: &mut RawInput) {}
 
-    /// Warna jendela di belakang isinya.
+    /// Warna jendela di belakang isinya. Panel tidak berwarna latar.
     fn background(&self) -> Color32;
+
+    /// Panel yang menggantikan jendelanya. Ditanyakan sesudah tiap bingkai.
+    fn panel(&self) -> Option<Panel> {
+        None
+    }
+
+    /// Panelnya tidak bisa dibuka di Windows ini, dengan sebabnya. Jendelanya
+    /// tetap yang dipakai.
+    fn without_panel(&mut self, _why: String) {}
 
     /// Jendelanya baru saja disembunyikan. Yang hanya dibutuhkan untuk
     /// menggambar boleh dilepas.
@@ -35,15 +47,30 @@ pub trait Program {
     fn closing(&mut self) {}
 }
 
+/// Panel tembus pandang yang selalu di depan jendela lain dan tidak pernah
+/// mengambil fokus dari aplikasi yang sedang dipakai.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Panel {
+    /// Pojok kiri atasnya, dalam piksel layar.
+    pub corner: Pos2,
+    /// Ukurannya, dalam titik.
+    pub size: Vec2,
+    /// Bagiannya yang menerima klik, dalam titik dari pojoknya. Klik di luar
+    /// itu sampai ke jendela di belakangnya. Kosong selama panelnya tidak
+    /// tampil.
+    pub area: Option<Rect>,
+}
+
 /// Yang bisa ditanyakan ke jendelanya.
 pub struct Frame {
     window: isize,
     card: String,
     broken: Cell<bool>,
+    aside: Cell<bool>,
 }
 
 impl Frame {
-    /// Pegangan jendelanya (HWND), untuk fungsi Windows.
+    /// Pegangan jendelanya (HWND), untuk fungsi Windows. Bukan panelnya.
     pub fn handle(&self) -> isize {
         self.window
     }
@@ -51,6 +78,12 @@ impl Frame {
     /// Kartu grafis yang menggambarnya dan versi drivernya.
     pub fn graphics(&self) -> &str {
         &self.card
+    }
+
+    /// Panelnya perlu menyingkir: di belakangnya ada aplikasi yang memenuhi
+    /// layar, atau sebuah jendela sedang diseret.
+    pub fn aside(&self) -> bool {
+        self.aside.get()
     }
 
     /// Menganggap kartu grafisnya terputus mulai bingkai ini. Untuk
@@ -102,5 +135,9 @@ pub fn run<'a>(options: Options, create: impl FnOnce(&Context, &Frame) -> Box<dy
     }
 }
 
+#[cfg(windows)]
+mod aside;
+#[cfg(windows)]
+mod panel;
 #[cfg(windows)]
 mod shell;

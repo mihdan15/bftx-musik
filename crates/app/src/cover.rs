@@ -1,24 +1,32 @@
-//! Jendela yang tertutup seluruhnya oleh jendela lain tidak perlu digambar.
+//! Jendela lain di depan dan di belakang jendela ini.
 //!
+//! Jendela yang tertutup seluruhnya oleh jendela lain tidak perlu digambar.
 //! Windows tidak memberi tahu kapan itu terjadi, jadi jendela-jendela di
 //! atasnya dikurangkan satu per satu dari luas jendela ini. Yang dihitung hanya
 //! jendela biasa yang tidak tembus pandang. Kalau ragu, jendelanya dianggap
 //! terlihat.
+//!
+//! Panel yang selalu di depan mencari sebaliknya: jendela di belakangnya, dan
+//! apakah jendela itu memenuhi layar.
 
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
 };
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongW, IsIconic, IsWindowVisible,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
+    GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, IsIconic,
+    IsWindowVisible, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TRANSPARENT, WS_MAXIMIZE,
 };
 
 /// Jenis jendela Chrome, Edge, dan aplikasi yang dibuat dengan Electron.
 const BROWSER: &str = "Chrome_WidgetWin_1";
+/// Jenis jendela desktop dan gambar latarnya, yang selalu seluas layar.
+const DESKTOP: [&str; 2] = ["Progman", "WorkerW"];
 
-/// Jendela di atasnya yang diperiksa paling banyak. Urutannya bisa berganti
-/// selagi dibaca, jadi harus ada batasnya.
+/// Jendela lain yang diperiksa paling banyak. Urutannya bisa berganti selagi
+/// dibaca, jadi harus ada batasnya.
 const MOST: usize = 2000;
 
 /// Benar kalau tidak ada bagian `window` yang terlihat, karena tertutup
@@ -44,28 +52,74 @@ pub fn covered(window: HWND) -> bool {
     false
 }
 
-/// Luas `window` di layar, kalau yang di belakangnya pasti tidak terlihat.
-fn solid(window: HWND) -> Option<RECT> {
+/// Jendela paling depan di titik layar `at`, selain `panel`. Lapisan tembus
+/// pandang di atas layar, seperti milik driver kartu grafis, dilewati.
+pub fn behind(panel: HWND, at: POINT) -> Option<HWND> {
+    // Aman: hanya bertanya. Jendela yang sudah tutup dijawab kosong.
+    let mut next = unsafe { GetTopWindow(None) };
+    for _ in 0..MOST {
+        let window = next.ok()?;
+        if window != panel && is_seen(window, at) {
+            return Some(window);
+        }
+        // Aman: sama seperti di atas.
+        next = unsafe { GetWindow(window, GW_HWNDNEXT) };
+    }
+    None
+}
+
+fn is_seen(window: HWND, at: POINT) -> bool {
+    let (shown, _, extra) = about(window);
+    let see_through = extra.contains(WS_EX_LAYERED) || extra.contains(WS_EX_TRANSPARENT);
+    let holds = |area: RECT| (area.left..area.right).contains(&at.x) && (area.top..area.bottom).contains(&at.y);
+    shown && !see_through && bounds(window).is_some_and(holds) && !cloaked(window)
+}
+
+/// `window` memenuhi seluruh layar yang memuat titik `at`, termasuk tempat
+/// bilah tugasnya. Jendela yang dibesarkan biasa tidak dihitung, juga di layar
+/// yang bilah tugasnya tersembunyi.
+pub fn fills_screen(window: HWND, at: POINT) -> bool {
+    let (_, style, _) = about(window);
+    let enlarged = style.contains(WS_MAXIMIZE) && style.contains(WS_CAPTION);
+    if enlarged || DESKTOP.iter().any(|kind| is_kind(window, kind)) {
+        return false;
+    }
+    let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // Aman: hanya membaca susunan layar.
+    let found = unsafe {
+        let screen = MonitorFromPoint(at, MONITOR_DEFAULTTONULL);
+        !screen.is_invalid() && GetMonitorInfoW(screen, &mut about).as_bool()
+    };
+    found && bounds(window).is_some_and(|area| without(about.rcMonitor, area).is_empty())
+}
+
+/// Tampil tidaknya `window`, dan sifat-sifatnya.
+fn about(window: HWND) -> (bool, WINDOW_STYLE, WINDOW_EX_STYLE) {
     // Aman: hanya bertanya soal jendela orang lain.
-    let (shown, style, extra) = unsafe {
+    unsafe {
         let shown = IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool();
         let style = WINDOW_STYLE(GetWindowLongW(window, GWL_STYLE) as u32);
         (shown, style, WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32))
-    };
+    }
+}
+
+/// Luas `window` di layar, kalau yang di belakangnya pasti tidak terlihat.
+fn solid(window: HWND) -> Option<RECT> {
+    let (shown, style, extra) = about(window);
     let has = |mark: WINDOW_EX_STYLE| extra.contains(mark);
     // Tanda terakhir dipakai jendela yang menggambar dirinya sendiri. Sebagian
     // tembus pandang, tapi peramban yang punya judul tidak pernah.
     let see_through =
-        has(WS_EX_LAYERED) || has(WS_EX_TRANSPARENT) || (has(WS_EX_NOREDIRECTIONBITMAP) && !is_browser(window));
+        has(WS_EX_LAYERED) || has(WS_EX_TRANSPARENT) || (has(WS_EX_NOREDIRECTIONBITMAP) && !is_kind(window, BROWSER));
     let usual = style.contains(WS_CAPTION) && !see_through;
     (shown && usual && !cloaked(window)).then(|| bounds(window)).flatten()
 }
 
-fn is_browser(window: HWND) -> bool {
+fn is_kind(window: HWND, kind: &str) -> bool {
     let mut name = [0; 64];
     // Aman: hanya bertanya nama jenis jendelanya.
     let length = unsafe { GetClassNameW(window, &mut name) }.max(0) as usize;
-    BROWSER.encode_utf16().eq(name[..length].iter().copied())
+    kind.encode_utf16().eq(name[..length].iter().copied())
 }
 
 /// Jendelanya ada, tapi disembunyikan Windows. Misalnya karena berada di

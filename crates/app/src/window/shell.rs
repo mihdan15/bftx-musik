@@ -1,5 +1,8 @@
 //! Jendela Windows: kejadian dari Windows sampai ke egui lewat winit, dan
 //! hasilnya digambar lewat [`gpu`](crate::gpu).
+//!
+//! Selama programnya memakai [`Panel`], jendela besarnya disembunyikan dan
+//! semuanya lewat jendela panelnya. Bagi egui keduanya jendela yang sama.
 
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
@@ -7,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use egui::epaint::textures::TexturesDelta;
 use egui::{
-    Context, IconData, OutputCommand, PlatformOutput, RawInput, ViewportCommand, ViewportEvent, ViewportId,
-    ViewportInfo,
+    Color32, Context, Event, IconData, OutputCommand, PlatformOutput, RawInput, ViewportCommand, ViewportEvent,
+    ViewportId, ViewportInfo,
 };
 use egui_winit::{ActionRequested, accesskit_winit};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -28,8 +31,9 @@ use winit::monitor::MonitorHandle;
 use winit::platform::windows::{CornerPreference, WindowExtWindows};
 use winit::window::{Icon, Window, WindowId};
 
-use super::{Error, Frame, Options, Program};
-use crate::gpu::Gpu;
+use super::aside::{self, Lookout};
+use super::{Error, Frame, Options, Panel, Program, panel};
+use crate::gpu::{Gpu, Surface};
 use crate::{browser, cover};
 
 /// Jarak terpendek antara dua pekerjaan selama jendelanya tidak tampil.
@@ -45,6 +49,12 @@ const RETRY: Duration = Duration::from_millis(100);
 /// Bingkai yang gagal berturut-turut sebelum kartu grafisnya dianggap
 /// terputus.
 const MOST_FAILURES: u32 = 20;
+/// Panel yang menyingkir selama ini melepas gambar-gambarnya. Yang menyingkir
+/// sebentar langsung utuh waktu kembali.
+const REST_AFTER: Duration = Duration::from_secs(10);
+/// Jendela yang baru dipakai sering baru memenuhi layar sesaat kemudian, jadi
+/// layarnya diperiksa sekali lagi sesudah selama ini.
+const LOOK_AGAIN: Duration = Duration::from_millis(300);
 
 pub type Create<'a> = Box<dyn FnOnce(&Context, &Frame) -> Box<dyn Program> + 'a>;
 
@@ -66,6 +76,8 @@ enum Wake {
         pass: u64,
     },
     Access(accesskit_winit::Event),
+    /// Jendela aplikasi lain berganti atau sedang diseret.
+    Around,
 }
 
 impl From<accesskit_winit::Event> for Wake {
@@ -82,14 +94,21 @@ struct Shell<'a> {
     outcome: Result<(), Error>,
 }
 
-/// Jendela yang sedang terbuka. Dilepas menurut urutan di sini: jendelanya
-/// yang terakhir.
+/// Yang sedang terbuka. Dilepas menurut urutan di sini: jendelanya sesudah
+/// penggambarnya.
 struct Open {
     program: Box<dyn Program>,
-    state: egui_winit::State,
     gpu: Gpu,
     ctx: Context,
-    info: ViewportInfo,
+    /// Jendela yang sedang dipakai: jendela besarnya, atau panelnya.
+    face: Face,
+    /// Yang hanya ada selama panelnya dipakai.
+    folded: Option<Folded>,
+    /// Panel yang baru ditutup, dengan tempat gambarnya. Baru dilepas sesudah
+    /// kejadian yang sedang berjalan selesai, karena bisa berasal dari jendela
+    /// itu sendiri.
+    leftover: Option<(Surface, Face)>,
+    wake: EventLoopProxy<Wake>,
     started: Instant,
     /// Kapan bingkai terakhir dijalankan, dan kapan terakhir digambar.
     ran: Instant,
@@ -105,9 +124,6 @@ struct Open {
     textures: TexturesDelta,
     /// Potret, salin, dan tempel yang diminta.
     actions: Vec<ActionRequested>,
-    /// Sudah ditampilkan. Bingkai pertama digambar sebelum jendelanya tampil,
-    /// supaya tidak sempat kosong.
-    shown: bool,
     /// Memori kartu grafisnya sudah dilepas sejak jendelanya tidak tampil.
     resting: bool,
     /// Bingkai terakhir yang gagal digambar berturut-turut.
@@ -117,7 +133,55 @@ struct Open {
     screen: Option<MonitorHandle>,
     screen_frame: f32,
     frame: Frame,
+}
+
+/// Satu jendela dengan penerjemah kejadiannya. Dilepas menurut urutan di sini:
+/// jendelanya yang terakhir.
+struct Face {
+    state: egui_winit::State,
+    info: ViewportInfo,
+    /// Sudah ditampilkan. Bingkai pertama digambar sebelum jendelanya tampil,
+    /// supaya tidak sempat kosong.
+    shown: bool,
     window: Window,
+}
+
+struct Folded {
+    /// Jendela besar yang disembunyikan, dan tempat gambarnya.
+    surface: Surface,
+    big: Face,
+    /// Bagian panelnya yang menerima klik.
+    clip: panel::Clip,
+    lookout: Lookout,
+    /// Kapan layarnya diperiksa lagi. Kosong selama panelnya disembunyikan
+    /// programnya sendiri.
+    watch: Option<Instant>,
+    /// Sejak kapan panelnya tidak tampil.
+    tucked: Option<Instant>,
+}
+
+impl Face {
+    /// `window` belum pernah tampil.
+    fn new(
+        events: &ActiveEventLoop,
+        ctx: &Context,
+        window: Window,
+        wake: EventLoopProxy<Wake>,
+        longest_side: usize,
+    ) -> Face {
+        let mut info = ViewportInfo::default();
+        egui_winit::update_viewport_info(&mut info, ctx, &window, true);
+        let mut state = egui_winit::State::new(
+            ctx.clone(),
+            ViewportId::ROOT,
+            events,
+            Some(window.scale_factor() as f32),
+            events.system_theme(),
+            Some(longest_side),
+        );
+        state.init_accesskit(events, &window, wake);
+        Face { state, info, shown: false, window }
+    }
 }
 
 impl Shell<'_> {
@@ -144,11 +208,10 @@ impl Shell<'_> {
         let gpu = Gpu::for_window(handle_of(&window), [size.width, size.height])
             .map_err(|err| Error::Graphics(err.to_string()))?;
 
-        let mut info = ViewportInfo::default();
-        egui_winit::update_viewport_info(&mut info, &ctx, &window, true);
-        let scale = egui_winit::pixels_per_point(&ctx, &window);
+        let face = Face::new(events, &ctx, window, self.wake.clone(), gpu.longest_side());
+        let scale = egui_winit::pixels_per_point(&ctx, &face.window);
         ctx.input_mut(|input| {
-            input.raw.viewports.insert(ViewportId::ROOT, info.clone());
+            input.raw.viewports.insert(ViewportId::ROOT, face.info.clone());
             input.pixels_per_point = scale;
         });
         let wake = Mutex::new(self.wake.clone());
@@ -159,27 +222,24 @@ impl Shell<'_> {
                 let _ = wake.send_event(asked);
             }
         });
-        let mut state = egui_winit::State::new(
-            ctx.clone(),
-            ViewportId::ROOT,
-            events,
-            Some(window.scale_factor() as f32),
-            events.system_theme(),
-            Some(gpu.longest_side()),
-        );
-        state.init_accesskit(events, &window, self.wake.clone());
 
-        let handle = handle_of(&window).0 as isize;
-        let frame = Frame { window: handle, card: gpu.card().to_owned(), broken: Cell::new(false) };
+        let frame = Frame {
+            window: handle_of(&face.window).0 as isize,
+            card: gpu.card().to_owned(),
+            broken: Cell::new(false),
+            aside: Cell::new(false),
+        };
         let create = self.create.take().expect("jendelanya hanya dibuka sekali");
         let started = Instant::now();
-        let screen = window.current_monitor();
+        let screen = face.window.current_monitor();
         Ok(Open {
             program: create(&ctx, &frame),
-            state,
             gpu,
             ctx,
-            info,
+            face,
+            folded: None,
+            leftover: None,
+            wake: self.wake.clone(),
             started,
             ran: started,
             drawn: started,
@@ -188,14 +248,12 @@ impl Shell<'_> {
             unread: RawInput::default(),
             textures: TexturesDelta::default(),
             actions: Vec::new(),
-            shown: false,
             resting: false,
             failures: 0,
             graphics_lost: Some(self.options.graphics_lost),
             screen_frame: frame_of(screen.as_ref()),
             screen,
             frame,
-            window,
         })
     }
 
@@ -233,6 +291,11 @@ impl Shell<'_> {
     fn check(&mut self, events: &ActiveEventLoop) {
         let now = Instant::now();
         if let Some(open) = &mut self.open
+            && open.folded.as_ref().is_some_and(|folded| folded.watch.is_some_and(|watch| watch <= now))
+        {
+            open.look_around(aside::EVERY);
+        }
+        if let Some(open) = &mut self.open
             && open.look.is_some_and(|look| look <= now)
         {
             open.look = None;
@@ -251,10 +314,13 @@ impl Shell<'_> {
             if open.hidden() {
                 self.pass(events);
             } else {
-                open.window.request_redraw();
+                open.face.window.request_redraw();
             }
         }
-        let next = self.open.as_ref().and_then(|open| open.next.into_iter().chain(open.look).min());
+        let next = self.open.as_ref().and_then(|open| {
+            let watch = open.folded.as_ref().and_then(|folded| folded.watch);
+            [open.next, open.look, watch].into_iter().flatten().min()
+        });
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -296,30 +362,47 @@ impl ApplicationHandler<Wake> for Shell<'_> {
                     open.ctx.enable_accesskit();
                     self.pass(events);
                 }
-                accesskit_winit::WindowEvent::ActionRequested(request) => {
-                    open.state.on_accesskit_action_request(request);
+                accesskit_winit::WindowEvent::ActionRequested(request) if event.window_id == open.face.window.id() => {
+                    open.face.state.on_accesskit_action_request(request);
                     open.ask(Instant::now());
                 }
+                accesskit_winit::WindowEvent::ActionRequested(_) => {}
                 accesskit_winit::WindowEvent::AccessibilityDeactivated => open.ctx.disable_accesskit(),
             },
+            Wake::Around => open.look_around(LOOK_AGAIN),
         }
         self.check(events);
     }
 
-    fn window_event(&mut self, events: &ActiveEventLoop, _window: WindowId, event: WindowEvent) {
+    fn about_to_wait(&mut self, _events: &ActiveEventLoop) {
+        if let Some(open) = &mut self.open {
+            open.leftover = None;
+        }
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
         let Some(open) = &mut self.open else { return };
         match event {
+            WindowEvent::CloseRequested => {
+                open.face.info.events.push(ViewportEvent::Close);
+                open.ask(Instant::now());
+            }
+            event if window != open.face.window.id() => {
+                // Jendela besar yang disembunyikan tetap mencatat kejadiannya,
+                // misalnya fokus yang hilang. Panel yang sudah ditutup tidak.
+                if let Some(Folded { big, .. }) = &mut open.folded
+                    && big.window.id() == window
+                {
+                    let _ = big.state.on_window_event(&big.window, &event);
+                }
+            }
             WindowEvent::RedrawRequested => {
                 run_due_timers();
                 self.pass(events);
             }
-            WindowEvent::CloseRequested => {
-                open.info.events.push(ViewportEvent::Close);
-                open.ask(Instant::now());
-            }
             event => {
-                let answer = open.state.on_window_event(&open.window, &event);
-                let size = open.window.inner_size();
+                let answer = open.face.state.on_window_event(&open.face.window, &event);
+                let size = open.face.window.inner_size();
                 if matches!(event, WindowEvent::Moved(_)) {
                     open.moved();
                 }
@@ -355,7 +438,7 @@ impl Open {
 
     /// Jendelanya bisa berpindah ke layar lain.
     fn moved(&mut self) {
-        let screen = self.window.current_monitor();
+        let screen = self.face.window.current_monitor();
         if screen != self.screen {
             self.screen_frame = frame_of(screen.as_ref());
             self.screen = screen;
@@ -366,7 +449,8 @@ impl Open {
     /// pertama kali tampil belum dihitung, karena bingkai pertamanya harus
     /// digambar.
     fn hidden(&self) -> bool {
-        self.shown && (self.window.is_visible() == Some(false) || self.window.is_minimized() == Some(true))
+        let Face { shown, window, .. } = &self.face;
+        *shown && (window.is_visible() == Some(false) || window.is_minimized() == Some(true))
     }
 
     /// Bingkai yang dijalankan sekarang perlu digambar.
@@ -374,29 +458,25 @@ impl Open {
         if self.hidden() {
             return false;
         }
-        let covered = self.shown && !self.window.has_focus() && cover::covered(handle_of(&self.window));
+        let Face { shown, window, .. } = &self.face;
+        // Panelnya selalu di depan.
+        let covered = self.folded.is_none() && *shown && !window.has_focus() && cover::covered(handle_of(window));
         !covered || self.drawn.elapsed() >= COVERED_EVERY
     }
 
     /// Satu bingkai. Benar kalau jendelanya harus ditutup.
     fn pass(&mut self, events: &ActiveEventLoop) -> bool {
-        egui_winit::update_viewport_info(&mut self.info, &self.ctx, &self.window, false);
-        let mut newer = self.state.take_egui_input(&self.window);
-        newer.time = Some(self.started.elapsed().as_secs_f64());
-        newer.predicted_dt = self.screen_frame;
-        newer.viewports = std::iter::once((ViewportId::ROOT, self.info.clone())).collect();
-        let mut input = std::mem::take(&mut self.unread);
-        input.append(newer);
+        let mut input = self.input();
         self.program.input(&self.ctx, &mut input);
         let close_asked = input.viewport().close_requested();
-        self.info.events.clear();
+        self.face.info.events.clear();
 
         self.ran = Instant::now();
         let commands = if self.draws() || self.actions.iter().any(ActionRequested::wants_paint) {
             self.draw(events, input)
         } else {
             let mut commands = self.work(events, input);
-            if commands.contains(&ViewportCommand::Visible(true)) {
+            if self.returns(&commands) {
                 // Digambar sebelum tampil lagi, supaya tidak sempat kosong.
                 let mut input = std::mem::take(&mut self.unread);
                 input.viewports.values_mut().for_each(|info| info.events.clear());
@@ -405,8 +485,168 @@ impl Open {
             commands
         };
         let stays = commands.contains(&ViewportCommand::CancelClose);
-        egui_winit::process_viewport_commands(&self.ctx, &mut self.info, commands, &self.window, &mut self.actions);
+        self.follow_panel(events);
+        self.obey(commands);
         close_asked && !stays
+    }
+
+    /// Masukan sejak bingkai terakhir, bersama yang belum dibaca egui.
+    fn input(&mut self) -> RawInput {
+        let Face { state, info, window, .. } = &mut self.face;
+        egui_winit::update_viewport_info(info, &self.ctx, window, false);
+        let mut newer = state.take_egui_input(window);
+        newer.time = Some(self.started.elapsed().as_secs_f64());
+        newer.predicted_dt = self.screen_frame;
+        newer.viewports = std::iter::once((ViewportId::ROOT, info.clone())).collect();
+        let mut input = std::mem::take(&mut self.unread);
+        input.append(newer);
+        input
+    }
+
+    /// Jendela yang sedang tidak tampil akan tampil lagi sesudah bingkai ini.
+    fn returns(&self, commands: &[ViewportCommand]) -> bool {
+        match (self.program.panel(), &self.folded) {
+            (None, None) => commands.contains(&ViewportCommand::Visible(true)),
+            (Some(panel), Some(_)) => panel.area.is_some(),
+            // Jendelanya berganti, lihat [`Open::follow_panel`].
+            _ => false,
+        }
+    }
+
+    /// Mengerjakan perintah egui untuk jendelanya. Letak panel dan tampil
+    /// tidaknya hanya menurut [`Program::panel`].
+    fn obey(&mut self, mut commands: Vec<ViewportCommand>) {
+        if let Some(Folded { big, .. }) = &self.folded {
+            commands.retain(|command| match command {
+                ViewportCommand::Title(title) => {
+                    big.window.set_title(title);
+                    false
+                }
+                ViewportCommand::Close | ViewportCommand::Screenshot(_) => true,
+                _ => false,
+            });
+        }
+        let Face { info, window, .. } = &mut self.face;
+        egui_winit::process_viewport_commands(&self.ctx, info, commands, window, &mut self.actions);
+    }
+
+    /// Membuka, menutup, atau memindahkan panelnya menurut programnya.
+    fn follow_panel(&mut self, events: &ActiveEventLoop) {
+        match (self.program.panel(), self.folded.is_some()) {
+            (Some(panel), false) => {
+                if let Err(why) = self.fold(events, &panel) {
+                    self.program.without_panel(why);
+                    self.ask(Instant::now());
+                }
+            }
+            (None, true) => self.unfold(events),
+            (Some(panel), true) => self.place_panel(&panel),
+            (None, false) => {}
+        }
+    }
+
+    /// Membuka `panel` dan menyembunyikan jendela besarnya.
+    fn fold(&mut self, events: &ActiveEventLoop, panel: &Panel) -> Result<(), String> {
+        let title = self.face.window.title();
+        let window = panel::create(events, &title, panel).map_err(|err| err.to_string())?;
+        let handle = handle_of(&window);
+        let surface = self.gpu.see_through(handle, [1, 1]).map_err(|err| err.to_string())?;
+        let mut clip = None;
+        panel::place(handle, panel, egui_winit::pixels_per_point(&self.ctx, &window), &mut clip);
+
+        let small = Face::new(events, &self.ctx, window, self.wake.clone(), self.gpu.longest_side());
+        let (big, surface) = (std::mem::replace(&mut self.face, small), self.gpu.turn_to(surface));
+        let wake = self.wake.clone();
+        let lookout = Lookout::new(move || {
+            let _ = wake.send_event(Wake::Around);
+        });
+        self.folded = Some(Folded { surface, big, clip, lookout, watch: None, tucked: None });
+        // Digambar sebelum tampil, dan jendela besarnya baru hilang sesudah itu.
+        self.turned();
+        self.look_around(LOOK_AGAIN);
+        self.face.shown = true;
+        self.draw_now(events);
+        if let Some(panel) = self.program.panel() {
+            self.place_panel(&panel);
+        }
+        if let Some(Folded { big, surface, .. }) = &mut self.folded {
+            big.window.set_visible(false);
+            self.gpu.empty(surface);
+        }
+        Ok(())
+    }
+
+    /// Menutup panelnya dan menampilkan jendela besarnya lagi.
+    fn unfold(&mut self, events: &ActiveEventLoop) {
+        let Some(Folded { surface, big, .. }) = self.folded.take() else { return };
+        let small = std::mem::replace(&mut self.face, big);
+        let surface = self.gpu.turn_to(surface);
+        self.turned();
+        self.frame.aside.set(false);
+        // Digambar sebelum tampil, dan panelnya baru hilang sesudah itu.
+        self.face.shown = false;
+        self.draw_now(events);
+        self.face.window.focus_window();
+        panel::show(handle_of(&small.window), false);
+        self.leftover = Some((surface, small));
+    }
+
+    /// Jendela yang dipakai baru saja berganti. Penunjuk dan tombol yang tadi
+    /// ditekan tertinggal di jendela sebelumnya.
+    fn turned(&mut self) {
+        self.unread = RawInput::default();
+        self.face.state.egui_input_mut().events.extend([Event::PointerGone, Event::WindowFocused(false)]);
+        (self.look, self.resting) = (None, false);
+        self.moved();
+    }
+
+    /// Satu bingkai yang langsung digambar, juga selama jendelanya belum
+    /// tampil.
+    fn draw_now(&mut self, events: &ActiveEventLoop) {
+        let input = self.input();
+        self.face.info.events.clear();
+        let commands = self.draw(events, input);
+        self.obey(commands);
+    }
+
+    /// Memasang letak dan bentuk panelnya, dan menampilkan atau
+    /// menyembunyikannya.
+    fn place_panel(&mut self, panel: &Panel) {
+        let Some(folded) = &mut self.folded else { return };
+        let window = &self.face.window;
+        let handle = handle_of(window);
+        panel::place(handle, panel, egui_winit::pixels_per_point(&self.ctx, window), &mut folded.clip);
+        let now = Instant::now();
+        let shown = panel.area.is_some();
+        // Selama menyingkir, layarnya terus diperiksa supaya bisa kembali.
+        folded.watch = if shown || self.frame.aside.get() { folded.watch.or(Some(now + aside::EVERY)) } else { None };
+        if window.is_visible() != Some(shown) {
+            panel::show(handle, shown);
+            folded.tucked = (!shown).then_some(now);
+            if !shown {
+                self.ask(now + REST_AFTER);
+            }
+        }
+    }
+
+    /// Memeriksa perlu tidaknya panelnya menyingkir, lalu mengatur
+    /// pemeriksaan berikutnya. Letaknya ikut dibetulkan kalau susunan layarnya
+    /// berubah.
+    fn look_around(&mut self, next: Duration) {
+        let (Some(folded), Some(panel)) = (&mut self.folded, self.program.panel()) else { return };
+        if panel.area.is_none() && !self.frame.aside.get() {
+            folded.watch = None;
+            return;
+        }
+        let window = &self.face.window;
+        let handle = handle_of(window);
+        panel::place(handle, &panel, egui_winit::pixels_per_point(&self.ctx, window), &mut folded.clip);
+        let now = Instant::now();
+        let aside = folded.lookout.aside(handle, panel::middle(handle));
+        folded.watch = Some(now + next);
+        if self.frame.aside.replace(aside) != aside {
+            self.ask(now);
+        }
     }
 
     /// Menjalankan pekerjaan program tanpa menggambar.
@@ -418,10 +658,12 @@ impl Open {
             self.look.get_or_insert_with(|| Instant::now() + LOOK_EVERY);
         } else {
             self.look = None;
-            if !std::mem::replace(&mut self.resting, true) {
+            let long = |tucked: Option<Instant>| tucked.is_some_and(|since| since.elapsed() >= REST_AFTER);
+            let rests = self.folded.as_ref().is_none_or(|folded| long(folded.tucked));
+            if rests && !std::mem::replace(&mut self.resting, true) {
                 // Yang dikecilkan ke bilah tugas masih punya gambar kecil di
                 // sana, dan sering dibuka lagi.
-                let gone = self.window.is_visible() == Some(false);
+                let gone = self.face.window.is_visible() == Some(false);
                 if gone {
                     self.program.rest();
                     self.textures.append(self.ctx.tex_manager().write().take_delta());
@@ -446,12 +688,12 @@ impl Open {
         self.pass_on(events, output.platform_output);
         self.textures.append(std::mem::take(&mut output.textures_delta));
 
-        let size = self.window.inner_size();
+        let size = self.face.window.inner_size();
         if self.frame.broken.get() {
             self.lost("diputus untuk pemeriksaan".to_owned());
         } else if size.width > 0 && size.height > 0 {
             let shapes = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-            let background = self.program.background();
+            let background = if self.folded.is_some() { Color32::TRANSPARENT } else { self.program.background() };
             let drawn = self
                 .gpu
                 .resize([size.width, size.height])
@@ -467,8 +709,8 @@ impl Open {
                 Err(err) => self.failed(&err),
             }
         }
-        if !std::mem::replace(&mut self.shown, true) {
-            self.window.set_visible(true);
+        if !std::mem::replace(&mut self.face.shown, true) {
+            self.face.window.set_visible(true);
         }
         self.finish_clipboard();
         output.viewport_output.remove(&ViewportId::ROOT).map(|output| output.commands).unwrap_or_default()
@@ -484,7 +726,8 @@ impl Open {
             }
             _ => true,
         });
-        self.state.handle_platform_output_with_event_loop(&self.window, events, output);
+        let Face { state, window, .. } = &mut self.face;
+        state.handle_platform_output_with_event_loop(window, events, output);
     }
 
     /// Bingkainya gagal digambar. Selama kartu grafisnya tidak terputus,
@@ -532,21 +775,21 @@ impl Open {
     fn finish_clipboard(&mut self) {
         for action in std::mem::take(&mut self.actions) {
             let event = match action {
-                ActionRequested::Cut => egui::Event::Cut,
-                ActionRequested::Copy => egui::Event::Copy,
-                ActionRequested::Paste => match self.state.clipboard_text() {
-                    Some(text) if !text.is_empty() => egui::Event::Paste(text.replace("\r\n", "\n")),
+                ActionRequested::Cut => Event::Cut,
+                ActionRequested::Copy => Event::Copy,
+                ActionRequested::Paste => match self.face.state.clipboard_text() {
+                    Some(text) if !text.is_empty() => Event::Paste(text.replace("\r\n", "\n")),
                     _ => continue,
                 },
                 ActionRequested::Screenshot(_) | ActionRequested::PaintWhileHidden => continue,
             };
-            self.state.egui_input_mut().events.push(event);
+            self.face.state.egui_input_mut().events.push(event);
             self.ask(Instant::now());
         }
     }
 }
 
-fn handle_of(window: &Window) -> HWND {
+pub(super) fn handle_of(window: &Window) -> HWND {
     match window.window_handle().map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as *mut _),
         _ => HWND::default(),

@@ -23,6 +23,16 @@
 //! dibesarkan lagi. Ukuran dan letak jendela di tiap tahap dicetak, dan jendela
 //! besarnya harus kembali seperti semula.
 //!
+//! Dengan kata `panel`, mini playernya panel atas. Selain yang di atas, sifat
+//! jendela panelnya diperiksa: tembus pandang, selalu di depan, tanpa tombol di
+//! bilah tugas, dan tidak mengambil fokus. Potretnya `jendela-panel.png`.
+//!
+//! Dengan kata `layar`, panel atasnya dibuka di tempat aslinya di layar, dengan
+//! lagu karangan yang sedang dijeda, lalu menuruti perintah dari masukan
+//! standar, satu per baris: `tunjuk X Y` (titik di jendela panelnya), `pergi`,
+//! `klik`, `tukar` (Ctrl+M), dan `keluar`. Tanpa perintah selama satu menit,
+//! programnya menutup sendiri.
+//!
 //! Di setiap pemeriksaan, alamat situsnya dibuka lewat egui dan harus sampai ke
 //! pembuka peramban. Perambannya sendiri tidak dibuka.
 
@@ -32,11 +42,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use bftx_musik_app::store::Store;
+use bftx_musik_app::store::{MiniLook, Session, Settings, Store};
 use bftx_musik_app::view::Load;
-use bftx_musik_app::window::{self, Frame, Program};
+use bftx_musik_app::window::{self, Frame, Panel, Program};
 use bftx_musik_app::{App, browser, theme};
-use egui::{Align2, Event, Key, Modifiers, OpenUrl, Rect, pos2};
+use bftx_musik_core::model::{Named, Song};
+use egui::{Align2, Event, Key, Modifiers, OpenUrl, PointerButton, Rect, pos2};
 
 /// Bingkai yang dilewatkan dulu, supaya font sistem sempat dimuat.
 const WARM_UP_FRAMES: u32 = 12;
@@ -72,6 +83,16 @@ enum Check {
     Samples,
     /// Mini player dibuka lalu ditutup lagi.
     Mini,
+    /// Seperti [`Check::Mini`], dengan panel atas.
+    Panel,
+    /// Panel atas di layar, yang menuruti perintah dari masukan standar.
+    Screen,
+}
+
+impl Check {
+    fn folds(self) -> bool {
+        matches!(self, Check::Mini | Check::Panel)
+    }
 }
 
 /// Tahap pemeriksaan mini player, dan sejak kapan.
@@ -89,6 +110,10 @@ struct Probe {
     stage: Stage,
     /// Tekan Ctrl+M pada bingkai berikutnya.
     press: bool,
+    /// Kejadian dari perintah di masukan standar, dan perintahnya sendiri.
+    events: Vec<Event>,
+    orders: Option<Receiver<String>>,
+    last_order: Instant,
     /// Ukuran dan letak jendela di tiap tahap, dan bisa tidaknya ditarik.
     sizes: Vec<String>,
     /// Jendela besar sebelum menjadi mini player.
@@ -109,12 +134,21 @@ struct Probe {
 impl Probe {
     fn new(ctx: &egui::Context, target: PathBuf, check: Check, outcome: Sender<Result<String, String>>) -> Probe {
         let (for_shots, shots) = mpsc::channel();
+        let store = match check {
+            Check::Panel => with_panel(&target, &[]),
+            Check::Screen => with_panel(&target, &made_up_songs()),
+            _ => Store::nowhere(),
+        };
+        let orders = (check == Check::Screen).then(|| listen(ctx.clone()));
         Probe {
-            app: App::with_store(ctx, Store::nowhere()),
+            app: App::with_store(ctx, store),
             target,
             check,
             stage: Stage::Big,
             press: false,
+            events: Vec::new(),
+            orders,
+            last_order: Instant::now(),
             sizes: Vec::new(),
             before: None,
             started: Instant::now(),
@@ -135,12 +169,17 @@ impl Probe {
         if pixels.iter().all(|pixel| Some(pixel) == pixels.first()) {
             return Err("potretnya kosong, semua piksel berwarna sama".to_owned());
         }
+        let clear = pixels.iter().filter(|pixel| pixel[3] == 0).count();
+        if (self.check == Check::Panel) != (clear > 0) {
+            return Err(format!("{clear} dari {} piksel tembus pandang", pixels.len()));
+        }
 
         std::fs::create_dir_all(&self.target).map_err(|err| format!("{}: {err}", self.target.display()))?;
         let name = match self.check {
             Check::Window => "jendela-nyata.png",
             Check::Samples => "jendela-aksara.png",
             Check::Mini => "jendela-mini.png",
+            Check::Panel | Check::Screen => "jendela-panel.png",
         };
         let file = self.target.join(name);
         let (width, height) = (image.width() as u32, image.height() as u32);
@@ -187,6 +226,45 @@ impl Probe {
         Some((area, stretches))
     }
 
+    /// Menjalankan perintah dari masukan standar.
+    fn obey(&mut self, ctx: &egui::Context) {
+        const QUIET: Duration = Duration::from_secs(60);
+        if self.frames == 3 {
+            self.press = true;
+            ctx.request_repaint();
+        }
+        let orders: Vec<String> = self.orders.iter().flat_map(Receiver::try_iter).collect();
+        for order in orders {
+            self.last_order = Instant::now();
+            let words: Vec<&str> = order.split_whitespace().collect();
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            match words[..] {
+                ["tunjuk", x, y] => {
+                    let at = pos2(x.parse().unwrap_or_default(), y.parse().unwrap_or_default());
+                    self.events.push(Event::PointerMoved(at));
+                }
+                ["klik"] => {
+                    let at = ctx.input(|input| input.pointer.latest_pos()).unwrap_or_default();
+                    self.events.extend([button(at, true), button(at, false)]);
+                }
+                ["pergi"] => self.events.push(Event::PointerGone),
+                ["tukar"] => self.press = true,
+                _ => return self.finish(ctx, Ok("Ditutup menurut perintah.".to_owned())),
+            }
+            println!("{order}: mini player {}", self.app.is_mini());
+            ctx.request_repaint();
+        }
+        if self.last_order.elapsed() > QUIET {
+            return self.finish(ctx, Ok("Ditutup karena tidak ada perintah.".to_owned()));
+        }
+        ctx.request_repaint_after(QUIET);
+    }
+
     fn finish(&mut self, ctx: &egui::Context, outcome: Result<String, String>) {
         self.done = true;
         let _ = self.outcome.send(outcome);
@@ -206,16 +284,26 @@ impl Program for Probe {
         if self.adapter.is_none() {
             self.adapter = Some(frame.graphics().to_owned());
         }
+        if self.check == Check::Screen {
+            return self.obey(ctx);
+        }
 
         if let Ok(image) = self.shots.try_recv() {
             let outcome = self.write_picture(&image, ctx.pixels_per_point());
-            if self.check == Check::Mini {
+            if self.check.folds() {
                 match outcome {
                     Ok(report) => self.sizes.insert(0, report),
                     Err(problem) => return self.finish(ctx, Err(problem)),
                 }
-                if self.measure(ctx, frame, "Kecil").is_none_or(|(_, stretches)| stretches) {
+                let measured = self.measure(ctx, frame, "Kecil");
+                if self.check == Check::Mini && measured.is_none_or(|(_, stretches)| stretches) {
                     return self.finish(ctx, Err("mini player masih bisa ditarik Windows ke tepi layar".to_owned()));
+                }
+                if self.check == Check::Panel {
+                    match panel_window(frame.handle()) {
+                        Ok(about) => self.sizes.push(about),
+                        Err(problem) => return self.finish(ctx, Err(problem)),
+                    }
                 }
                 self.press = true;
                 self.stage = Stage::BigAgain(Instant::now());
@@ -229,7 +317,8 @@ impl Program for Probe {
             if since.elapsed() > RESIZE_TIME {
                 let after = self.measure(ctx, frame, "Kembali");
                 let report = self.sizes.join("\n");
-                let same = after.is_some() && after == self.before;
+                let gone = self.check == Check::Mini || panel_window(frame.handle()).is_err();
+                let same = gone && after.is_some() && after == self.before;
                 self.finish(
                     ctx,
                     if same {
@@ -254,7 +343,7 @@ impl Program for Probe {
         let warm = self.frames >= WARM_UP_FRAMES && waited >= WARM_UP_TIME;
         let ready = warm && (self.calm >= CALM_FRAMES || waited >= PATIENCE);
         let ready = match self.stage {
-            Stage::Big if ready && self.check == Check::Mini => {
+            Stage::Big if ready && self.check.folds() => {
                 self.before = self.measure(ctx, frame, "Besar");
                 self.press = true;
                 self.stage = Stage::Mini(Instant::now());
@@ -276,6 +365,7 @@ impl Program for Probe {
     }
 
     fn input(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        raw.events.append(&mut self.events);
         if std::mem::take(&mut self.press) {
             let (key, modifiers) = (Key::M, Modifiers::COMMAND);
             raw.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
@@ -284,6 +374,17 @@ impl Program for Probe {
 
     fn background(&self) -> egui::Color32 {
         self.app.background()
+    }
+
+    fn panel(&self) -> Option<Panel> {
+        let panel = self.app.panel()?;
+        // Di luar layar, seperti jendela besarnya.
+        let away = Panel { corner: pos2(-20000.0, -20000.0), ..panel };
+        Some(if self.check == Check::Screen { panel } else { away })
+    }
+
+    fn without_panel(&mut self, why: String) {
+        let _ = self.outcome.send(Err(format!("panelnya tidak bisa dibuka: {why}")));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -309,6 +410,103 @@ impl Program for Probe {
     }
 }
 
+/// Perintah dari masukan standar, sebaris demi sebaris.
+fn listen(ctx: egui::Context) -> Receiver<String> {
+    let (orders, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if orders.send(line).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    });
+    heard
+}
+
+fn made_up_songs() -> Vec<Song> {
+    let songs = [("Lampu Kota", "Rana"), ("Laut Tenang", "Dua Arah")];
+    let made = songs.map(|(title, artist)| Song {
+        video_id: format!("karangan-{title}"),
+        title: title.to_owned(),
+        artists: vec![Named { name: artist.to_owned(), browse_id: None }],
+        album: None,
+        duration_secs: Some(197),
+        thumbnail: None,
+        explicit: false,
+    });
+    made.into()
+}
+
+/// Data di `folder` dengan antrean `songs`, dan panel atas sebagai mini player.
+fn with_panel(folder: &std::path::Path, songs: &[Song]) -> Store {
+    let store = Store::at(folder.join("data"));
+    let settings = Settings {
+        mini_look: MiniLook::Top,
+        volume: 0.0,
+        close_to_tray: false,
+        start_menu: Some(false),
+        ..Settings::default()
+    };
+    let _ = store.save_settings(&settings);
+    if let Some(session) = Session::of(songs, 0, Duration::from_secs(42)) {
+        let _ = store.save_session(&session);
+    }
+    store
+}
+
+/// Memeriksa sifat jendela panelnya, dan jendela besar `big` yang harus
+/// tersembunyi selama itu.
+#[cfg(windows)]
+fn panel_window(big: isize) -> Result<String, String> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowThreadProcessId,
+        IsWindowVisible, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST,
+    };
+    use windows::core::w;
+
+    // Aman: hanya bertanya soal jendela-jendela proses ini sendiri.
+    unsafe {
+        let mut window = None;
+        while let Ok(found) = FindWindowExW(None, window, w!("BFTX Musik Panel"), None) {
+            let mut owner = 0;
+            GetWindowThreadProcessId(found, Some(&mut owner));
+            window = Some(found);
+            if owner != GetCurrentProcessId() || !IsWindowVisible(found).as_bool() {
+                continue;
+            }
+            let style = GetWindowLongW(found, GWL_STYLE) as u32;
+            let extra = GetWindowLongW(found, GWL_EXSTYLE) as u32;
+            let wanted = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+            if extra & wanted.0 != wanted.0 || extra & WS_EX_APPWINDOW.0 != 0 || style & WS_CAPTION.0 == WS_CAPTION.0 {
+                return Err(format!("gaya panelnya {style:08x} dan {extra:08x}"));
+            }
+            if GetForegroundWindow() == found {
+                return Err("panelnya mengambil fokus".to_owned());
+            }
+            if IsWindowVisible(HWND(big as *mut _)).as_bool() {
+                return Err("jendela besarnya masih tampil".to_owned());
+            }
+            let mut area = RECT::default();
+            GetWindowRgnBox(found, &mut area);
+            return Ok(format!(
+                "Panel: gaya {style:08x} dan {extra:08x}, menerima klik di {}, {} sampai {}, {}",
+                area.left, area.top, area.right, area.bottom
+            ));
+        }
+        Err("jendela panelnya tidak ada".to_owned())
+    }
+}
+
+#[cfg(not(windows))]
+fn panel_window(_big: isize) -> Result<String, String> {
+    Err("panelnya hanya ada di Windows".to_owned())
+}
+
 /// Windows boleh melebarkan jendelanya: tepinya bisa ditarik, atau
 /// jendelanya bisa dibesarkan.
 #[cfg(windows)]
@@ -328,12 +526,16 @@ fn stretches(_window: isize) -> bool {
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let Some(target) = arguments.next().map(PathBuf::from) else {
-        eprintln!("Pemakaian: cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret> [aksara|mini]");
+        eprintln!(
+            "Pemakaian: cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret> [aksara|mini|panel|layar]"
+        );
         return ExitCode::from(2);
     };
     let check = match arguments.next() {
         Some(word) if word == "aksara" => Check::Samples,
         Some(word) if word == "mini" => Check::Mini,
+        Some(word) if word == "panel" => Check::Panel,
+        Some(word) if word == "layar" => Check::Screen,
         _ => Check::Window,
     };
 

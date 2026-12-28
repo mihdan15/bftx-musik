@@ -4,6 +4,9 @@
 //! mengurus layar, jadi di laptop dengan dua kartu grafis yang besar tetap
 //! tidur. Kalau kartu grafisnya tidak bisa dipakai, Windows menggambarnya
 //! dengan prosesor.
+//!
+//! Satu penggambar bisa dipakai bergantian untuk beberapa jendela. Tiap jendela
+//! punya [`Surface`] sendiri, sedangkan gambar dan hurufnya dipakai bersama.
 
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of, size_of_val};
@@ -17,16 +20,20 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice2, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT,
-    DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT, DXGI_RGBA, DXGI_SCALING_NONE,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    IDXGIAdapter, IDXGIDevice, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2, IDXGISwapChain1,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2,
+    IDXGISwapChain1,
 };
-use windows::core::{Interface, PCSTR, Result, s};
+use windows::core::{IUnknown, Interface, PCSTR, Result, s};
 
 /// Hasil susunan `assets/gambar/gambar.hlsl`.
 const CORNER: &[u8] = include_bytes!("../assets/gambar/sudut.bin");
@@ -42,15 +49,12 @@ const SMALLEST_BUFFER: usize = 64 * 1024;
 /// Gambar yang disiapkan untuk layar: satu tampil, satu sedang digambar.
 const BUFFERS: u32 = 2;
 
-/// Penggambar satu jendela, atau satu gambar di memori.
+/// Penggambar jendela, atau satu gambar di memori.
 pub struct Gpu {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    /// Kosong kalau yang digambar bukan jendela.
-    screen: Option<IDXGISwapChain1>,
-    canvas: Option<ID3D11Texture2D>,
-    target: Option<ID3D11RenderTargetView>,
-    size: [u32; 2],
+    /// Yang sedang digambari.
+    surface: Surface,
     corner: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
     layout: ID3D11InputLayout,
@@ -63,9 +67,31 @@ pub struct Gpu {
     indices: Buffer,
     pictures: HashMap<TextureId, Picture>,
     samplers: HashMap<TextureOptions, ID3D11SamplerState>,
-    behind: Option<Color32>,
     card: String,
     level: D3D_FEATURE_LEVEL,
+}
+
+/// Tempat hasil gambarnya: isi satu jendela, atau gambar di memori.
+#[derive(Default)]
+pub struct Surface {
+    /// Kosong kalau yang digambar bukan jendela.
+    screen: Option<IDXGISwapChain1>,
+    canvas: Option<ID3D11Texture2D>,
+    target: Option<ID3D11RenderTargetView>,
+    size: [u32; 2],
+    /// Warna yang terakhir dipasang di belakang gambarnya.
+    behind: Option<Color32>,
+    /// Yang menampilkan gambar jendela tembus pandang.
+    glass: Option<Glass>,
+}
+
+/// Penyusun layar Windows (DirectComposition), yang menampilkan gambar tembus
+/// pandang di jendelanya. Tidak ditanya apa-apa lagi, tetapi gambarnya hilang
+/// kalau ini dilepas.
+struct Glass {
+    _composer: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
 }
 
 /// Satu gambar egui di kartu grafis.
@@ -88,30 +114,63 @@ impl Gpu {
     fn with(kind: D3D_DRIVER_TYPE, window: HWND, size: [u32; 2]) -> Result<Gpu> {
         let (device, context, level) = device(kind)?;
         let shown = DXGI_SWAP_CHAIN_DESC1 {
-            Width: size[0].max(1),
-            Height: size[1].max(1),
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: BUFFERS,
             // Selama ukurannya ditarik, gambar lama tetap di pojok kiri atas,
             // tidak ikut melar.
             Scaling: DXGI_SCALING_NONE,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
             AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-            ..Default::default()
+            ..swap_chain(size)
         };
         // Aman: jendelanya hidup lebih lama daripada penggambarnya.
         let screen = unsafe {
-            let link: IDXGIDevice1 = device.cast()?;
             // Satu bingkai saja yang boleh antre, supaya klik cepat terlihat.
-            let _ = link.SetMaximumFrameLatency(1);
-            let factory: IDXGIFactory2 = link.GetAdapter()?.GetParent()?;
+            let _ = device.cast::<IDXGIDevice1>()?.SetMaximumFrameLatency(1);
+            let factory = factory(&device)?;
             let screen = factory.CreateSwapChainForHwnd(&device, window, &shown, None, None)?;
             let _ = factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
             screen
         };
         Gpu::new(device, context, level, Some(screen), size)
+    }
+
+    /// Tempat gambar tembus pandang untuk `window`, yang dibuat dengan
+    /// WS_EX_NOREDIRECTIONBITMAP. Bagian yang tidak digambari memperlihatkan
+    /// jendela di belakangnya. Dipakai lewat [`Gpu::turn_to`].
+    pub fn see_through(&self, window: HWND, size: [u32; 2]) -> Result<Surface> {
+        let shown = DXGI_SWAP_CHAIN_DESC1 {
+            // Satu-satunya cara yang diterima DirectComposition. Tidak terlihat
+            // bedanya, karena gambarnya selalu seukuran jendelanya.
+            Scaling: DXGI_SCALING_STRETCH,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            ..swap_chain(size)
+        };
+        // Aman: jendelanya hidup lebih lama daripada tempat gambarnya.
+        unsafe {
+            let screen = factory(&self.device)?.CreateSwapChainForComposition(&self.device, &shown, None)?;
+            let composer: IDCompositionDevice = DCompositionCreateDevice2(None::<&IUnknown>)?;
+            let target = composer.CreateTargetForHwnd(window, true)?;
+            let visual = composer.CreateVisual()?;
+            visual.SetContent(&screen)?;
+            target.SetRoot(&visual)?;
+            composer.Commit()?;
+            let glass = Glass { _composer: composer, _target: target, _visual: visual };
+            Ok(Surface { screen: Some(screen), glass: Some(glass), ..Default::default() })
+        }
+    }
+
+    /// Mulai sekarang menggambar di `surface`. Mengembalikan yang digambari
+    /// sampai sekarang. Gambar terakhirnya tetap tampil di jendelanya.
+    pub fn turn_to(&mut self, surface: Surface) -> Surface {
+        // Aman: melepas gambar yang masih terpasang.
+        unsafe { self.context.ClearState() };
+        std::mem::replace(&mut self.surface, surface)
+    }
+
+    /// Melepas gambar jendela lain yang sedang tidak digambari.
+    pub fn empty(&mut self, surface: &mut Surface) {
+        std::mem::swap(&mut self.surface, surface);
+        // Kalau gagal, gambarnya hanya tetap di memori.
+        let _ = self.resize([1, 1]);
+        std::mem::swap(&mut self.surface, surface);
     }
 
     /// Penggambar gambar seluas `size` piksel di memori, dengan prosesor.
@@ -170,10 +229,7 @@ impl Gpu {
         let window = buffer(&device, size_of::<[f32; 4]>(), D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DEFAULT)?;
         let card = card(&device).unwrap_or_default();
         let mut gpu = Gpu {
-            screen,
-            canvas: None,
-            target: None,
-            size: [0, 0],
+            surface: Surface { screen, ..Default::default() },
             corner: made(corner)?,
             pixel: made(pixel)?,
             layout: made(layout)?,
@@ -185,7 +241,6 @@ impl Gpu {
             indices: Buffer::new(D3D11_BIND_INDEX_BUFFER),
             pictures: HashMap::new(),
             samplers: HashMap::new(),
-            behind: None,
             card,
             level,
             device,
@@ -208,17 +263,18 @@ impl Gpu {
     /// Menyesuaikan gambar dengan isi jendela seluas `size` piksel.
     pub fn resize(&mut self, size: [u32; 2]) -> Result<()> {
         let size = size.map(|side| side.max(1));
-        if size == self.size && self.target.is_some() {
+        let surface = &mut self.surface;
+        if size == surface.size && surface.target.is_some() {
             return Ok(());
         }
         // Gambar lamanya harus dilepas semua sebelum ukurannya berganti.
-        self.target = None;
-        self.canvas = None;
+        surface.target = None;
+        surface.canvas = None;
         let mut target = None;
         // Aman: tidak ada lagi yang memakai gambar lamanya.
         unsafe {
             self.context.ClearState();
-            let canvas: ID3D11Texture2D = match &self.screen {
+            let canvas: ID3D11Texture2D = match &surface.screen {
                 Some(screen) => {
                     screen.ResizeBuffers(0, size[0], size[1], DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
                     screen.GetBuffer(0)?
@@ -226,10 +282,10 @@ impl Gpu {
                 None => texture(&self.device, size, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, None)?,
             };
             self.device.CreateRenderTargetView(&canvas, None, Some(&mut target))?;
-            self.canvas = Some(canvas);
+            surface.canvas = Some(canvas);
         }
-        self.target = Some(made(target)?);
-        self.size = size;
+        surface.target = Some(made(target)?);
+        surface.size = size;
         Ok(())
     }
 
@@ -286,7 +342,7 @@ impl Gpu {
     /// Menggambar `shapes` di atas warna `background`. `scale` jumlah piksel
     /// per titik.
     pub fn draw(&mut self, scale: f32, background: Color32, shapes: &[ClippedPrimitive]) -> Result<()> {
-        let Some(target) = self.target.clone() else { return Ok(()) };
+        let Some(target) = self.surface.target.clone() else { return Ok(()) };
         let meshes = || {
             shapes.iter().filter_map(|shape| match &shape.primitive {
                 Primitive::Mesh(mesh) if !mesh.indices.is_empty() => Some((shape.clip_rect, mesh)),
@@ -298,7 +354,7 @@ impl Gpu {
             self.corners.fill(&self.device, &self.context, meshes().map(|(_, mesh)| bytes(&mesh.vertices)))?;
             self.indices.fill(&self.device, &self.context, meshes().map(|(_, mesh)| bytes(&mesh.indices)))?;
         }
-        let [width, height] = self.size.map(|side| side as f32);
+        let [width, height] = self.surface.size.map(|side| side as f32);
         let window_size = [width / scale, height / scale, 0.0, 0.0];
         let whole = D3D11_VIEWPORT { Width: width, Height: height, MaxDepth: 1.0, ..Default::default() };
         // Aman: semua yang dipasang hidup sampai gambarnya selesai.
@@ -330,7 +386,7 @@ impl Gpu {
             let (index, corner) = (first_index, first_corner);
             first_index += mesh.indices.len() as u32;
             first_corner += mesh.vertices.len() as i32;
-            let Some(area) = clip_area(clip, scale, self.size) else { continue };
+            let Some(area) = clip_area(clip, scale, self.surface.size) else { continue };
             let Some(picture) = self.pictures.get(&mesh.texture_id) else { continue };
             // Aman: sama seperti di atas.
             unsafe {
@@ -352,11 +408,11 @@ impl Gpu {
     /// Menampilkan yang sudah digambar di layar, bersamaan dengan penyegaran
     /// layar berikutnya.
     pub fn show(&mut self, background: Color32) -> Result<()> {
-        let Some(screen) = &self.screen else { return Ok(()) };
+        let Surface { screen: Some(screen), behind, .. } = &mut self.surface else { return Ok(()) };
         // Aman: gambarnya sudah selesai disusun.
         unsafe {
-            if self.behind != Some(background) {
-                self.behind = Some(background);
+            if *behind != Some(background) {
+                *behind = Some(background);
                 let [r, g, b, a] = background.to_normalized_gamma_f32();
                 let _ = screen.SetBackgroundColor(&DXGI_RGBA { r, g, b, a });
             }
@@ -390,10 +446,10 @@ impl Gpu {
 
     /// Yang terakhir digambar, sebelum ditampilkan.
     pub fn read(&self) -> Result<ColorImage> {
-        let canvas = made(self.canvas.clone())?;
-        let copy = texture(&self.device, self.size, D3D11_USAGE_STAGING, D3D11_BIND_FLAG(0), None)?;
+        let canvas = made(self.surface.canvas.clone())?;
+        let copy = texture(&self.device, self.surface.size, D3D11_USAGE_STAGING, D3D11_BIND_FLAG(0), None)?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        let [width, height] = self.size.map(|side| side as usize);
+        let [width, height] = self.surface.size.map(|side| side as usize);
         let mut pixels = Vec::with_capacity(4 * width * height);
         // Aman: tiap baris dibaca selebar gambarnya, dari letak yang diberikan
         // Direct3D.
@@ -406,8 +462,10 @@ impl Gpu {
             }
             self.context.Unmap(&copy, 0);
         }
-        // Yang tampil di layar tidak tembus pandang.
-        pixels.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = u8::MAX);
+        if self.surface.glass.is_none() {
+            // Yang tampil di layar tidak tembus pandang.
+            pixels.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = u8::MAX);
+        }
         Ok(ColorImage::from_rgba_premultiplied([width, height], &pixels))
     }
 }
@@ -477,6 +535,25 @@ fn clip_area(clip: Rect, scale: f32, [width, height]: [u32; 2]) -> Option<RECT> 
         bottom: place(clip.max.y, height),
     };
     (area.left < area.right && area.top < area.bottom).then_some(area)
+}
+
+/// Keterangan yang sama untuk gambar semua jendela.
+fn swap_chain([width, height]: [u32; 2]) -> DXGI_SWAP_CHAIN_DESC1 {
+    DXGI_SWAP_CHAIN_DESC1 {
+        Width: width.max(1),
+        Height: height.max(1),
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: BUFFERS,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        ..Default::default()
+    }
+}
+
+fn factory(device: &ID3D11Device) -> Result<IDXGIFactory2> {
+    // Aman: hanya bertanya dari mana kartu grafisnya.
+    unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent() }
 }
 
 fn device(kind: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext, D3D_FEATURE_LEVEL)> {
@@ -705,6 +782,28 @@ mod tests {
         let image = picture_of(&mut gpu, &mut delta, &shapes);
         assert_eq!(image.resolution(), [8, 4]);
         assert_color(&image, 4, 2, [0, 0, 0]);
+    }
+
+    #[test]
+    fn one_painter_serves_two_windows() {
+        let (mut gpu, white, halves) = ready();
+        let uv = Rect::from_min_max(WHITE_UV, WHITE_UV);
+        gpu.draw(1.0, Color32::BLACK, &[block(everything(), everything(), Color32::RED, white, uv)]).unwrap();
+        // Jendela kedua, dengan ukuran sendiri dan gambar yang sama.
+        let mut first = gpu.turn_to(Surface::default());
+        gpu.resize([8, 4]).unwrap();
+        gpu.draw(1.0, Color32::BLACK, &[block(everything(), everything(), Color32::WHITE, halves, WHOLE)]).unwrap();
+        let image = gpu.read().unwrap();
+        assert_eq!(image.resolution(), [8, 4]);
+        assert_color(&image, 4, 2, [255, 0, 0]);
+        // Yang pertama masih utuh, sampai dilepas.
+        let second = gpu.turn_to(first);
+        assert_color(&gpu.read().unwrap(), 9, 9, [255, 0, 0]);
+        first = gpu.turn_to(second);
+        gpu.empty(&mut first);
+        assert_eq!(gpu.read().unwrap().resolution(), [8, 4], "yang sedang digambari tetap");
+        gpu.turn_to(first);
+        assert_eq!(gpu.read().unwrap().resolution(), [1, 1]);
     }
 
     #[test]
