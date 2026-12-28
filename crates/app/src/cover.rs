@@ -159,7 +159,66 @@ fn without(area: RECT, cover: RECT) -> Vec<RECT> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    };
+    use windows::core::w;
+
     use super::*;
+
+    /// Apakah jendela bergaya `style` yang seluas layar utama dikenali sebagai
+    /// aplikasi satu layar penuh. Jendelanya tidak punya gambar, jadi tidak
+    /// terlihat, dan langsung ditutup lagi.
+    fn over_the_screen(style: WINDOW_STYLE) -> bool {
+        let extra = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+        // Aman: jendelanya dibuat, ditanyai, dan ditutup di utas ini.
+        unsafe {
+            // Seperti aplikasinya: semua ukuran dalam piksel layar.
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            assert!(GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONULL), &mut about).as_bool());
+            let RECT { left, top, right, bottom } = about.rcMonitor;
+            let (width, height) = (right - left, bottom - top);
+            let window = CreateWindowExW(
+                extra,
+                w!("STATIC"),
+                None,
+                WS_POPUP | style,
+                left,
+                top,
+                width,
+                height,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("jendelanya bisa dibuat");
+            let how = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+            let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, how);
+            let at = POINT { x: left + width / 2, y: top };
+            let started = Instant::now();
+            while behind(HWND::default(), at) != Some(window) && started.elapsed() < Duration::from_millis(300) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let (front, fills) = (behind(HWND::default(), at), fills_screen(window, at));
+            let below = behind(window, at);
+            let _ = DestroyWindow(window);
+            assert_eq!(front, Some(window), "yang paling depan");
+            assert_ne!(below, Some(window), "yang dilewati tidak dihitung");
+            fills
+        }
+    }
+
+    #[test]
+    fn a_window_over_the_whole_screen_is_noticed() {
+        assert!(over_the_screen(WINDOW_STYLE::default()), "film atau permainan tanpa bingkai");
+        assert!(!over_the_screen(WS_CAPTION | WS_MAXIMIZE), "jendela yang dibesarkan biasa");
+    }
 
     const fn area(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT { left, top, right, bottom }
