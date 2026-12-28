@@ -1,7 +1,7 @@
-//! Masuk dengan akun Google, dengan cara yang sama seperti Aeri: halaman
-//! masuk Google sendiri dibuka di jendela WebView2 (mesin Edge bawaan
-//! Windows), lalu kuki sesi youtube.com diambil setelah alur masuknya
-//! selesai. Aplikasi ini tidak pernah melihat kata sandi.
+//! Masuk dengan akun Google: halaman masuk Google sendiri dibuka di jendela
+//! WebView2 (mesin Edge bawaan Windows), lalu kuki sesi youtube.com diambil
+//! setelah alur masuknya selesai. Aplikasi ini tidak pernah melihat kata
+//! sandi.
 //!
 //! Alur itu berakhir di music.youtube.com, tetapi halamannya sendiri tidak
 //! dibuka: begitu Google mengantar ke sana, kukinya dibaca dan jendelanya

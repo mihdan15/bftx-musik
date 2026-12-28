@@ -68,7 +68,8 @@ a {
   text-underline-offset: 3px;
 }
 
-a:focus-visible {
+a:focus-visible,
+button:focus-visible {
   outline: 2px solid var(--aksen);
   outline-offset: 3px;
 }
@@ -236,9 +237,52 @@ h1 {
   box-shadow: 0 24px 60px rgb(0 0 0 / 0.5);
 }
 
-.layar.besar {
-  width: 100%;
+/* Gambar pembuka. Demonya menutupi gambar itu selama diputar. */
+
+.demo {
+  position: relative;
   margin-top: clamp(36px, 5vw, 56px);
+}
+
+.demo .layar {
+  width: 100%;
+}
+
+.demo video {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  background: var(--latar);
+  object-fit: cover;
+}
+
+/* Putih, supaya tidak tertukar dengan tombol di dalam gambarnya. */
+.demo button {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  align-items: center;
+  border: 0;
+  background: #fff;
+  color: var(--latar);
+  font: inherit;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.5);
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+}
+
+.demo button:hover {
+  background: #dfe3ff;
+}
+
+.demo button svg {
+  width: 18px;
+  height: 18px;
+}
+
+.demo [hidden] {
+  display: none;
 }
 
 /* Fitur */
@@ -270,6 +314,14 @@ h2 + .baris {
 .baris p {
   margin-top: 12px;
   color: var(--redup);
+}
+
+/* Tiga layar HP berjajar. */
+
+.hp {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
 }
 
 .lainnya {
@@ -402,6 +454,20 @@ h2 + .baris {
   .tombol {
     justify-content: space-between;
     width: 100%;
+  }
+
+  .demo button {
+    width: auto;
+    padding: 11px 20px;
+  }
+
+  .hp {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  /* Tiga layar terlalu sempit untuk dibaca di HP. */
+  .hp img:nth-child(2) {
+    display: none;
   }
 
   .kartu {

@@ -69,6 +69,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import site.bftx.musik.data.Account
 import site.bftx.musik.data.AccountLibrary
+import site.bftx.musik.data.Card
 import site.bftx.musik.data.Change
 import site.bftx.musik.data.HomeMusic
 import site.bftx.musik.data.News
@@ -146,6 +147,7 @@ class PotretTest {
         Scene("28-offline-sempit", "w360dp-h720dp-xhdpi", 0.6f) { offlineSempit() },
         Scene("29-yang-baru") { yangBaru() },
         Scene("30-yang-baru-sempit", "w320dp-h568dp-xhdpi", 0.6f, font = 1.3f) { yangBaru() },
+        Scene("31-situs", scale = 1f) { situs() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -343,6 +345,21 @@ class PotretTest {
         settings { it.copy(theme = "malam") }
         put("home", Load.Ready(Contoh.mixed + Contoh.shelves))
         shot("beranda internasional")
+    }
+
+    /** Tiga halaman untuk README dan situs (`web/gambar/hp-*.jpg`). */
+    private fun situs() {
+        // Sampul albumnya sama dengan sampul lagunya, seperti di YouTube Music.
+        val album = Contoh.albums.first()
+        val covered = Card.OfLink(album.copy(thumb = Contoh.songs.first { it.album?.name == album.title && it.id == "contoh2" }.thumb))
+        val shelves = Contoh.shelves.map { shelf -> shelf.copy(cards = shelf.cards.map { if (it == Card.OfLink(album)) covered else it }) }
+        put("home", Load.Ready(shelves))
+        play(playing())
+        shot("beranda")
+        openPlaying()
+        shot("lagu")
+        press("Lirik")
+        shot("lirik")
     }
 
     private fun cari() {

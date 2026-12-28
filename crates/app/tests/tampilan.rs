@@ -4218,6 +4218,155 @@ fn film() {
     }
 }
 
+/// Merekam jendela uji: tiap bingkainya langsung dikirim ke ffmpeg.
+struct Recorder {
+    harness: Harness,
+    ffmpeg: std::process::Child,
+    pointer: Pos2,
+}
+
+impl Recorder {
+    const RATE: u32 = 30;
+    const SCALE: f32 = 1.25;
+
+    /// Mulai merekam `harness` seluas `size` ke `target`. Penunjuknya datang
+    /// dari `pointer`.
+    fn start(harness: Harness, size: Vec2, target: &str, pointer: Pos2) -> Recorder {
+        let [wide, tall] = [size.x, size.y].map(|side| (side * Recorder::SCALE).round() as u32);
+        let shape = format!("{wide}x{tall}");
+        let rate = Recorder::RATE.to_string();
+        // Warnanya disamakan dengan gambar JPEG di situs.
+        let filter = "crop=trunc(iw/2)*2:trunc(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv";
+        let input =
+            ["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &shape, "-r", &rate, "-i", "-"];
+        let colors = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1"];
+        let output =
+            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-pix_fmt", "yuv420p", "-movflags", "+faststart"];
+        let ffmpeg = std::process::Command::new("ffmpeg")
+            .args(input)
+            .args(["-vf", filter])
+            .args(output)
+            .args(colors)
+            .args(["-an", target])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("ffmpeg ada di PATH");
+        Recorder { harness, ffmpeg, pointer }
+    }
+
+    fn frame(&mut self) {
+        self.harness.step();
+        let image = self.harness.render().expect("bingkai bisa digambar");
+        let pipe = self.ffmpeg.stdin.as_mut().expect("ffmpeg masih menerima bingkai");
+        std::io::Write::write_all(pipe, image.as_raw()).expect("ffmpeg masih menerima bingkai");
+        self.harness.state_mut().setup.player.position += Duration::from_secs(1) / Recorder::RATE;
+    }
+
+    fn wait(&mut self, seconds: f32) {
+        for _ in 0..(seconds * Recorder::RATE as f32).round() as u32 {
+            self.frame();
+        }
+    }
+
+    /// Membawa penunjuknya ke tombol `label` dalam `seconds` detik.
+    fn point_at(&mut self, role: Role, label: &str, seconds: f32) {
+        let (from, to) = (self.pointer, self.harness.get_by_role_and_label(role, label).rect().center());
+        let steps = (seconds * Recorder::RATE as f32).round() as u32;
+        for step in 1..=steps {
+            let along = step as f32 / steps as f32;
+            let eased = along * along * (3.0 - 2.0 * along);
+            self.pointer = from + (to - from) * eased;
+            self.harness.hover_at(self.pointer);
+            self.frame();
+        }
+    }
+
+    fn click(&mut self) {
+        self.harness.event(button(self.pointer, true));
+        self.wait(0.1);
+        self.harness.event(button(self.pointer, false));
+        self.frame();
+    }
+
+    fn finish(mut self) {
+        drop(self.ffmpeg.stdin.take());
+        assert!(self.ffmpeg.wait().expect("ffmpeg selesai").success());
+    }
+}
+
+/// Demo untuk situs dan README: memilih lagu di Beranda, membuka halamannya,
+/// menyalakan terjemahan, lalu membesarkan liriknya. Bingkai pertamanya sama
+/// dengan `beranda-1180.jpg`. Rekamannya masih besar; `web/gambar/demo.mp4`
+/// dan `demo.webp` dikecilkan dari sana.
+#[test]
+#[ignore = "butuh ffmpeg dan letak berkasnya di BFTX_MUSIK_DEMO"]
+fn demo() {
+    let target = std::env::var("BFTX_MUSIK_DEMO").expect("isi BFTX_MUSIK_DEMO dengan letak berkas MP4");
+    let rows = [
+        (1.0, "Lampu kota menyala satu per satu", "The city lights come on one by one"),
+        (4.4, "Aku menunggu di ujung jalan itu", "I wait at the end of that street"),
+        (7.6, "Angin sore membawa kabar baru", "The evening wind brings news"),
+        (10.6, "Langkah kita pelan menuju pulang", "We walk home slowly"),
+        (13.8, "Esok pagi kita mulai lagi", "Tomorrow morning we start again"),
+        (17.0, "Payung biru di dekat pintu", "A blue umbrella by the door"),
+    ];
+    let lines = rows.map(|(at, text, _)| Line::new(Duration::from_secs_f32(at), text)).to_vec();
+    let lyrics = Found { lyrics: Lyrics::Synced(paced(lines)), source: Source::Lrclib };
+    let meaning = rows.map(|(_, _, meaning)| Some(meaning.to_owned())).to_vec();
+    let setup = with_covers(Setup {
+        home: Load::Ready(shelves()),
+        queue: songs(),
+        recent: vec![albums()[0].clone()],
+        player: playing(1),
+        lyrics: Some(Load::Ready(Some(lyrics))),
+        translation: Some(Load::Ready(Translation { from: "id".to_owned(), lines: meaning })),
+        fetch: Arc::new(|url: &str| Ok(painted(url))),
+        ..Setup::default()
+    });
+    let builder = builder(WINDOW)
+        .with_pixels_per_point(Recorder::SCALE)
+        .with_step_dt(1.0 / Recorder::RATE as f32)
+        .allow_missing_glyphs();
+    let mut harness = build(alat::painted(builder), setup);
+    settle(&mut harness);
+    press(&mut harness, "Tampilkan Senja Kala");
+    settle(&mut harness);
+    harness.remove_cursor();
+    harness.run_steps(6);
+    taken(&mut harness);
+
+    let mut film = Recorder::start(harness, WINDOW, &target, pos2(WINDOW.x + 30.0, WINDOW.y * 0.8));
+    film.wait(0.8);
+    film.point_at(Role::Button, "Lampu Kota, Rana", 1.1);
+    film.wait(0.2);
+    film.click();
+    // Lagunya mulai dari awal.
+    let mut song = playing(4);
+    song.position = Duration::ZERO;
+    if let Some(song) = &mut song.song {
+        song.thumbnail = Some(cover_url(&song.video_id));
+    }
+    film.harness.state_mut().setup.player = song;
+    film.wait(0.4);
+    film.point_at(Role::Button, "Buka Sedang diputar", 1.0);
+    film.wait(0.15);
+    film.click();
+    film.harness.state_mut().setup.route = Route::Playing;
+    film.wait(2.6);
+    film.point_at(Role::Switch, "Terjemahan", 1.0);
+    film.wait(0.1);
+    film.click();
+    film.harness.state_mut().setup.settings.translate = true;
+    film.wait(2.4);
+    film.point_at(Role::Button, "Besarkan lirik", 0.9);
+    film.wait(0.1);
+    film.click();
+    film.wait(0.5);
+    film.harness.remove_cursor();
+    film.wait(5.2);
+    film.finish();
+}
+
 #[test]
 fn only_covers_on_screen_are_fetched() {
     let asked = Arc::new(Mutex::new(Vec::<String>::new()));

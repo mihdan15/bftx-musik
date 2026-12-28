@@ -20,13 +20,17 @@
   <link rel="icon" href="ikon-32.png?v=7" sizes="32x32" type="image/png">
   <link rel="apple-touch-icon" href="ikon-180.png?v=7">
   <link rel="preload" href="font/PlusJakartaSans-Bold.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="gaya.css?v=1">
+  <link rel="stylesheet" href="gaya.css?v=2">
   <script src="rilis.js?v=1" defer></script>
+  <script src="demo.js?v=1" defer></script>
 </head>
 <body>
   <svg class="simpanan" aria-hidden="true">
     <symbol id="ikon-unduh" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M10 3.5v9M6.2 9 10 12.8 13.8 9M4 16.5h12"/>
+    </symbol>
+    <symbol id="ikon-putar" viewBox="0 0 20 20" fill="currentColor">
+      <path d="M6 3.9v12.2a.9.9 0 0 0 1.37.77l9.9-6.1a.9.9 0 0 0 0-1.54l-9.9-6.1A.9.9 0 0 0 6 3.9Z"/>
     </symbol>
   </svg>
 
@@ -50,7 +54,11 @@
         <a class="tombol" id="tombol-android" data-berkas="-android-arm64.apk" href="https://github.com/mihdan15/bftx-musik/releases/download/v0.8.0/bftx-musik-0.8.0-android-arm64.apk">Unduh untuk Android <small>APK, <span data-ukuran>4,7 MB</span></small></a>
       </div>
       <p class="versi">Versi <span data-rilis="versi">0.8.0</span>, <span data-rilis="tanggal">28 Desember 2026</span>. Gratis, dan <a href="https://github.com/mihdan15/bftx-musik">kode sumbernya terbuka</a>.</p>
-      <img class="layar besar" src="gambar/beranda-1180.jpg?v=7" srcset="gambar/beranda-1180.jpg?v=7 1180w, gambar/beranda-2360.jpg?v=7 2360w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)" width="1180" height="760" fetchpriority="high" alt="Beranda BFTX Musik di Windows: spanduk penyanyi di atas, daftar lagu bersampul di bawahnya, dan bilah pemutar di tepi bawah.">
+      <div class="demo">
+        <img class="layar" src="gambar/beranda-1180.jpg?v=7" srcset="gambar/beranda-1180.jpg?v=7 1180w, gambar/beranda-2360.jpg?v=7 2360w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)" width="1180" height="760" fetchpriority="high" alt="Beranda BFTX Musik di Windows: spanduk penyanyi di atas, daftar lagu bersampul di bawahnya, dan bilah pemutar di tepi bawah.">
+        <video class="layar" id="film" src="gambar/demo.mp4?v=7" preload="none" muted playsinline controls hidden aria-label="Demo di Windows: memilih lagu di Beranda, membuka liriknya, menyalakan terjemahan, lalu membesarkannya."></video>
+        <button class="tombol" id="putar-demo" type="button" hidden><svg aria-hidden="true"><use href="#ikon-putar"/></svg>Putar demo</button>
+      </div>
     </section>
 
     <section class="isi" id="fitur">
@@ -92,6 +100,19 @@
         </div>
       </div>
 
+      <div class="baris">
+        <div class="hp">
+          <img class="layar" src="gambar/hp-beranda.jpg?v=7" width="540" height="1161" loading="lazy" decoding="async" alt="Beranda di HP: spanduk album, rak album baru, daftar lagu, pemutar kecil, dan menu bawah.">
+          <img class="layar" src="gambar/hp-lagu.jpg?v=7" width="540" height="1161" loading="lazy" decoding="async" alt="Lagu yang sedang diputar di HP: sampul besar, tombol pemutar, dan pilihan Lagu, Lirik, dan Antrean di bawahnya.">
+          <img class="layar" src="gambar/hp-lirik.jpg?v=7" width="540" height="1161" loading="lazy" decoding="async" alt="Lirik di HP. Baris yang sedang dinyanyikan menyala, dan baris lainnya kabur.">
+        </div>
+        <div>
+          <h3>Versi Android</h3>
+          <p>Tema, lirik, terjemahan, playlist sendiri, dan akun Google ada juga di HP. Sampul, lirik, dan antrean dibuka dengan menggeser layar ke samping.</p>
+          <p>Musik tetap berjalan saat layar mati, dengan notifikasi pemutar dan tombol headset.</p>
+        </div>
+      </div>
+
       <ul class="lainnya">
         <li>Beranda tanpa akun dimulai dengan lagu internasional, dan bisa diganti ke lagu lokal.</li>
         <li>Halaman Jelajahi berisi suasana, album dan singel baru, dan tangga lagu.</li>
@@ -101,7 +122,6 @@
         <li>Antrean dan posisi lagu terakhir kembali saat aplikasi dibuka lagi.</li>
         <li>Kekerasan suara antar lagu disamakan.</li>
         <li>Di Windows: mini player berupa kartu atau panel di tepi atas layar, tombol media di papan ketik, kontrol media Windows, dan ikon di baki sistem.</li>
-        <li>Di Android: sampul, lirik, dan antrean dibuka dengan menggeser layar ke samping. Musik tetap berjalan saat layar mati, dengan notifikasi pemutar dan tombol headset.</li>
       </ul>
     </section>
 
