@@ -258,15 +258,14 @@ impl Island {
 
         let accent = theme::accent();
         let url = content.cover;
-        let wanted = match (over_picture, song) {
-            (false, _) => Some(theme::panel()),
-            (true, None) => Some(theme::bg()),
-            // Warna sampul yang belum dimuat menunggu, dengan warna lagu
+        let wanted = match url.filter(|_| song.is_some()) {
+            _ if !over_picture => Some(theme::panel()),
+            None => Some(theme::bg()),
+            // Selama sampulnya belum dimuat, warnanya masih dari lagu
             // sebelumnya.
-            (true, Some(_)) => url.and_then(|url| images.color(url)).map(|color| theme::mix(theme::bg(), color, 0.26)),
+            Some(url) => images.color(url).map(|color| theme::mix(theme::bg(), color, 0.26)),
         };
-        let fill =
-            self.fill(ui, now, wanted.unwrap_or_else(|| theme::mix(theme::bg(), accent, 0.12)), wanted.is_some());
+        let fill = self.fill(ui, now, wanted);
         // Garis tipisnya berwarna aksen, supaya mudah ditemukan lagi.
         let grown = ((height - 5.0) / 20.0).clamp(0.0, 1.0);
         let round = (height / 2.0).min(ROUND) as u8;
@@ -394,12 +393,13 @@ impl Island {
         moving
     }
 
-    /// Warna panelnya menuju `wanted`. Selama `known` salah, warnanya tetap
-    /// yang terakhir.
-    fn fill(&mut self, ui: &Ui, now: f64, wanted: Color32, known: bool) -> Color32 {
-        let tint = self.tint.get_or_insert(Tint { from: wanted, to: wanted, since: f64::NEG_INFINITY });
+    /// Warna panelnya, yang berpindah perlahan ke `wanted`. Kosong kalau warna
+    /// berikutnya belum diketahui.
+    fn fill(&mut self, ui: &Ui, now: f64, wanted: Option<Color32>) -> Color32 {
+        let first = wanted.unwrap_or_else(theme::bg);
+        let tint = self.tint.get_or_insert(Tint { from: first, to: first, since: f64::NEG_INFINITY });
         let at = |tint: &Tint| theme::mix(tint.from, tint.to, gerak::progress(ui.ctx(), tint.since, gerak::THEME));
-        if known && tint.to != wanted {
+        if let Some(wanted) = wanted.filter(|wanted| tint.to != *wanted) {
             *tint = Tint { from: at(tint), to: wanted, since: now };
         }
         at(tint)

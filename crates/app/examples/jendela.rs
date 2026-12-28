@@ -31,7 +31,8 @@
 //! lagu karangan yang sedang dijeda, lalu menuruti perintah dari masukan
 //! standar, satu per baris: `tunjuk X Y` (titik di jendela panelnya), `pergi`,
 //! `klik`, `tukar` (Ctrl+M), dan `keluar`. Tanpa perintah selama satu menit,
-//! programnya menutup sendiri.
+//! programnya menutup sendiri. Dengan kata `luar` di belakangnya, panelnya di
+//! luar layar, dan tombol tutupnya menyembunyikannya ke baki.
 //!
 //! Di setiap pemeriksaan, alamat situsnya dibuka lewat egui dan harus sampai ke
 //! pembuka peramban. Perambannya sendiri tidak dibuka.
@@ -114,6 +115,8 @@ struct Probe {
     events: Vec<Event>,
     orders: Option<Receiver<String>>,
     last_order: Instant,
+    /// Panelnya dibuka di luar layar.
+    away: bool,
     /// Ukuran dan letak jendela di tiap tahap, dan bisa tidaknya ditarik.
     sizes: Vec<String>,
     /// Jendela besar sebelum menjadi mini player.
@@ -132,11 +135,17 @@ struct Probe {
 }
 
 impl Probe {
-    fn new(ctx: &egui::Context, target: PathBuf, check: Check, outcome: Sender<Result<String, String>>) -> Probe {
+    fn new(
+        ctx: &egui::Context,
+        target: PathBuf,
+        check: Check,
+        away: bool,
+        outcome: Sender<Result<String, String>>,
+    ) -> Probe {
         let (for_shots, shots) = mpsc::channel();
         let store = match check {
-            Check::Panel => with_panel(&target, &[]),
-            Check::Screen => with_panel(&target, &made_up_songs()),
+            Check::Panel => with_panel(&target, &[], false),
+            Check::Screen => with_panel(&target, &made_up_songs(), away),
             _ => Store::nowhere(),
         };
         let orders = (check == Check::Screen).then(|| listen(ctx.clone()));
@@ -149,6 +158,7 @@ impl Probe {
             events: Vec::new(),
             orders,
             last_order: Instant::now(),
+            away,
             sizes: Vec::new(),
             before: None,
             started: Instant::now(),
@@ -378,9 +388,7 @@ impl Program for Probe {
 
     fn panel(&self) -> Option<Panel> {
         let panel = self.app.panel()?;
-        // Di luar layar, seperti jendela besarnya.
-        let away = Panel { corner: pos2(-20000.0, -20000.0), ..panel };
-        Some(if self.check == Check::Screen { panel } else { away })
+        Some(if self.away { Panel { corner: pos2(-20000.0, -20000.0), ..panel } } else { panel })
     }
 
     fn without_panel(&mut self, why: String) {
@@ -439,12 +447,13 @@ fn made_up_songs() -> Vec<Song> {
 }
 
 /// Data di `folder` dengan antrean `songs`, dan panel atas sebagai mini player.
-fn with_panel(folder: &std::path::Path, songs: &[Song]) -> Store {
+fn with_panel(folder: &std::path::Path, songs: &[Song], close_to_tray: bool) -> Store {
     let store = Store::at(folder.join("data"));
     let settings = Settings {
         mini_look: MiniLook::Top,
         volume: 0.0,
-        close_to_tray: false,
+        close_to_tray,
+        tray_hint_shown: true,
         start_menu: Some(false),
         ..Settings::default()
     };
@@ -527,7 +536,7 @@ fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let Some(target) = arguments.next().map(PathBuf::from) else {
         eprintln!(
-            "Pemakaian: cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret> [aksara|mini|panel|layar]"
+            "Pemakaian: cargo run -p bftx-musik-app --example jendela -- <folder tujuan potret> [aksara|mini|panel|layar [luar]]"
         );
         return ExitCode::from(2);
     };
@@ -538,6 +547,7 @@ fn main() -> ExitCode {
         Some(word) if word == "layar" => Check::Screen,
         _ => Check::Window,
     };
+    let away = check != Check::Screen || arguments.next().is_some_and(|word| word == "luar");
 
     let mut options = bftx_musik_app::options_for(&Store::nowhere());
     // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
@@ -550,7 +560,7 @@ fn main() -> ExitCode {
     unsafe { std::env::set_var(browser::ENV_FILE, &pages) };
 
     let (outcome, outcomes) = mpsc::channel();
-    if let Err(err) = window::run(options, move |ctx, _| Box::new(Probe::new(ctx, target, check, outcome))) {
+    if let Err(err) = window::run(options, move |ctx, _| Box::new(Probe::new(ctx, target, check, away, outcome))) {
         eprintln!("Jendela tidak bisa dibuka: {err}");
         return ExitCode::FAILURE;
     }
