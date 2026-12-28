@@ -97,7 +97,17 @@ pub fn fade(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, colo
 /// `blur` dalam titik.
 pub fn glow(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, color: Color32, blur: u8) {
     let shadow = Shadow { offset: [0, (blur / 4) as i8], blur, spread: 0, color };
-    painter.add(shadow.as_shape(rect, radius));
+    let mut shape = shadow.as_shape(rect, radius).with_round_to_pixels(false);
+    // Tepi kiri dan kanan bidang persegi yang sudutnya penuh tinggal satu
+    // titik, dan karena selisih pembulatan kadang menjadi dua titik yang nyaris
+    // berimpit. Cahayanya jadi bergaris di sana. Tepi sepanjang ini cukup untuk
+    // memisahkannya sampai ke bagian dalam cahayanya, dan tidak terlihat
+    // bedanya.
+    let edge = 0.1 + 0.04 * f32::from(blur);
+    if (shape.rect.width() - shape.rect.height()).abs() < edge {
+        shape.rect.max.y = shape.rect.min.y + shape.rect.width() + edge;
+    }
+    painter.add(shape);
 }
 
 /// Ikon aplikasi di `rect`, digambar pas untuk ukuran pikselnya di layar.
@@ -162,6 +172,34 @@ mod tests {
     use egui::vec2;
 
     use super::*;
+
+    #[test]
+    fn the_glow_of_a_round_button_has_no_stripes() {
+        let ctx = Context::default();
+        // Letak tombolnya jarang pas di piksel.
+        for step in 0..400 {
+            let step = step as f32;
+            let center = pos2(30.0 + (step * 7.3137) % 1500.0, 20.0 + (step * 3.7791) % 900.0);
+            let button = Rect::from_center_size(center, Vec2::splat(46.0));
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(input.viewport_id).or_default().native_pixels_per_point = Some(1.25);
+            let mut output = ctx.run_ui(input, |ui| glow(ui.painter(), button, 23.0, Color32::from_gray(90), 22));
+            output.textures_delta.clear();
+            // Garisnya segitiga di tepi yang memudar, yang arahnya terbalik.
+            let mut turns = [0, 0];
+            for clipped in ctx.tessellate(output.shapes, 1.25) {
+                let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive else { continue };
+                for corners in mesh.indices.chunks(3) {
+                    let [a, b, c] = [0, 1, 2].map(|corner| mesh.vertices[corners[corner] as usize]);
+                    if a.color != b.color || b.color != c.color {
+                        let (ab, ac) = (b.pos - a.pos, c.pos - a.pos);
+                        turns[usize::from(ab.x * ac.y > ab.y * ac.x)] += 1;
+                    }
+                }
+            }
+            assert!(turns[0] == 0 && turns[1] > 20, "{turns:?} di {center:?}");
+        }
+    }
 
     #[test]
     fn covering_crops_the_long_side_evenly() {
