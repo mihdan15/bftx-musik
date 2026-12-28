@@ -86,7 +86,6 @@ pub fn strip_id3(segment: &[u8]) -> &[u8] {
 }
 
 /// Benar kalau `data` diawali kata penyelaras bingkai ADTS.
-#[cfg_attr(not(feature = "playback"), allow(dead_code))]
 pub(crate) fn starts_with_adts(data: &[u8]) -> bool {
     data.len() >= 2 && data[0] == 0xFF && data[1] & 0xF0 == 0xF0
 }

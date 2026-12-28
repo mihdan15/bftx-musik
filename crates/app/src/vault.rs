@@ -1,4 +1,5 @@
-//! Enkripsi rahasia dengan DPAPI Windows.
+//! Enkripsi rahasia dengan DPAPI Windows: sesi akun Google dan kunci lagu
+//! offline.
 //!
 //! Data dienkripsi dengan kunci akun Windows pengguna, jadi hanya bisa dibuka
 //! lagi oleh akun Windows yang sama di komputer yang sama. Berkas yang

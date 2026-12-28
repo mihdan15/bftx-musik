@@ -30,6 +30,7 @@ use egui::{
 
 use crate::images::Images;
 use crate::island::Island;
+use crate::offline::{Kept, Offline};
 use crate::paint;
 use crate::parts::{self, Cx, Place};
 use crate::playlists::{PlaylistId, Playlists};
@@ -236,6 +237,8 @@ pub struct Content<'a> {
     pub library: &'a Library,
     /// Playlist buatan sendiri.
     pub playlists: &'a Playlists,
+    /// Lagu yang disimpan untuk didengar tanpa internet.
+    pub offline: &'a Offline,
     /// Lirik lagu yang sedang diputar, kalau sudah diminta.
     pub lyrics: Option<&'a Load<Option<Found>>>,
     /// Terjemahan lirik itu ke bahasa pilihan, kalau sudah diminta.
@@ -313,6 +316,10 @@ pub enum Action {
     OpenDataFolder,
     /// Sukai lagu yang belum disukai, atau sebaliknya.
     ToggleLike(Song),
+    /// Simpan lagu ini untuk didengar tanpa internet.
+    KeepOffline(Song),
+    /// Hapus lagu ini dari lagu offline, atau batal menyimpannya.
+    DropOffline(String),
     /// Simpan halaman ke Koleksi, atau keluarkan dari sana.
     ToggleSave(Link),
     /// Kosongkan riwayat putar.
@@ -459,7 +466,9 @@ pub struct ViewState {
     pub(crate) beside: playing::Beside,
     /// Semua suasana di halaman Jelajahi tampil.
     pub(crate) all_moods: bool,
-    /// Lagu disukai dan riwayat putar di halaman Koleksi tampil seluruhnya.
+    /// Lagu offline, lagu disukai, dan riwayat putar di halaman Koleksi tampil
+    /// seluruhnya.
+    pub(crate) all_offline: bool,
     pub(crate) all_liked: bool,
     pub(crate) all_history: bool,
     /// Riwayat YouTube Music di halaman Koleksi tampil seluruhnya.
@@ -521,6 +530,7 @@ impl Default for ViewState {
             banner: pages::Banner::default(),
             beside: playing::Beside::default(),
             all_moods: false,
+            all_offline: false,
             all_liked: false,
             all_history: false,
             all_youtube_history: false,
@@ -738,8 +748,14 @@ fn ordinary(
         let mut page = ui.new_child(builder.ui_stack_info(theme::on_fill(theme::panel())));
         page.set_clip_rect(sheet);
         page.set_opacity(shown);
-        let mut cx =
-            Cx { images, player: content.player, library: content.library, playlists: content.playlists, actions };
+        let mut cx = Cx {
+            images,
+            player: content.player,
+            library: content.library,
+            playlists: content.playlists,
+            offline: content.offline,
+            actions,
+        };
         pages::show(&mut page, state, &mut cx, content);
     });
 }
@@ -1342,7 +1358,7 @@ fn resize_edges(ui: &mut Ui, window: Rect, actions: &mut Vec<Action>) {
 
 /// Bilah pemutar di bawah jendela: lagu di kiri, tombol dan posisi lagu di
 /// tengah, volume di kanan. Di layar lirik (`on_stage`), lagunya sudah tampil
-/// besar, jadi kirinya hanya berisi hati, menu, dan keadaan pemutar.
+/// besar, jadi kirinya hanya berisi tombol-tombolnya dan keadaan pemutar.
 pub(crate) fn player_bar(
     ui: &mut Ui,
     state: &mut ViewState,
@@ -1365,7 +1381,7 @@ pub(crate) fn player_bar(
     let color = url.and_then(|url| images.color(url)).unwrap_or(theme::accent());
 
     let inner = outer.shrink2(vec2(20.0, 0.0));
-    let left_width = (inner.width() * 0.3).clamp(220.0, 360.0);
+    let left_width = (inner.width() * 0.3).clamp(220.0, 360.0) + 34.0;
     let right_width = (inner.width() * 0.24).clamp(160.0, 280.0);
     let left = Rect::from_min_max(inner.min, pos2(inner.left() + left_width, inner.bottom()));
     let right = Rect::from_min_max(pos2(inner.right() - right_width, inner.top()), inner.max);
@@ -1410,18 +1426,20 @@ pub(crate) fn player_bar(
         (None, _) => (None, theme::muted(), None),
     };
     let small = |x: f32| Rect::from_center_size(pos2(x, left.center().y), Vec2::splat(32.0));
-    let (heart, more, texts) = if on_stage {
-        let (heart, more) = (small(left.left() + 16.0), small(left.left() + 50.0));
-        (heart, more, left.with_min_x(more.right() + 12.0))
+    let (heart, keep, more, texts) = if on_stage {
+        let [heart, keep, more] = [16.0, 50.0, 84.0].map(|x| small(left.left() + x));
+        (heart, keep, more, left.with_min_x(more.right() + 12.0))
     } else {
-        let (heart, more) = (small(left.right() - 16.0), small(left.right() - 50.0));
-        (heart, more, left.with_min_x(cover.right() + 14.0).with_max_x(more.left() - 4.0))
+        let [heart, keep, more] = [16.0, 50.0, 84.0].map(|x| small(left.right() - x));
+        (heart, keep, more, left.with_min_x(cover.right() + 14.0).with_max_x(more.left() - 4.0))
     };
     let liked = content.library.is_liked(&song.video_id);
     let label = if liked { "Batal menyukai lagu yang sedang diputar" } else { "Sukai lagu yang sedang diputar" };
     if widgets::heart_button(ui, heart, Id::unique("suka-pemutar"), liked, label).clicked() {
         actions.push(Action::ToggleLike(song.clone()));
     }
+    let kept = content.offline.of(&song.video_id);
+    keep_button(ui, keep, song, kept, actions);
     // Menu lagu yang sedang diputar: dari tombol tiga titik atau klik kanan.
     let button = widgets::icon_button(
         ui,
@@ -1437,7 +1455,7 @@ pub(crate) fn player_bar(
         // di atas gambar.
         let _inks = theme::floating();
         let mut menu = |popup: Popup<'_>| {
-            popup.frame(parts::menu_frame()).show(|ui| parts::song_menu(ui, actions, song, Place::List));
+            popup.frame(parts::menu_frame()).show(|ui| parts::song_menu(ui, actions, song, Place::List, kept));
         };
         menu(Popup::menu(&button).align(RectAlign::TOP_START));
         if let Some(open) = &open {
@@ -1577,6 +1595,27 @@ pub(crate) fn player_bar(
             }
         }
         None => state.volume_sent = None,
+    }
+}
+
+/// Tombol untuk menyimpan `song` offline. Selama disimpan, tombolnya
+/// membatalkannya. Lagu yang sudah tersimpan dihapus lewat menunya, supaya
+/// tidak hilang karena salah klik.
+fn keep_button(ui: &mut Ui, rect: Rect, song: &Song, kept: Kept, actions: &mut Vec<Action>) {
+    let button = widgets::keep_button(ui, rect, Id::unique("offline-pemutar"), kept);
+    match kept {
+        Kept::No if button.clicked() => actions.push(Action::KeepOffline(song.clone())),
+        Kept::Waiting | Kept::Saving(_) if button.clicked() => {
+            actions.push(Action::DropOffline(song.video_id.clone()));
+        }
+        Kept::Yes => {
+            let _inks = theme::floating();
+            Popup::menu(&button).align(RectAlign::TOP_START).frame(parts::menu_frame()).show(|ui| {
+                ui.set_width(parts::MENU_WIDTH);
+                parts::keep_item(ui, actions, song, kept);
+            });
+        }
+        _ => {}
     }
 }
 

@@ -11,11 +11,13 @@
 
 mod dto;
 
-use std::sync::OnceLock;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bftx_musik_core::account::Session;
 use bftx_musik_core::model::{HomeMusic, SearchKind};
+use bftx_musik_core::offline::{self, Saving, Trouble};
 use bftx_musik_core::{Engine, Error, palette, translate, update};
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
@@ -27,6 +29,13 @@ static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 fn engine() -> &'static Engine {
     ENGINE.get_or_init(Engine::new)
+}
+
+/// Lagu offline yang sedang disimpan, menurut ID lagunya.
+static SAVING: Mutex<Vec<(String, Arc<Saving>)>> = Mutex::new(Vec::new());
+
+fn saving() -> MutexGuard<'static, Vec<(String, Arc<Saving>)>> {
+    SAVING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Menjalankan perintah `method` dengan argumen JSON `args` dan mengembalikan
@@ -101,6 +110,31 @@ fn dispatch(method: &str, args: &str) -> Answer {
             let resolved = engine.resolve(&id).map_err(error)?;
             let hls = engine.hls_audio_playlist(&resolved).ok();
             Ok(dto::resolved(&resolved, hls.as_deref()))
+        }
+        // Mengambil lagu `id` untuk didengar tanpa internet, dan menyimpannya
+        // di `path` dengan kunci `key`. Menunggu sampai selesai atau
+        // dihentikan. Jawabannya panjang lagunya.
+        "offline_save" => {
+            let (id, path) = (text(&args, "id")?, text(&args, "path")?);
+            let key = dto::key_from(&args).ok_or_else(|| failure("args", "kunci lagu tidak dikenal".to_owned()))?;
+            let mine = Arc::new(Saving::default());
+            saving().push((id.clone(), Arc::clone(&mine)));
+            let outcome = engine.download(&id, &mine).map_err(Trouble::from).and_then(|audio| {
+                offline::save(Path::new(&path), &key, &audio).map_err(|_| Trouble::Disk)?;
+                Ok(audio.contents.duration())
+            });
+            saving().retain(|(_, other)| !Arc::ptr_eq(other, &mine));
+            outcome.map(|length| json!({ "lengthMs": length.as_millis() as u64 })).map_err(trouble)
+        }
+        // Bagian lagu `id` yang sudah diambil, dari 0 sampai 1.
+        "offline_progress" => {
+            let id = text(&args, "id")?;
+            Ok(json!(saving().iter().rfind(|(other, _)| *other == id).map(|(_, saving)| saving.fraction())))
+        }
+        "offline_stop" => {
+            let id = text(&args, "id")?;
+            saving().iter().filter(|(other, _)| *other == id).for_each(|(_, saving)| saving.stop());
+            Ok(Value::Null)
         }
         "set_session" => {
             let cookies = args.get("cookies").filter(|cookies| !cookies.is_null());
@@ -213,6 +247,18 @@ fn error(err: Error) -> Value {
     failure(kind, err.to_string())
 }
 
+/// Kenapa sebuah lagu tidak tersimpan. `network` dan `refused` bisa dicoba
+/// lagi, `disk` berarti berkasnya tidak bisa ditulis.
+fn trouble(trouble: Trouble) -> Value {
+    let (kind, message) = match trouble {
+        Trouble::Offline => ("network", "sambungannya putus"),
+        Trouble::Refused => ("refused", "YouTube menolak"),
+        Trouble::Never => ("unplayable", "lagunya tidak bisa diambil"),
+        Trouble::Disk => ("disk", "berkasnya tidak bisa ditulis"),
+    };
+    failure(kind, message.to_owned())
+}
+
 /// Galat Google Terjemahan. `refused` berarti Google sedang menolak
 /// permintaan, jadi mesin beristirahat dulu beberapa menit.
 fn translation_error(err: Error) -> Value {
@@ -261,6 +307,34 @@ mod tests {
         assert_eq!(answer("latin", "{}")["error"]["kind"], "args");
         assert_eq!(answer("cover_color", r#"{"pixels": "merah"}"#)["error"]["kind"], "args");
         assert_eq!(answer("newer", "{}")["error"]["kind"], "args");
+    }
+
+    #[test]
+    fn saving_a_song_needs_its_key() {
+        let key = "0f".repeat(32);
+        let save = |id: &str, key: &str| {
+            let args = json!({ "id": id, "path": "tidak/dipakai.lagu", "key": key }).to_string();
+            answer("offline_save", &args)["error"]["kind"].clone()
+        };
+        assert_eq!(save("aaaaaaaaaa1", "0f"), "args");
+        assert_eq!(save("aaaaaaaaaa1", &"zz".repeat(32)), "args");
+        assert_eq!(save("bukan id", &key), "unplayable");
+        assert!(saving().is_empty(), "yang selesai tidak diingat lagi");
+
+        // Kemajuan dan penghentiannya hanya untuk lagu yang disebut.
+        let mine = Arc::new(Saving::default());
+        saving().push(("aaaaaaaaaa1".to_owned(), Arc::clone(&mine)));
+        assert_eq!(answer("offline_progress", r#"{"id": "aaaaaaaaaa1"}"#)["ok"], 0.0);
+        assert!(answer("offline_progress", r#"{"id": "aaaaaaaaaa2"}"#)["ok"].is_null());
+        assert!(answer("offline_stop", r#"{"id": "aaaaaaaaaa2"}"#)["ok"].is_null());
+        assert!(!mine.is_stopped());
+        answer("offline_stop", r#"{"id": "aaaaaaaaaa1"}"#);
+        assert!(mine.is_stopped());
+        saving().clear();
+        assert_eq!(answer("offline_stop", "{}")["error"]["kind"], "args");
+        let kinds = [Trouble::Offline, Trouble::Refused, Trouble::Never, Trouble::Disk]
+            .map(|kind| trouble(kind)["kind"].clone());
+        assert_eq!(kinds, ["network", "refused", "unplayable", "disk"]);
     }
 
     #[test]

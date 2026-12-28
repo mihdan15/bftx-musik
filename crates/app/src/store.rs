@@ -416,6 +416,11 @@ impl Store {
         Store { folder: None, portable: false }
     }
 
+    /// Simpanan di folder `name` di dalam folder ini.
+    pub(crate) fn inside(&self, name: &str) -> Store {
+        Store { folder: self.folder.as_ref().map(|folder| folder.join(name)), portable: self.portable }
+    }
+
     /// Aplikasi berjalan dalam mode portabel.
     pub fn is_portable(&self) -> bool {
         self.portable
@@ -501,7 +506,7 @@ impl Store {
         }
     }
 
-    fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+    pub(crate) fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
         let Some(folder) = &self.folder else { return T::default() };
         let path = folder.join(name);
         let Ok(bytes) = patiently(|| fs::read(&path)) else { return T::default() };
@@ -515,7 +520,7 @@ impl Store {
         }
     }
 
-    fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
+    pub(crate) fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
         let Some(folder) = &self.folder else { return Ok(()) };
         let bytes = serde_json::to_vec_pretty(value).map_err(|err| err.to_string())?;
         self.write(folder, name, &bytes, false)
@@ -524,7 +529,7 @@ impl Store {
     /// Menulis berkas `name` lewat berkas sementara. Dengan `flush`, isinya
     /// ditunggu sampai ada di disk, supaya tetap utuh kalau komputernya mati
     /// mendadak.
-    fn write(&self, folder: &Path, name: &str, bytes: &[u8], flush: bool) -> Result<(), String> {
+    pub(crate) fn write(&self, folder: &Path, name: &str, bytes: &[u8], flush: bool) -> Result<(), String> {
         fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
         let path = folder.join(name);
         let temporary = folder.join(format!("{name}.tmp"));

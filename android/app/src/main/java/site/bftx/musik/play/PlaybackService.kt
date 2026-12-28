@@ -13,6 +13,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -59,6 +60,7 @@ class PlaybackService : MediaSessionService() {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store get() = MusikApp.instance.store
+    private val offline get() = MusikApp.instance.offline
 
     private val equalizer = Penyama(Repo.catalog.bands.toFloatArray())
 
@@ -86,7 +88,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val upstream = OkHttpDataSource.Factory(Net.media).setUserAgent(MusikApp.instance.userAgent)
-        val data = ResolvingDataSource.Factory(upstream, SongResolver())
+        val data = OfflineSource.Factory(ResolvingDataSource.Factory(upstream, SongResolver()), offline)
         player = ExoPlayer.Builder(this, SoundOnly(this, equalizer), SongSources(data))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(LOAD_BELOW_MS, LOAD_UNTIL_MS, START_MS, RESUME_MS).build())
             .setAudioAttributes(
@@ -100,7 +102,7 @@ class PlaybackService : MediaSessionService() {
         restoreSession()
         equalizer.set(store.settings.value.appliedGains(Repo.catalog.bands.size))
         peak = equalizer.peak
-        Streams.onResolved = { stream -> main.post { applyLoudness(stream.id) } }
+        Streams.onResolved = { id -> main.post { applyLoudness(id) } }
 
         val open = PendingIntent.getActivity(
             this,
@@ -108,7 +110,13 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, player).setCallback(Callback()).setSessionActivity(open).build()
+        // Sampul di notifikasi lewat jalan yang sama dengan sampul lain, jadi sampul lagu offline tampil juga
+        // tanpa internet.
+        val covers = DataSourceBitmapLoader.Builder(this)
+            .setDataSourceFactory(OkHttpDataSource.Factory(Net.images))
+            .setMaximumOutputDimension(COVER_SIDE)
+            .build()
+        session = MediaSession.Builder(this, player).setCallback(Callback()).setSessionActivity(open).setBitmapLoader(covers).build()
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(R.drawable.ic_notif) },
         )
@@ -213,7 +221,7 @@ class PlaybackService : MediaSessionService() {
             // Lagu yang baru dipilih mendapat jaringannya lebih dulu. Kalau alamatnya sudah ada, lagunya
             // sudah disiapkan, dan simpanannya hilang kalau persiapannya dihentikan.
             val chosen = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
-            val known = mediaItem?.mediaId?.let(Streams::known) != null
+            val known = mediaItem?.mediaId?.let { Streams.known(it) != null || offline.has(it) } == true
             if (!player.isPlaying && (chosen || !known)) player.preloadConfiguration = ExoPlayer.PreloadConfiguration.DEFAULT
             // Antrean baru selagi acak menyala: lagu yang dipilih diputar lebih dulu.
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && !replacing) putCurrentFirst()
@@ -264,7 +272,7 @@ class PlaybackService : MediaSessionService() {
     /** Lagu yang lebih nyaring dari acuan YouTube dipelankan sebesar selisihnya. */
     private fun applyLoudness(id: String?) {
         if (id == null || id != player.currentMediaItem?.mediaId) return
-        val db = Streams.known(id)?.loudness ?: return
+        val db = Streams.loudness(id) ?: return
         damping = if (store.settings.value.normalize && db > 0) 10.0.pow(-db / 20).toFloat() else 1f
         applyVolume()
     }
@@ -475,6 +483,9 @@ class PlaybackService : MediaSessionService() {
         private const val START_MS = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS
         private const val RESUME_MS = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
 
+        /** Sisi sampul di notifikasi, dalam piksel. */
+        private const val COVER_SIDE = 512
+
         /** Selama lagu berjalan, posisinya di sesi terakhir diperbarui sesering ini. */
         private const val SESSION_EVERY_MS = 20_000L
 
@@ -494,10 +505,11 @@ class PlaybackService : MediaSessionService() {
                 val song = Items.song(item) ?: return report(error, resolve)
                 replaceCurrent(Items.of(song, hls = false))
             }
-            // Alamat yang kedaluwarsa atau ditolak diminta ulang sekali.
-            (status == 403 || status == 410) && reloaded != id -> {
+            // Alamat yang kedaluwarsa atau ditolak diminta ulang sekali. Lagu offline yang dihapus selagi
+            // diputar dilanjutkan dari internet.
+            (status == 403 || status == 410 || causes.any { it is RemovedException }) && reloaded != id -> {
                 reloaded = id
-                Streams.forget(id)
+                if (status != null) Streams.forget(id)
                 val position = player.currentPosition
                 player.seekTo(player.currentMediaItemIndex, position)
                 player.prepare()

@@ -15,6 +15,7 @@ pub mod innertube;
 pub mod lyrics;
 mod lyricsfile;
 pub mod model;
+pub mod offline;
 #[cfg(feature = "playback")]
 pub mod output;
 pub mod palette;
@@ -338,6 +339,14 @@ impl Engine {
             Err(Error::Network(_) | Error::Io(_) | Error::Status { .. }) => ask(),
             answer => answer,
         }
+    }
+
+    /// Mengambil seluruh audio lagu `video_id` untuk disimpan dengan
+    /// [`offline::save`]. Menunggu jaringan beberapa detik.
+    pub fn download(&self, video_id: &str, saving: &offline::Saving) -> Result<offline::Audio> {
+        let resolved = self.resolve(video_id)?;
+        let playlist = resolved.hls_manifest.as_ref().map(|_| self.hls_audio_playlist(&resolved)).transpose()?;
+        offline::download(&self.agent, &resolved, playlist.as_deref(), saving)
     }
 
     /// Membuka audio sebuah lagu sampai siap diputar. Mengembalikan sumber

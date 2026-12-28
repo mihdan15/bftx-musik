@@ -60,6 +60,14 @@ object Images {
         return listOfNotNull(larger, sized(url, pixels))
     }
 
+    /** Sebutan gambar di [url], sama untuk semua ukurannya. */
+    fun nameOf(url: String): String = videoOf(url)?.let { "https://i.ytimg.com/vi/$it" } ?: sized(url, 1)
+
+    /** Lebar gambar yang diminta alamat [url], kalau disebutkan. */
+    fun sideOf(url: String): Int? = url.substringAfterLast('=', "").split('-').firstNotNullOfOrNull { option ->
+        option.drop(1).toIntOrNull()?.takeIf { option.first() in "ws" }
+    }
+
     /** ID video pada alamat gambar `https://i.ytimg.com/vi/<id>/...`. */
     private fun videoOf(url: String): String? {
         val path = url.removePrefix("https://i.ytimg.com/").takeIf { it != url } ?: return null

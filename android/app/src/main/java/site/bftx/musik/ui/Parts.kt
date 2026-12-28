@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,7 +59,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -72,8 +78,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import site.bftx.musik.R
 import site.bftx.musik.data.Card
+import site.bftx.musik.data.Kept
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Link
 import site.bftx.musik.data.Named
@@ -81,6 +91,7 @@ import site.bftx.musik.data.Shelf
 import site.bftx.musik.data.Song
 
 const val OFFLINE = "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi."
+const val KEEP_OFFLINE = "Simpan offline"
 
 /** Waktu seperti 3:07 atau 1:02:03. */
 fun clock(seconds: Long): String {
@@ -155,10 +166,27 @@ fun Note(text: String, modifier: Modifier = Modifier, action: String? = null, on
     }
 }
 
-/** Isi yang gagal dimuat, dengan tombol untuk mencoba lagi. */
+/**
+ * Isi yang gagal dimuat, dengan tombol untuk mencoba lagi. [onOffline] membuka lagu offline, kalau ada dan
+ * gagalnya karena tidak bisa terhubung.
+ */
 @Composable
-fun Failure(text: String, failed: Load.Failed, onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    Note(if (failed.offline) OFFLINE else text, modifier, action = "Coba lagi", onAction = onRetry)
+fun Failure(text: String, failed: Load.Failed, onRetry: () -> Unit, modifier: Modifier = Modifier, onOffline: (() -> Unit)? = null) {
+    if (!failed.offline || onOffline == null) {
+        return Note(if (failed.offline) OFFLINE else text, modifier, action = "Coba lagi", onAction = onRetry)
+    }
+    Column(
+        modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(OFFLINE, style = Gaya.Biasa, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("Coba lagi", onClick = onRetry)
+            Pill("Lagu offline", look = PillLook.Quiet, onClick = onOffline)
+        }
+    }
 }
 
 @Composable
@@ -393,7 +421,14 @@ fun SongRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val detail = listOfNotNull(song.artistLine.ifEmpty { null }, song.duration?.let { clock(it.toLong()) })
-            Text(detail.joinToString(" \u00B7 "), style = Gaya.Kecil, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val kept = actions?.kept?.invoke(song.id) ?: Kept.NO
+                if (kept != Kept.NO) {
+                    KeepIcon(kept, actions!!.part, 14.dp, Warna.Redup, if (kept == Kept.YES) "Tersimpan offline" else "Sedang disimpan offline")
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(detail.joinToString(" \u00B7 "), style = Gaya.Kecil, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (handle != null) {
             handle()
@@ -418,6 +453,47 @@ fun SongRow(
     }
 }
 
+/**
+ * Tanda lagu offline: panah ke bawah di dalam lingkaran, yang tepinya terisi sebanyak [part] selama lagunya
+ * disimpan. [ink] warnanya sebelum lagunya tersimpan.
+ */
+@Composable
+fun KeepIcon(kept: Kept, part: StateFlow<Float>, size: Dp, ink: Color, description: String?) {
+    val place = Modifier.size(size)
+    when (kept) {
+        Kept.NO -> Icon(Ikon.Offline, contentDescription = description, tint = ink, modifier = place)
+        Kept.YES -> Icon(Ikon.TersimpanOffline, contentDescription = description, tint = Warna.Aksen, modifier = place)
+        else -> Box(place) {
+            val now by part.collectAsStateWithLifecycle()
+            val shown = animateFloatAsState(if (kept == Kept.SAVING) now else 0f, tween(300), label = "kemajuan")
+            val (rail, done) = Warna.Kuat.copy(alpha = 0.22f) to Warna.AksenTeks
+            Icon(Ikon.PanahOffline, contentDescription = description, tint = ink, modifier = Modifier.fillMaxSize())
+            // Lingkarannya selebar lingkaran di kedua ikon lain.
+            Canvas(Modifier.fillMaxSize()) {
+                val line = Stroke(this.size.width * 1.8f / 24, cap = StrokeCap.Round)
+                val radius = this.size.width * 9.1f / 24
+                drawCircle(rail, radius, style = line)
+                val corner = center - Offset(radius, radius)
+                drawArc(done, -90f, 360f * shown.value, useCenter = false, corner, Size(2 * radius, 2 * radius), style = line)
+            }
+        }
+    }
+}
+
+/** Pilihan di menu untuk menyimpan [song] offline, membatalkannya, atau menghapusnya. */
+@Composable
+fun KeepItem(song: Song, actions: Actions, onChosen: () -> Unit) {
+    val (label, icon) = when (actions.kept(song.id)) {
+        Kept.NO -> KEEP_OFFLINE to Ikon.Offline
+        Kept.YES -> "Hapus dari offline" to Ikon.Hapus
+        else -> "Batal simpan offline" to Ikon.Tutup
+    }
+    MenuItem(label, icon) {
+        onChosen()
+        if (actions.kept(song.id) == Kept.NO) actions.keep(song) else actions.drop(song)
+    }
+}
+
 /** Menu yang muncul di dekat tombolnya. */
 @Composable
 fun Menu(expanded: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -431,8 +507,8 @@ fun Menu(expanded: Boolean, onDismiss: () -> Unit, content: @Composable ColumnSc
 }
 
 /**
- * Menu sebuah lagu: putar berikutnya, tambah ke antrean atau playlist, radio, album, penyanyi, dan
- * tautannya. [queued] berisi urutan lagu itu di antrean kalau lagunya bisa dihapus dari sana, dan
+ * Menu sebuah lagu: putar berikutnya, tambah ke antrean atau playlist, simpan offline, radio, album, penyanyi,
+ * dan tautannya. [queued] berisi urutan lagu itu di antrean kalau lagunya bisa dihapus dari sana, dan
  * [onRemove] mengeluarkannya dari playlist buatan sendiri. [like] benar kalau di barisnya tidak ada
  * tanda hati.
  */
@@ -455,6 +531,7 @@ fun SongMenu(
         MenuItem("Tambah ke antrean", Ikon.Tambah) { choose { actions.enqueue(song) } }
         if (queued != null) MenuItem("Hapus dari antrean", Ikon.Tutup) { choose { actions.remove(queued) } }
         MenuItem(ADD_TO_PLAYLIST, Ikon.KePlaylist) { choose { actions.addToPlaylist(listOf(song)) } }
+        KeepItem(song, actions, onDismiss)
         if (onRemove != null) MenuItem("Hapus dari playlist", Ikon.Tutup) { choose(onRemove) }
         if (like) {
             val liked = actions.isLiked(song.id)
@@ -594,6 +671,12 @@ class Actions(
     val copyLink: (Song) -> Unit = {},
     /** Menanyakan playlist mana yang menerima lagu-lagu itu. */
     val addToPlaylist: (List<Song>) -> Unit = {},
+    /** Keadaan sebuah lagu offline, dan bagian lagu yang sedang disimpan. */
+    val kept: (String) -> Kept = { Kept.NO },
+    val part: StateFlow<Float> = MutableStateFlow(0f),
+    /** Menyimpan lagu offline, dan menghapusnya atau membatalkannya. */
+    val keep: (Song) -> Unit = {},
+    val drop: (Song) -> Unit = {},
 )
 
 /** Kartu tautan untuk album, playlist, dan penyanyi. */

@@ -27,6 +27,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.bftx.musik.data.AccountLibrary
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.LocalLibrary
+import site.bftx.musik.data.OFFLINE_LIMIT
+import site.bftx.musik.data.OfflineList
 import site.bftx.musik.data.Song
 
 const val EMPTY_LIBRARY =
@@ -39,17 +41,24 @@ const val SESSION_EXPIRED =
 /** Lagu disukai dan riwayat yang tampil sebelum diminta tampil semua. */
 private const val LIBRARY_SONGS = 8
 
+/**
+ * Lagu offline yang tampil sebelum diminta tampil semua. Bagiannya paling atas, jadi tidak boleh mendorong
+ * playlist terlalu jauh ke bawah.
+ */
+private const val OFFLINE_SONGS = 4
+
 @Composable
-fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary) {
+fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary, offline: OfflineList) {
     val account = vm.account
     val own by vm.store.playlists.collectAsStateWithLifecycle()
-    if (library.isEmpty && own.list.isEmpty() && account == AccountUi.SignedOut) {
+    if (library.isEmpty && own.list.isEmpty() && offline.songs.isEmpty() && account == AccountUi.SignedOut) {
         Column(Modifier.fillMaxSize()) {
             RootTitle(vm, "Koleksi")
             Empty(onNew = { vm.ask(Ask.Create(emptyList())) }, onAccount = { vm.openSection(Section.ACCOUNT) })
         }
         return
     }
+    var allOffline by rememberSaveable { mutableStateOf(false) }
     var allLiked by rememberSaveable { mutableStateOf(false) }
     var allHistory by rememberSaveable { mutableStateOf(false) }
     var allYoutube by rememberSaveable { mutableStateOf(false) }
@@ -61,9 +70,22 @@ fun LibraryScreen(vm: AppVm, actions: Actions, library: LocalLibrary) {
             Header(
                 library,
                 own.list.size,
+                offline.songs.size,
                 onPlayLiked = { vm.play(library.liked, 0) },
                 onNew = { vm.ask(Ask.Create(emptyList())) },
             )
+        }
+        if (offline.songs.isNotEmpty()) {
+            item(key = "offline-judul") {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    SectionTitle("Offline")
+                    Text("${offline.songs.size} dari $OFFLINE_LIMIT", style = Gaya.Kecil, modifier = Modifier.padding(bottom = 10.dp))
+                }
+            }
+            songList(offline.songs, actions, "offline", shown = if (allOffline) offline.songs.size else OFFLINE_SONGS)
+            if (!allOffline && offline.songs.size > OFFLINE_SONGS) {
+                item(key = "offline-semua") { ShowAll("Tampilkan semua lagu offline") { allOffline = true } }
+            }
         }
         ownShelf(vm, own.list)
 
@@ -116,10 +138,11 @@ private fun Empty(onNew: () -> Unit, onAccount: () -> Unit) {
 }
 
 @Composable
-private fun Header(library: LocalLibrary, own: Int, onPlayLiked: () -> Unit, onNew: () -> Unit) {
+private fun Header(library: LocalLibrary, own: Int, offline: Int, onPlayLiked: () -> Unit, onNew: () -> Unit) {
     val artists = library.saved.count { it.kind == Kind.ARTIST }
     val counts = listOf(
         library.liked.size to "lagu disukai",
+        offline to "lagu offline",
         own to "playlist sendiri",
         library.saved.size - artists to "album dan playlist",
         artists to "penyanyi",

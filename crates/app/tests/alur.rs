@@ -1,7 +1,8 @@
 //! Uji alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda,
 //! lompat, lagu berikutnya, lalu halaman album (disimpan ke Koleksi), halaman
 //! penyanyi, halaman Sedang diputar dengan lirik dari LRCLIB, menyukai lagu,
-//! halaman Koleksi, putar otomatis lagu serupa, dan playlist buatan sendiri.
+//! halaman Koleksi, putar otomatis lagu serupa, playlist buatan sendiri, dan
+//! lagu yang disimpan offline lalu diputar tanpa internet.
 //! Semuanya memakai YouTube Music dan LRCLIB yang sebenarnya. Dari liriknya
 //! hanya jumlah baris yang dicetak.
 //!
@@ -21,10 +22,12 @@
 mod alat;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_musik_app::App;
+use bftx_musik_app::offline::Kept;
 use bftx_musik_app::store::{Settings, Store};
 use bftx_musik_app::view::{self, Load, Route, SearchResults, UpdateState};
 use bftx_musik_core::lyrics::{Found, Lyrics, Source};
@@ -1054,4 +1057,120 @@ fn explore_themes_equalizer_and_translation() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
     idle(&mut harness, Duration::from_millis(300));
     assert!(!harness.state().is_mini());
+}
+
+/// Folder data untuk bagian kedua [`saved_songs_play_without_internet`].
+const WITHOUT_INTERNET: &str = "BFTX_MUSIK_UJI_TANPA_INTERNET";
+
+#[test]
+#[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
+fn saved_songs_play_without_internet() {
+    if let Some(folder) = std::env::var_os(WITHOUT_INTERNET) {
+        return play_without_internet(Store::at(folder.into()));
+    }
+    let data = DataFolder::new("offline");
+    let settings = Settings { volume: 0.0, close_to_tray: false, check_updates: false, ..Settings::default() };
+    data.store().save_settings(&settings).expect("folder data sementara bisa ditulis");
+    let mut harness = open(Harness::builder().with_size(TALL).allow_missing_glyphs(), data.store());
+    harness.state().player().set_volume(0.0);
+    harness.get_by_role(Role::TextInput).focus();
+    harness.step();
+    harness.get_by_role(Role::TextInput).type_text("hindia evaluasi");
+    harness.step();
+    harness.key_press(Key::Enter);
+    pump(&mut harness, "mendapat hasil cari", Duration::from_secs(40), |app| {
+        app.search().is_some_and(|search| !search.songs.is_loading())
+    });
+    let songs = match &harness.state().search().expect("pencarian ada").songs {
+        Load::Ready(songs) if songs.len() > 1 => [songs[0].clone(), songs[1].clone()],
+        other => panic!("lagunya tidak termuat: {other:?}"),
+    };
+
+    // Lagu pertama disimpan dari bilah pemutar, lagu kedua dari menunya.
+    click(&mut harness, &row_label(&songs[0]));
+    pump(&mut harness, "memutar lagu", Duration::from_secs(40), |app| {
+        let snapshot = app.player().snapshot();
+        snapshot.status == Status::Playing || snapshot.trouble.is_some()
+    });
+    press(&mut harness, "Simpan offline");
+    harness.get_by_role_and_label(Role::Button, &row_label(&songs[1])).hover();
+    idle(&mut harness, Duration::from_millis(200));
+    press(&mut harness, &format!("Menu {}", songs[1].title));
+    idle(&mut harness, Duration::from_millis(200));
+    harness.get_by_role_and_label(Role::MenuItem, "Simpan offline").click();
+    for (number, song) in songs.iter().enumerate() {
+        let took = pump(&mut harness, "menyimpan lagu", Duration::from_secs(90), |app| {
+            app.offline().of(&song.video_id) == Kept::Yes
+        });
+        println!("Simpan      : lagu ke-{} dalam {} ms", number + 1, took.as_millis());
+    }
+    let playing = snapshot(&harness);
+    assert_eq!((playing.trouble, playing.status), (None, Status::Playing), "lagunya tetap berjalan");
+    let folder = data.0.join("offline");
+    let sizes = |kind: &str| -> Vec<u64> {
+        let entries = std::fs::read_dir(&folder).expect("foldernya ada").flatten();
+        let ours = entries.filter(|entry| entry.path().extension().is_some_and(|found| found == kind));
+        ours.map(|entry| entry.metadata().expect("ukurannya terbaca").len()).collect()
+    };
+    println!(
+        "Berkas      : {:?} KB lagu, {} sampul, {} lirik",
+        sizes("lagu").iter().map(|size| size / 1024).collect::<Vec<_>>(),
+        sizes("gambar").len(),
+        sizes("lirik").len()
+    );
+    assert_eq!(sizes("lagu").len(), 2);
+    drop(harness);
+
+    // Dibuka lagi di proses lain yang semua sambungannya ditolak.
+    let again = Command::new(std::env::current_exe().expect("letak ujinya diketahui"))
+        .args(["--ignored", "--exact", "saved_songs_play_without_internet", "--nocapture"])
+        .env(WITHOUT_INTERNET, &data.0)
+        .env("ALL_PROXY", "http://127.0.0.1:9")
+        .status();
+    assert!(again.expect("ujinya bisa dijalankan lagi").success());
+}
+
+fn play_without_internet(store: Store) {
+    let mut harness = open(Harness::builder().with_size(TALL).allow_missing_glyphs(), store);
+    harness.state().player().set_volume(0.0);
+    pump(&mut harness, "gagal memuat beranda", Duration::from_secs(40), |app| {
+        matches!(app.home(), Load::Failed { offline: true, .. })
+    });
+    press(&mut harness, "Lagu offline");
+    idle(&mut harness, Duration::from_millis(400));
+    assert_eq!(harness.state().route(), &Route::Library);
+    let songs = harness.state().offline().songs.clone();
+    assert_eq!(songs.len(), 2);
+
+    // Yang terakhir diminta paling atas.
+    click(&mut harness, &row_label(&songs[0]));
+    for (number, song) in songs.iter().enumerate() {
+        let took = pump(&mut harness, "memutar lagu", Duration::from_secs(20), |app| {
+            let snapshot = app.player().snapshot();
+            snapshot.song.is_some_and(|playing| playing.video_id == song.video_id)
+                && (snapshot.status == Status::Playing || snapshot.trouble.is_some())
+        });
+        let started = snapshot(&harness);
+        assert_eq!((started.trouble, started.downloaded), (None, 1.0));
+        let total = started.duration.expect("panjangnya diketahui");
+        harness.state().player().seek(total / 2);
+        pump(&mut harness, "melompat", Duration::from_secs(5), |app| app.player().snapshot().position > total / 2);
+        idle(&mut harness, Duration::from_millis(600));
+        let moved = snapshot(&harness).position;
+        assert!(moved > total / 2 + Duration::from_millis(400), "jalan terus dari {total:?}: {moved:?}");
+        println!("Offline     : lagu ke-{} mulai dalam {} ms, lompatannya berhasil", number + 1, took.as_millis());
+        if number == 0 {
+            press(&mut harness, "Lagu berikutnya");
+        }
+    }
+
+    press(&mut harness, "Buka Sedang diputar");
+    let id = songs[1].video_id.clone();
+    pump(&mut harness, "mencari lirik", Duration::from_secs(30), |app| {
+        app.lyrics(&id).is_some_and(|lyrics| !lyrics.is_loading())
+    });
+    println!("Lirik       : {}", lyrics_summary(harness.state().lyrics(&id).expect("lirik diminta")));
+    let (covers, _) = settle_covers(&mut harness);
+    println!("Sampul      : {covers} gambar tampil");
+    assert!(covers > 0, "sampulnya ikut tersimpan");
 }

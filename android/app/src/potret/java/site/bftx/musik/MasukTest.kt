@@ -586,7 +586,7 @@ class MasukTest {
 
 /** Android Keystore tiruan. Kuncinya hanya ada di memori uji ini. */
 @Suppress("DEPRECATION")
-private object FakeKeystore : Provider("AndroidKeyStore", 1.0, "tiruan") {
+internal object FakeKeystore : Provider("AndroidKeyStore", 1.0, "tiruan") {
     val secrets = HashMap<String, SecretKey>()
 
     /** Sekian permintaan berikutnya gagal, seperti Keystore yang sedang sibuk. */

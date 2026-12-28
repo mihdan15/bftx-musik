@@ -11,6 +11,7 @@ use egui::{
     Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use crate::offline::LIMIT;
 use crate::paint::{self, Side};
 use crate::parts::{self, CardRef, Cx, INSET, Lead, Look};
 use crate::view::{AccountState, Action, Content, Load, Route, SearchResults, ViewState};
@@ -27,6 +28,9 @@ pub const SESSION_EXPIRED: &str =
     "YouTube tidak mengenali sesi Google yang tersimpan lagi. Masuk lagi untuk membuka pustaka YouTube Music.";
 /// Lagu disukai dan riwayat yang tampil sebelum diminta tampil semua.
 const LIBRARY_SONGS: usize = 8;
+/// Lagu offline yang tampil sebelum diminta tampil semua. Bagiannya paling
+/// atas, jadi tidak boleh mendorong playlist terlalu jauh ke bawah.
+const OFFLINE_SONGS: usize = 5;
 
 /// Jarak isi halaman dari tepi kiri dan kanan lembar isi.
 const PAD: f32 = 22.0;
@@ -711,14 +715,15 @@ fn backdrop(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, url: Option<&str>, radius:
     paint::fade(painter, rect, radius, theme::bg().gamma_multiply(0.35), Side::Left);
 }
 
-/// Koleksi: playlist buatan sendiri, pustaka YouTube Music kalau sudah masuk
-/// dengan akun Google, lalu lagu yang disukai, album, playlist, dan penyanyi
-/// yang disimpan, dan lagu yang baru diputar. Bagian selain pustaka YouTube
-/// Music tersimpan di komputer ini.
+/// Koleksi: lagu offline, playlist buatan sendiri, pustaka YouTube Music kalau
+/// sudah masuk dengan akun Google, lalu lagu yang disukai, album, playlist, dan
+/// penyanyi yang disimpan, dan lagu yang baru diputar. Bagian selain pustaka
+/// YouTube Music tersimpan di komputer ini.
 fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, account: &AccountState) {
     let library = cx.library;
     let own = &cx.playlists.list;
-    if library.is_empty() && own.is_empty() && *account == AccountState::SignedOut {
+    let kept = &cx.offline.songs;
+    if library.is_empty() && own.is_empty() && kept.is_empty() && *account == AccountState::SignedOut {
         parts::notice(ui, EMPTY_LIBRARY, Some(EMPTY_LIBRARY_ACCOUNT), false);
         ui.vertical_centered(|ui| {
             ui.add_space(14.0);
@@ -732,6 +737,11 @@ fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, account: &Accoun
         let gap = |ui: &mut Ui| {
             ui.add_space(if first.replace(false) { 22.0 } else { SHELF_GAP });
         };
+
+        if !kept.is_empty() {
+            gap(ui);
+            offline_songs(ui, state, cx, kept);
+        }
 
         if !own.is_empty() {
             gap(ui);
@@ -798,6 +808,30 @@ fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, account: &Accoun
             account_prompt(ui, cx, account);
         }
     });
+}
+
+/// Lagu yang tersimpan offline dan yang sedang disimpan, dengan jumlahnya di
+/// samping judulnya.
+fn offline_songs(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, songs: &[Song]) {
+    ui.horizontal(|ui| {
+        ui.add_space(INSET);
+        ui.add(parts::plain_label(RichText::new("Offline").font(theme::bold(22.0)).color(theme::text())));
+        let count = format!("{} dari {LIMIT}", songs.len());
+        ui.add(parts::plain_label(RichText::new(count).font(theme::regular(13.5)).color(theme::muted())));
+    });
+    ui.add_space(4.0);
+    let shown = if state.all_offline { songs.len() } else { OFFLINE_SONGS };
+    parts::song_list(ui, cx, songs, shown, Lead::Cover, None);
+    if songs.len() > shown {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(INSET);
+            let label = "Tampilkan semua lagu offline";
+            if widgets::pill_button(ui, None, label, label, PillLook::Quiet).clicked() {
+                state.all_offline = true;
+            }
+        });
+    }
 }
 
 /// Pustaka YouTube Music akun yang dipakai: playlist, album, penyanyi yang
@@ -920,6 +954,7 @@ fn library_header(ui: &mut Ui, cx: &mut Cx<'_>) {
     let counts = [
         (cx.playlists.list.len(), "playlist sendiri"),
         (library.liked.len(), "lagu disukai"),
+        (cx.offline.songs.len(), "lagu offline"),
         (library.saved.len() - artists, "album dan playlist"),
         (artists, "penyanyi"),
     ];

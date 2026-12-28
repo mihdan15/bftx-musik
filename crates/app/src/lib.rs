@@ -26,6 +26,7 @@ pub mod login;
 pub mod logo;
 pub mod media;
 mod mini;
+pub mod offline;
 mod own;
 mod pages;
 mod paint;
@@ -62,6 +63,7 @@ use bftx_musik_core::lyrics::Found;
 use bftx_musik_core::model::{
     Account, AccountLibrary, Explore, HomeMusic, Link, Mood, Page, SearchKind, Shelf, Song, Target,
 };
+use bftx_musik_core::offline::Saving;
 use bftx_musik_core::player::{Change, Player, Snapshot, Status};
 use bftx_musik_core::translate::Translation;
 use bftx_musik_core::{Engine, Error, equalizer, guard, palette, recording, update};
@@ -69,6 +71,7 @@ use bftx_musik_core::{Engine, Error, equalizer, guard, palette, recording, updat
 use crate::checkup::Checkups;
 use crate::images::{Fetcher, Images};
 use crate::media::{Command, MediaControls};
+use crate::offline::{Files, Kept, LIMIT, Offline, Trouble, Turns, Verdict};
 use crate::playlists::{PlaylistId, Playlists};
 use crate::single::{Ask, Asks};
 use crate::store::{Library, MiniLook, SavedAccount, Session as LastSession, Settings, Store};
@@ -163,6 +166,9 @@ const NOTICE_SHOWN: Duration = Duration::from_millis(2600);
 const NOTICE_LETTER: Duration = Duration::from_millis(60);
 /// Selama lagu berjalan, posisinya di sesi terakhir diperbarui sesering ini.
 const SESSION_EVERY: Duration = Duration::from_secs(20);
+/// Lagu offline yang belum sempat tersimpan dilanjutkan sesudah aplikasinya
+/// terbuka selama ini, supaya tidak berebut jaringan dengan lagu pertama.
+const OFFLINE_AFTER: Duration = Duration::from_secs(10);
 /// Kuki sesi akun yang diperbarui YouTube disimpan paling sering sekali dalam
 /// selang ini.
 const ACCOUNT_EVERY: Duration = Duration::from_secs(60);
@@ -230,6 +236,18 @@ enum Request {
         video_id: String,
         lines: Vec<String>,
     },
+    /// Simpan `song` untuk didengar tanpa internet, dengan gambar di
+    /// `covers`. `lyrics` liriknya, kalau sudah ada. `number` nomor
+    /// penyimpanannya.
+    Keep {
+        number: u64,
+        song: Song,
+        covers: Vec<String>,
+        lyrics: Option<Found>,
+        saving: Arc<Saving>,
+    },
+    /// Simpan gambar ini untuk sebuah lagu offline.
+    KeepCover(String),
     /// Nomor versi terbaru aplikasi.
     Update,
 }
@@ -295,12 +313,18 @@ enum Arrival {
         video_id: String,
         found: Load<Vec<Option<String>>>,
     },
+    Kept {
+        number: u64,
+        video_id: String,
+        outcome: Result<(), Trouble>,
+    },
+    KeptCover,
     Update(Result<String, Error>),
 }
 
 impl Request {
     /// Menjalankan permintaan. Boleh menunggu jaringan.
-    fn run(self, engine: &Engine) -> Arrival {
+    fn run(self, engine: &Engine, files: &Files) -> Arrival {
         match self {
             Request::Home { home, music } => Arrival::Home { home, shelves: loaded(engine.home(music)) },
             Request::Songs { search, query } => Arrival::Songs { search, songs: loaded(engine.search_songs(&query)) },
@@ -312,7 +336,8 @@ impl Request {
                 Arrival::Page { target, page }
             }
             Request::Lyrics { song, length } => {
-                let lyrics = loaded(engine.lyrics(&song, length));
+                let kept = files.lyrics(&song.video_id);
+                let lyrics = kept.map_or_else(|| loaded(engine.lyrics(&song, length)), |kept| Load::Ready(Some(kept)));
                 Arrival::Lyrics { video_id: song.video_id, lyrics }
             }
             Request::Account { generation } => {
@@ -351,6 +376,14 @@ impl Request {
                 let found = translated(engine.romanize_lyrics(&lines));
                 Arrival::Latin { video_id, found }
             }
+            Request::Keep { number, song, covers, lyrics, saving } => {
+                let outcome = files.keep(engine, &song, &covers, lyrics, &saving);
+                Arrival::Kept { number, video_id: song.video_id, outcome }
+            }
+            Request::KeepCover(url) => {
+                files.keep_cover(engine, &url);
+                Arrival::KeptCover
+            }
             Request::Update => Arrival::Update(engine.latest_version()),
         }
     }
@@ -381,6 +414,10 @@ impl Request {
             }
             Request::Translate { video_id, to, .. } => Arrival::Translate { video_id, to, found: failed(detail) },
             Request::Latin { video_id, .. } => Arrival::Latin { video_id, found: failed(detail) },
+            Request::Keep { number, song, .. } => {
+                Arrival::Kept { number, video_id: song.video_id, outcome: Err(Trouble::Never) }
+            }
+            Request::KeepCover(_) => Arrival::KeptCover,
             Request::Update => Arrival::Update(Err(Error::Network(detail.to_owned()))),
         }
     }
@@ -545,6 +582,10 @@ pub struct App {
     library: Library,
     /// Playlist buatan sendiri.
     playlists: Playlists,
+    /// Lagu offline, berkas-berkasnya, dan giliran menyimpannya.
+    offline: Offline,
+    files: Arc<Files>,
+    turns: Turns,
     /// Lagu terakhir yang dicatat di riwayat putar.
     last_played: Option<String>,
     /// Lagu terakhir yang sampul albumnya sudah diurus.
@@ -642,15 +683,24 @@ impl App {
     pub fn with_store(ctx: &egui::Context, store: Store) -> App {
         theme::install(ctx);
         let engine = Arc::new(Engine::new());
+        let files = Arc::new(Files::open(&store));
+        let offline = files.load();
         let repaint = ctx.clone();
+        let for_songs = Arc::clone(&files);
         // Posisi lagu cukup digambar sekali. Perubahan lain digambar dua kali,
         // karena egui baru menata ukuran barunya di bingkai kedua.
-        let player = Player::for_engine(Arc::clone(&engine), move |change| match change {
-            Change::State => repaint.request_repaint(),
-            Change::Progress => repaint.request_repaint_after(Duration::from_millis(1)),
+        let player = Player::with_saved(
+            Arc::clone(&engine),
+            move |song| for_songs.song(&song.video_id),
+            move |change| match change {
+                Change::State => repaint.request_repaint(),
+                Change::Progress => repaint.request_repaint_after(Duration::from_millis(1)),
+            },
+        );
+        let (for_images, for_covers) = (Arc::clone(&engine), Arc::clone(&files));
+        let fetch: Fetcher = Arc::new(move |url: &str| {
+            for_covers.picture(url, |url| for_images.fetch_image(url).map_err(|err| err.to_string()))
         });
-        let for_images = Arc::clone(&engine);
-        let fetch: Fetcher = Arc::new(move |url: &str| for_images.fetch_image(url).map_err(|err| err.to_string()));
         let (for_arrivals, arrivals) = mpsc::channel();
         let settings = store.load_settings();
         let library = store.load_library();
@@ -701,6 +751,9 @@ impl App {
             settings_changed: None,
             library,
             playlists,
+            offline,
+            files,
+            turns: Turns::starting(Instant::now() + OFFLINE_AFTER),
             last_played: None,
             cover_sought: None,
             lyrics: HashMap::new(),
@@ -746,6 +799,7 @@ impl App {
             #[cfg(test)]
             sent: Vec::new(),
         };
+        app.tidy_offline();
         app.greet();
         app.load_home();
         app.ask_account();
@@ -817,6 +871,11 @@ impl App {
     /// Playlist buatan sendiri.
     pub fn playlists(&self) -> &Playlists {
         &self.playlists
+    }
+
+    /// Lagu-lagu offline.
+    pub fn offline(&self) -> &Offline {
+        &self.offline
     }
 
     pub fn settings(&self) -> &Settings {
@@ -917,6 +976,7 @@ impl App {
             }
         }
         self.sleep_tick(ctx, &snapshot);
+        self.keep_offline(ctx);
         self.keep_session(&snapshot, false);
         let now = Instant::now();
         if self.settings.check_updates && now >= self.update_due {
@@ -996,6 +1056,53 @@ impl App {
         };
         self.checkups.asked();
         self.send(request);
+    }
+
+    /// Menyimpan lagu offline berikutnya yang menunggu, satu per satu.
+    fn keep_offline(&mut self, ctx: &egui::Context) {
+        self.offline.progress = self.turns.progress();
+        let (Some(song), Some(wait)) = (self.offline.next().cloned(), self.turns.wait(Instant::now())) else { return };
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        let (number, saving) = self.turns.start();
+        self.offline.progress = self.turns.progress();
+        let covers = self.covers_of(&song);
+        let lyrics = self.lyrics.get(&song.video_id).and_then(Load::ready).cloned().flatten();
+        self.send(Request::Keep { number, song, covers, lyrics, saving });
+    }
+
+    /// Gambar-gambar yang tampil untuk `song`.
+    fn covers_of(&self, song: &Song) -> Vec<String> {
+        song.thumbnail.as_deref().into_iter().chain(self.library.cover_of(&song.video_id)).map(str::to_owned).collect()
+    }
+
+    /// Hasil penyimpanan sebuah lagu offline.
+    fn offline_kept(&mut self, number: u64, video_id: &str, outcome: Result<(), Trouble>) {
+        match self.turns.ended(number, outcome, Instant::now()) {
+            Some(Verdict::Again) => return,
+            Some(Verdict::Kept) => self.offline.kept(video_id),
+            Some(Verdict::Dropped) => {
+                if let Some(song) = self.offline.remove(video_id) {
+                    self.notify(format!("{} tidak bisa disimpan offline.", song.title));
+                }
+            }
+            Some(Verdict::NoRoom) => {
+                self.offline.stop_waiting();
+                self.notify("Lagu tidak bisa disimpan ke folder data.");
+            }
+            None => {}
+        }
+        self.offline.progress = None;
+        self.files.save(&self.offline);
+        self.tidy_offline();
+    }
+
+    /// Menghapus berkas lagu offline yang sudah tidak dipakai.
+    fn tidy_offline(&self) {
+        let covers: Vec<String> = self.offline.songs.iter().flat_map(|song| self.covers_of(song)).collect();
+        self.files.tidy(&self.offline.songs, &covers);
     }
 
     /// Timer tidur: menjeda musik begitu waktunya habis. Lagu yang masih
@@ -1095,6 +1202,7 @@ impl App {
             account: &self.account,
             library: &self.library,
             playlists: &self.playlists,
+            offline: &self.offline,
             lyrics: snapshot.song.as_ref().and_then(|song| self.lyrics.get(&song.video_id)),
             translation: snapshot
                 .song
@@ -1312,6 +1420,24 @@ impl App {
             Action::ToggleLike(song) => {
                 self.library.toggle_like(&song);
                 self.save_library();
+            }
+            Action::KeepOffline(song) => {
+                if self.offline.is_full() && self.offline.of(&song.video_id) == Kept::No {
+                    self.notify(format!("Sudah {LIMIT} lagu offline. Hapus salah satu dulu."));
+                    return;
+                }
+                self.offline.ask(song);
+                self.files.save(&self.offline);
+                self.turns.hurry(Instant::now());
+                self.ctx.request_repaint();
+            }
+            Action::DropOffline(video_id) => {
+                if self.offline.waiting.first() == Some(&video_id) {
+                    self.turns.stop(Instant::now());
+                }
+                self.offline.remove(&video_id);
+                self.files.save(&self.offline);
+                self.tidy_offline();
             }
             Action::ToggleSave(link) => {
                 self.library.toggle_save(&link);
@@ -2096,7 +2222,7 @@ impl App {
 
     #[cfg_attr(test, allow(dead_code))]
     fn run(&mut self, request: Request) {
-        let engine = Arc::clone(&self.engine);
+        let (engine, files) = (Arc::clone(&self.engine), Arc::clone(&self.files));
         let sender = self.for_arrivals.clone();
         let ctx = self.ctx.clone();
         let work = request.clone();
@@ -2104,7 +2230,7 @@ impl App {
             let spare = work.clone();
             // Permintaan yang panik dijawab gagal, supaya halamannya tidak
             // memuat terus.
-            let arrival = guard::catch(|| work.run(&engine))
+            let arrival = guard::catch(|| work.run(&engine, &files))
                 .unwrap_or_else(|| spare.failed("ada galat di aplikasi, dicatat di galat.txt"));
             let _ = sender.send(arrival);
             ctx.request_repaint();
@@ -2180,6 +2306,9 @@ impl App {
             }
             Arrival::Recording { video_id, found } => {
                 if let Ok(Some(Song { thumbnail: Some(cover), .. })) = found {
+                    if self.offline.of(&video_id) != Kept::No {
+                        self.send(Request::KeepCover(cover.clone()));
+                    }
                     self.library.found_cover(video_id, cover);
                     self.save_library();
                 }
@@ -2194,6 +2323,8 @@ impl App {
                     *slot = found;
                 }
             }
+            Arrival::Kept { number, video_id, outcome } => self.offline_kept(number, &video_id, outcome),
+            Arrival::KeptCover => {}
             Arrival::Update(outcome) => match outcome {
                 Ok(found) => {
                     self.update = if update::is_newer(&found, update::RUNNING) {
@@ -2320,9 +2451,23 @@ mod tests {
                 Request::SignIn => "jendela masuk",
                 Request::Recognize { .. } => "periksa",
                 Request::Recording(_) => "sampul",
+                Request::Keep { .. } => "simpan",
+                Request::KeepCover(_) => "simpan sampul",
                 _ => "lain",
             };
             self.app.sent.drain(..).map(name).collect()
+        }
+
+        /// Lagu offline yang mulai diambil sejak terakhir ditanya, dan nomor
+        /// penyimpanannya.
+        fn keeps(&mut self) -> Vec<(u64, String)> {
+            self.app.turns.hurry(Instant::now());
+            self.tick();
+            let kept = |request: Request| match request {
+                Request::Keep { number, song, .. } => Some((number, song.video_id)),
+                _ => None,
+            };
+            self.app.sent.drain(..).filter_map(kept).collect()
         }
 
         /// Jawaban untuk pertanyaan terakhir tentang sesi yang belum dipakai.
@@ -2768,6 +2913,80 @@ mod tests {
         assert!(later.sent().is_empty());
         assert_eq!(cover_of(&later.app.library, &video), Some(COVER));
         assert_eq!(cover_of(&later.app.library, &Snapshot::default()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn offline_songs_are_saved_one_at_a_time() {
+        use bftx_musik_core::offline::{Audio, Contents};
+        let mut desk = Desk::new("offline");
+        let songs = ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"].map(named_song);
+        for song in songs.iter().chain([&songs[1]]) {
+            desk.app.apply(Action::KeepOffline(song.clone()));
+        }
+        assert_eq!(desk.keeps(), [(1, "aaaaaaaaaa1".to_owned())]);
+        assert_eq!(desk.keeps(), [], "yang lain menunggu");
+        let ended = |desk: &mut Desk, number: u64, id: usize, outcome: Result<(), Trouble>| {
+            let video_id = songs[id].video_id.clone();
+            desk.app.accept(Arrival::Kept { number, video_id, outcome });
+        };
+        let contents = Contents { length: 1, loudness: None, segments: Vec::new() };
+        desk.app.files.put("aaaaaaaaaa1", &Audio { contents, data: vec![7; 9] }).unwrap();
+        ended(&mut desk, 1, 0, Ok(()));
+        let states = |desk: &Desk| songs.each_ref().map(|song| desk.app.offline.of(&song.video_id));
+        assert_eq!(states(&desk), [Kept::Yes, Kept::Waiting, Kept::Waiting]);
+
+        // Sambungannya putus: lagu yang sama dicoba lagi. Lalu dibatalkan, dan
+        // hasilnya yang terlambat datang dilewati.
+        assert_eq!(desk.keeps(), [(2, "aaaaaaaaaa2".to_owned())]);
+        ended(&mut desk, 2, 1, Err(Trouble::Offline));
+        assert_eq!(desk.keeps(), [(3, "aaaaaaaaaa2".to_owned())]);
+        assert_eq!(states(&desk)[1], Kept::Saving(0.0));
+        desk.app.apply(Action::DropOffline("aaaaaaaaaa2".to_owned()));
+        ended(&mut desk, 3, 1, Ok(()));
+        assert_eq!(states(&desk), [Kept::Yes, Kept::No, Kept::Waiting]);
+        assert_eq!(desk.app.notice(), None);
+
+        // Yang belum tersimpan dilanjutkan saat aplikasinya dibuka lagi.
+        let mut desk = Desk::reopened(desk.store.clone());
+        assert_eq!(states(&desk), [Kept::Yes, Kept::No, Kept::Waiting]);
+        desk.tick();
+        assert!(!desk.sent().contains(&"simpan"), "berandanya dulu");
+        assert_eq!(desk.keeps(), [(1, "aaaaaaaaaa3".to_owned())]);
+        ended(&mut desk, 1, 2, Err(Trouble::Never));
+        assert_eq!(states(&desk), [Kept::Yes, Kept::No, Kept::No]);
+        assert_eq!(desk.app.notice(), Some("Lagu aaaaaaaaaa3 tidak bisa disimpan offline."));
+
+        // Sampul album yang baru ketemu ikut disimpan.
+        let found =
+            Song { thumbnail: Some("https://lh3.googleusercontent.com/a=w60-h60".to_owned()), ..songs[0].clone() };
+        for (id, expected) in [(0, vec!["simpan sampul"]), (1, vec![])] {
+            let video_id = songs[id].video_id.clone();
+            desk.app.accept(Arrival::Recording { video_id, found: Ok(Some(found.clone())) });
+            assert_eq!(desk.sent(), expected);
+        }
+        desk.app.apply(Action::DropOffline("aaaaaaaaaa1".to_owned()));
+        assert_eq!(Desk::reopened(desk.store.clone()).app.offline, Offline::default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn offline_songs_stop_at_the_limit_and_when_nothing_can_be_written() {
+        let mut desk = Desk::new("offline-penuh");
+        for number in 0..LIMIT + 1 {
+            desk.app.apply(Action::KeepOffline(named_song(&number.to_string())));
+        }
+        assert_eq!(desk.app.offline.songs.len(), LIMIT);
+        assert_eq!(desk.app.notice(), Some("Sudah 150 lagu offline. Hapus salah satu dulu."));
+        // Lagu yang sudah ada di sana tidak dianggap kelebihan.
+        desk.app.notice = None;
+        desk.app.apply(Action::KeepOffline(named_song("7")));
+        assert_eq!(desk.app.notice(), None);
+
+        let (number, video_id) = desk.keeps().remove(0);
+        desk.app.accept(Arrival::Kept { number, video_id, outcome: Err(Trouble::Disk) });
+        assert_eq!(desk.app.offline, Offline::default());
+        assert_eq!(desk.app.notice(), Some("Lagu tidak bisa disimpan ke folder data."));
     }
 
     #[test]

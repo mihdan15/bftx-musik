@@ -264,8 +264,21 @@ pub struct Player {
 impl Player {
     /// Menyalakan pemutar yang mengambil lagu dari YouTube lewat `engine`.
     pub fn for_engine(engine: Arc<Engine>, on_change: impl Fn(Change) + Send + 'static) -> Player {
+        Player::with_saved(engine, |_| None, on_change)
+    }
+
+    /// Seperti [`Player::for_engine`], dengan lagu-lagu yang tersimpan di
+    /// komputer. Lagu yang ada di `saved` diputar dari sana, tanpa internet.
+    pub fn with_saved(
+        engine: Arc<Engine>,
+        saved: impl Fn(&Song) -> Option<Loaded> + Send + Sync + 'static,
+        on_change: impl Fn(Change) + Send + 'static,
+    ) -> Player {
         let radio = Arc::clone(&engine);
         let loader: Loader = Arc::new(move |song: &Song| {
+            if let Some(loaded) = saved(song) {
+                return Ok(loaded);
+            }
             let resolved = engine.resolve(&song.video_id)?;
             let (source, progress) = engine.open_audio(&resolved)?;
             Ok(Loaded { source, progress: Some(progress), loudness_db: resolved.format.loudness_db })

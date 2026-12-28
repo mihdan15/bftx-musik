@@ -81,6 +81,7 @@ import coil.compose.AsyncImage
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import site.bftx.musik.data.Kept
 import site.bftx.musik.data.Kind
 import site.bftx.musik.data.Settings
 import site.bftx.musik.data.Song
@@ -104,6 +105,9 @@ internal val CLOSE_SPACE = 56.dp
 
 /** Selama ini sesudah tombol acak ditekan, urutan antreannya masih bisa berganti sekali lagi. */
 private const val SHUFFLE_SETTLES_MS = 600L
+
+/** Lebar tiap tombol di samping judul lagu. Lebih rapat dari biasanya, supaya judulnya mendapat tempat. */
+private val BESIDE_TITLE = Modifier.width(42.dp)
 
 /** Di layar mendatar mulai selebar ini, tombol pemutarnya di samping halamannya. */
 private val SIDE_BY_SIDE = 600.dp
@@ -326,13 +330,14 @@ private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, act
             SleepButton(vm, sleep, left)
             var menu by remember { mutableStateOf(false) }
             Box {
-                IconButton(onClick = { menu = true }) {
+                IconButton(onClick = { menu = true }, BESIDE_TITLE) {
                     Icon(Ikon.Lainnya, contentDescription = "Menu lagu yang sedang diputar", tint = Warna.Redup)
                 }
                 SongMenu(song, actions, menu, onDismiss = { menu = false })
             }
+            KeepButton(song, actions)
             val liked = actions.isLiked(song.id)
-            IconButton(onClick = { actions.like(song) }) {
+            IconButton(onClick = { actions.like(song) }, BESIDE_TITLE) {
                 HeartIcon(
                     liked = liked,
                     description = if (liked) "Batal menyukai lagu yang sedang diputar" else "Sukai lagu yang sedang diputar",
@@ -406,6 +411,34 @@ private fun Controls(vm: AppVm, play: PlayState, song: Song, error: String?, act
     }
 }
 
+/**
+ * Tombol untuk menyimpan [song] offline. Selama disimpan, tombolnya membatalkannya. Lagu yang sudah tersimpan
+ * dihapus lewat menunya, supaya tidak hilang karena salah ketuk.
+ */
+@Composable
+private fun KeepButton(song: Song, actions: Actions) {
+    var menu by remember(song.id) { mutableStateOf(false) }
+    val kept = actions.kept(song.id)
+    Box {
+        val tap = {
+            when (kept) {
+                Kept.NO -> actions.keep(song)
+                Kept.YES -> menu = true
+                else -> actions.drop(song)
+            }
+        }
+        IconButton(onClick = tap, BESIDE_TITLE) {
+            val label = when (kept) {
+                Kept.NO -> KEEP_OFFLINE
+                Kept.YES -> "Tersimpan offline"
+                else -> "Batal simpan offline"
+            }
+            KeepIcon(kept, actions.part, 24.dp, Warna.Redup, label)
+        }
+        Menu(menu && kept == Kept.YES, onDismiss = { menu = false }) { KeepItem(song, actions) { menu = false } }
+    }
+}
+
 /** Detik yang tersisa sebelum timer tidur menjeda musik, diperbarui tiap detik. */
 @Composable
 private fun secondsLeft(sleep: Sleep?): Long {
@@ -425,7 +458,7 @@ private fun secondsLeft(sleep: Sleep?): Long {
 private fun SleepButton(vm: AppVm, sleep: Sleep?, left: Long) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }) {
+        IconButton(onClick = { open = true }, BESIDE_TITLE) {
             Icon(
                 Ikon.Tidur,
                 contentDescription = when (sleep) {

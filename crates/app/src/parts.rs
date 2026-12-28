@@ -16,6 +16,7 @@ use egui::{
 };
 
 use crate::images::Images;
+use crate::offline::{Kept, Offline};
 use crate::paint::{self, Side};
 use crate::playlists::{Playlist, PlaylistId, Playlists};
 use crate::store::Library;
@@ -31,6 +32,8 @@ pub struct Cx<'a> {
     pub library: &'a Library,
     /// Playlist buatan sendiri.
     pub playlists: &'a Playlists,
+    /// Untuk menandai lagu yang disimpan offline.
+    pub offline: &'a Offline,
     pub actions: &'a mut Vec<Action>,
 }
 
@@ -98,9 +101,21 @@ pub fn failure(ui: &mut Ui, cx: &mut Cx<'_>, text: &str, offline: bool, detail: 
             ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::faint()));
         }
         ui.add_space(12.0);
-        if widgets::pill_button(ui, None, "Coba lagi", "Coba lagi", PillLook::Quiet).clicked() {
-            cx.actions.push(Action::Retry);
+        let mut buttons = vec![("Coba lagi", Action::Retry)];
+        if offline && cx.offline.has_songs() {
+            buttons.push(("Lagu offline", Action::Go(Route::Library)));
         }
+        const GAP: f32 = 10.0;
+        let widths: f32 = buttons.iter().map(|(label, _)| widgets::pill_width(ui, None, label)).sum();
+        let row = vec2(widths + GAP * (buttons.len() - 1) as f32, widgets::PILL_HEIGHT);
+        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for (label, action) in buttons {
+                if widgets::pill_button(ui, None, label, label, PillLook::Quiet).clicked() {
+                    cx.actions.push(action);
+                }
+            }
+        });
     });
 }
 
@@ -318,7 +333,20 @@ pub fn song_row(
     let mut lines = column(ui, Rect::from_center_size(texts.center(), vec2(texts.width() - 12.0, 40.0)), Align::Min);
     lines.spacing_mut().item_spacing.y = 1.0;
     lines.add(plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(title_color)));
-    lines.add(plain_label(RichText::new(details).font(theme::regular(13.0)).color(quiet)));
+    let kept = cx.offline.of(&song.video_id);
+    let details = plain_label(RichText::new(details).font(theme::regular(13.0)).color(quiet));
+    if kept == Kept::No {
+        lines.add(details);
+    } else {
+        // Setinggi teksnya saja, supaya jaraknya sama dengan baris lain.
+        let height = lines.text_style_height(&egui::TextStyle::Body);
+        let line = vec2(lines.available_width(), height);
+        lines.allocate_ui_with_layout(line, Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            widgets::keep_mark(ui, kept);
+            ui.add(details);
+        });
+    }
 
     if let Some(album) = album {
         let text = RichText::new(&album.name).font(theme::regular(13.0)).color(quiet);
@@ -357,9 +385,9 @@ pub fn song_row(
             .id(menu_id)
             .frame(menu_frame())
             .align(RectAlign::BOTTOM_END)
-            .show(|ui| song_menu(ui, cx.actions, song, place));
+            .show(|ui| song_menu(ui, cx.actions, song, place, kept));
     }
-    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, place));
+    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, place, kept));
 
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -377,10 +405,26 @@ pub fn menu_frame() -> Frame {
         .shadow(Shadow { offset: [0, 10], blur: 28, spread: 0, color: theme::shadow(120) })
 }
 
+/// Pilihan di menu untuk menyimpan `song` offline, membatalkannya, atau
+/// menghapusnya.
+pub fn keep_item(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, kept: Kept) {
+    let (icon, text) = match kept {
+        Kept::No => (Icon::Keep, widgets::KEEP),
+        Kept::Waiting | Kept::Saving(_) => (Icon::Close, "Batal simpan offline"),
+        Kept::Yes => (Icon::Trash, "Hapus dari offline"),
+    };
+    if menu_item(ui, icon, text).clicked() {
+        actions.push(match kept {
+            Kept::No => Action::KeepOffline(song.clone()),
+            _ => Action::DropOffline(song.video_id.clone()),
+        });
+    }
+}
+
 /// Isi menu sebuah lagu: putar berikutnya, tambah ke antrean dan playlist,
-/// radio, album, penyanyi, dan tautannya. `place` tempat lagu itu, kalau
-/// lagunya bisa dihapus dari sana.
-pub fn song_menu(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, place: Place) {
+/// simpan offline, radio, album, penyanyi, dan tautannya. `place` tempat lagu
+/// itu, kalau lagunya bisa dihapus dari sana.
+pub fn song_menu(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, place: Place, kept: Kept) {
     ui.set_width(MENU_WIDTH);
     ui.spacing_mut().item_spacing.y = 0.0;
     if menu_item(ui, Icon::Next, "Putar berikutnya").clicked() {
@@ -392,6 +436,7 @@ pub fn song_menu(ui: &mut Ui, actions: &mut Vec<Action>, song: &Song, place: Pla
     if menu_item(ui, Icon::AddTo, own::ADD).clicked() {
         actions.push(Action::AskPlaylist(own::Ask::Choose(vec![song.clone()])));
     }
+    keep_item(ui, actions, song, kept);
     match place {
         Place::List => {}
         Place::Queue(position) => {
@@ -711,7 +756,10 @@ fn card(ui: &mut Ui, cx: &mut Cx<'_>, card: CardRef<'_>, width: f32) -> Picked {
 
     match card {
         CardRef::Song(song) => {
-            Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, Place::List));
+            let kept = cx.offline.of(&song.video_id);
+            Popup::context_menu(&response)
+                .frame(menu_frame())
+                .show(|ui| song_menu(ui, cx.actions, song, Place::List, kept));
         }
         CardRef::Own(playlist) => {
             Popup::context_menu(&response).frame(menu_frame()).show(|ui| own::menu(ui, cx.actions, playlist.id));
@@ -782,7 +830,8 @@ fn video_card(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, width: f32) -> Picked {
     lines.add(plain_label(RichText::new(&song.title).font(theme::semibold(14.5)).color(title_color)));
     lines.add(plain_label(RichText::new(song.artist_line()).font(theme::regular(12.5)).color(theme::muted())));
 
-    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, Place::List));
+    let kept = cx.offline.of(&song.video_id);
+    Popup::context_menu(&response).frame(menu_frame()).show(|ui| song_menu(ui, cx.actions, song, Place::List, kept));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if badge || response.clicked() { Picked::Card } else { Picked::Nothing }
 }

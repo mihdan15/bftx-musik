@@ -19,11 +19,17 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.Dns
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import site.bftx.musik.EngineError
+import site.bftx.musik.MusikApp
 import site.bftx.musik.data.Json
+import site.bftx.musik.data.OFFLINE_COVER
 import site.bftx.musik.data.Repo
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Stream
@@ -59,8 +65,34 @@ object Net {
     }
 
     val images: OkHttpClient by lazy {
-        OkHttpClient.Builder().dns(ipv4First).connectTimeout(10, TimeUnit.SECONDS).build()
+        OkHttpClient.Builder().dns(ipv4First).connectTimeout(10, TimeUnit.SECONDS).addInterceptor(::keptPicture).build()
     }
+
+    /**
+     * Sampul lagu offline dibaca dari simpanannya kalau cukup besar. Yang lebih besar diambil dari
+     * internet dulu, dan simpanannya dipakai kalau itu gagal.
+     */
+    private fun keptPicture(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val url = request.url.toString()
+        val kept = {
+            MusikApp.instance.offline.cover(url)?.let { bytes ->
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(bytes.toResponseBody()).build()
+            }
+        }
+        if ((Images.sideOf(url) ?: 0) <= OFFLINE_COVER) kept()?.let { return it }
+        val answer = try {
+            chain.proceed(request)
+        } catch (error: IOException) {
+            return kept() ?: throw error
+        }
+        return if (answer.isSuccessful) answer else kept()?.also { answer.close() } ?: answer
+    }
+
+    /** Gambar di [url], atau null kalau tidak bisa diambil. Menunggu jaringan. */
+    fun picture(url: String): ByteArray? = runCatching {
+        images.newCall(Request.Builder().url(url).build()).execute().use { if (it.isSuccessful) it.body?.bytes() else null }
+    }.getOrNull()
 
     /** Membuka sambungan pemutar ke server daftar lagu YouTube dengan permintaan tanpa isi. Menunggu jaringan. */
     fun warmUp() {
@@ -88,9 +120,12 @@ object Streams {
     /** Dua permintaan untuk lagu yang sama bergiliran, dan yang kedua memakai alamat yang sudah didapat. */
     private val turns = Array(16) { Any() }
 
-    /** Dipanggil dari utas pemuat setiap ada alamat baru. */
+    /** Kenyaringan lagu offline, yang dibaca dari berkasnya. */
+    private val kept = ConcurrentHashMap<String, Double>()
+
+    /** Dipanggil dari utas pemuat dengan ID lagu yang kenyaringannya baru diketahui. */
     @Volatile
-    var onResolved: ((Stream) -> Unit)? = null
+    var onResolved: ((String) -> Unit)? = null
 
     /** Alamat lagu [id]. Menunggu jaringan kalau belum ada. */
     fun get(id: String): Stream = synchronized(turns[id.hashCode().mod(turns.size)]) {
@@ -101,9 +136,18 @@ object Streams {
             throw ResolveException(error)
         }
         cache[id] = Entry(stream, SystemClock.elapsedRealtime())
-        onResolved?.invoke(stream)
+        onResolved?.invoke(id)
         stream
     }
+
+    /** Lagu offline [id] mulai dibaca dari berkasnya. */
+    fun opened(id: String, loudness: Double?) {
+        if (loudness != null) kept[id] = loudness
+        onResolved?.invoke(id)
+    }
+
+    /** Selisih kenyaringan lagu [id] terhadap acuan YouTube dalam dB, kalau sudah diketahui. */
+    fun loudness(id: String): Double? = kept[id] ?: known(id)?.loudness
 
     /** Mencari alamat lagu [id] sebelum lagunya diputar. Yang gagal dicari lagi saat diputar. */
     fun prepare(id: String) {
@@ -145,6 +189,9 @@ object Items {
     const val SCHEME = "bftx"
     const val HLS = "hls"
     const val FILE = "file"
+
+    /** Satu potongan HLS lagu offline, lihat [OfflineSource]. */
+    const val PART = "potongan"
     private const val EXTRA_SONG = "lagu"
 
     fun of(song: Song, hls: Boolean = true): MediaItem = MediaItem.Builder()

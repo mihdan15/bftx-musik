@@ -1,6 +1,7 @@
 package site.bftx.musik.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
@@ -12,6 +13,20 @@ object Ikon {
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
             for (path in paths) addPath(addPathNodes(path), fill = SolidColor(Color.White))
         }.build()
+
+    /** Panah ke bawah untuk lagu offline, dan lingkaran di sekelilingnya. Digambar sendiri. */
+    private const val PANAH = "M7.6,12.9L12,17.3L16.4,12.9L15.13,11.63L12.9,13.86V6.8H11.1V13.86L8.87,11.63z"
+    private const val BULAT = "M12,2a10,10 0 1,0 0,20a10,10 0 1,0 0,-20z"
+
+    /** Di petak yang tertutup dua lapis, warnanya bolong. */
+    private fun berlapis(name: String, path: String): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+            .addPath(addPathNodes(path), pathFillType = PathFillType.EvenOdd, fill = SolidColor(Color.White))
+            .build()
+
+    val PanahOffline by lazy { ikon("panah-offline", PANAH) }
+    val Offline by lazy { berlapis("offline", "${BULAT}M12,3.8a8.2,8.2 0 1,0 0,16.4a8.2,8.2 0 1,0 0,-16.4z$PANAH") }
+    val TersimpanOffline by lazy { berlapis("tersimpan-offline", BULAT + PANAH) }
 
     val Putar by lazy { ikon("putar", "M8,5v14l11,-7z") }
     val Jeda by lazy { ikon("jeda", "M6,19h4V5H6v14zm8,-14v14h4V5h-4z") }
@@ -172,6 +187,6 @@ object Ikon {
             Putar, Jeda, Berikutnya, Sebelumnya, Acak, Ulang, UlangSatu, Hati, HatiKosong, Cari, Beranda, Koleksi,
             Pengaturan, Kembali, Turun, Tutup, Simpan, Tersimpan, Antrean, Tambah, Lainnya, Radio, Album, Penyanyi,
             Salin, Riwayat, Tidur, Timer, Nada, Jelajahi, Penyama, Palet, Lirik, Folder, Info, Kanan, Centang, Unduh,
-            KePlaylist, Ubah, Hapus, Pegangan, Keluar, Besarkan, Kecilkan,
+            KePlaylist, Ubah, Hapus, Pegangan, Keluar, Besarkan, Kecilkan, PanahOffline, Offline, TersimpanOffline,
         )
 }

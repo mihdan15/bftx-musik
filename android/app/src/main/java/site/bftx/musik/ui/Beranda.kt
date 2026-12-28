@@ -65,7 +65,11 @@ fun HomeScreen(vm: AppVm, actions: Actions) {
             AppTitle(vm)
             when (home) {
                 Load.Loading -> Busy("Memuat beranda")
-                is Load.Failed -> Failure("Beranda tidak bisa dimuat.", home, onRetry = { vm.loadHome() })
+                is Load.Failed -> {
+                    val offline by vm.offline.list.collectAsStateWithLifecycle()
+                    val open = { vm.selectTab(Tab.KOLEKSI) }
+                    Failure("Beranda tidak bisa dimuat.", home, onRetry = { vm.loadHome() }, onOffline = open.takeIf { offline.hasSongs })
+                }
                 is Load.Ready -> Note("YouTube tidak mengirim isi beranda.", action = "Coba lagi", onAction = { vm.loadHome() })
             }
         }

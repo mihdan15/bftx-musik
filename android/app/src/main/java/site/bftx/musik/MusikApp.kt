@@ -9,6 +9,7 @@ import coil.disk.DiskCache
 import coil.imageLoader
 import coil.memory.MemoryCache
 import java.io.File
+import site.bftx.musik.data.Offline
 import site.bftx.musik.data.Store
 import site.bftx.musik.data.Vault
 import site.bftx.musik.play.Net
@@ -19,6 +20,8 @@ class MusikApp : Application(), ImageLoaderFactory {
         private set
     lateinit var vault: Vault
         private set
+    lateinit var offline: Offline
+        private set
 
     /** User-Agent untuk mengambil audio, dari mesin. */
     val userAgent: String by lazy { runCatching { site.bftx.musik.data.Repo.userAgent() }.getOrDefault("") }
@@ -28,6 +31,9 @@ class MusikApp : Application(), ImageLoaderFactory {
         instance = this
         store = Store(filesDir)
         vault = Vault(File(filesDir, "akun.bin"))
+        // Tidak ikut dicadangkan: kuncinya tidak bisa pindah ke HP lain.
+        offline = Offline(File(noBackupFilesDir, "offline"), Net::picture)
+        offline.tidy(all = true)
     }
 
     /**

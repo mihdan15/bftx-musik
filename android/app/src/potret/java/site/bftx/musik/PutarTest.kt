@@ -14,15 +14,22 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.io.File
 import java.nio.ByteBuffer
+import java.security.Security
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -42,6 +49,8 @@ import org.robolectric.shadows.MediaCodecInfoBuilder
 import org.robolectric.shadows.ShadowAudioTrack
 import org.robolectric.shadows.ShadowMediaCodec
 import org.robolectric.shadows.ShadowMediaCodecList
+import site.bftx.musik.data.Kept
+import site.bftx.musik.data.OFFLINE_LIMIT
 import site.bftx.musik.data.Song
 import site.bftx.musik.data.Stream
 import site.bftx.musik.play.Hub
@@ -83,6 +92,8 @@ class PutarTest {
         val decoded = ByteArray(1024 * 4) { if (it % 2 == 0) 0 else 4 }
         ShadowMediaCodec.addDecoder(DECODER, ShadowMediaCodec.CodecConfig(16_384, 16_384) { _, output -> output.put(decoded) })
         Speaker.heard.set(0)
+        Security.addProvider(FakeKeystore)
+        FakeKeystore.secrets.clear()
 
         service = Robolectric.buildService(PlaybackService::class.java).create()
         val app = RuntimeEnvironment.getApplication()
@@ -102,6 +113,8 @@ class PutarTest {
         service.destroy()
         scope.cancel()
         server.close()
+        engine = { method, args -> Native.call(method, args) }
+        Security.removeProvider(FakeKeystore.name)
     }
 
     @Test
@@ -302,6 +315,165 @@ class PutarTest {
         until("dilaporkan") { PlayNotes.error.value != null }
         assertTrue(server.asked.all { it == "/tidak-ada/daftar.m3u8" })
         assertTrue(!state.playing)
+    }
+
+    @Test
+    fun lagu_offline_diputar_tanpa_jaringan() {
+        // Lagu pertama tersimpan sebagai potongan HLS, lagu kedua sebagai berkas MP4.
+        val songs = listOf(song("a", 12), song("b", 8))
+        saves(songs[0], hls = true, loudness = 600)
+        saves(songs[1], hls = false, loudness = null)
+        val offline = MusikApp.instance.offline
+        songs.forEach { assertTrue(offline.ask(it)) }
+        until("lagu pertama diambil") { offline.list.value.of("a") == Kept.SAVING }
+        assertEquals(Kept.WAITING, offline.list.value.of("b"))
+        until("keduanya tersimpan") { songs.all { offline.has(it.id) } }
+        assertEquals(1, offline.lyrics("a")!!.lines.size)
+
+        hub.play(songs, 0)
+        until("lagu pertama berjalan") { state.playing && hub.positionMs() > 1_000 }
+        assertEquals("lagu yang nyaring dipelankan", 0.5f, player.volume, 0.01f)
+        hub.seekTo(9_000)
+        until("digeser") { state.playing && hub.positionMs() > 9_500 }
+        until("lagu kedua berjalan") { state.song?.id == "b" && state.playing && hub.positionMs() > 1_000 }
+        until("antreannya habis") { !state.playing }
+        assertNull(PlayNotes.error.value)
+        assertTrue("tidak ada yang diminta: ${server.asked}", server.asked.isEmpty())
+
+        // Dibuka lagi dari berkas-berkasnya.
+        val again = site.bftx.musik.data.Offline(File(MusikApp.instance.noBackupFilesDir, "offline")) { null }
+        assertEquals(listOf("b", "a"), again.list.value.songs.map { it.id })
+        assertEquals(6.0, again.open("a")!!.use { it.loudness }!!, 0.0)
+        val names = File(MusikApp.instance.noBackupFilesDir, "offline").list()!!.toList()
+        assertTrue("$names", names.none { it.endsWith(".tmp") })
+    }
+
+    @Test
+    fun lagu_offline_yang_dihapus_dilanjutkan_dari_internet() {
+        val song = song("a", 240)
+        saves(song, hls = true, loudness = null)
+        serve(song, hls = true)
+        val offline = MusikApp.instance.offline
+        offline.ask(song)
+        until("tersimpan") { offline.has("a") }
+        hub.play(listOf(song), 0)
+        until("lagunya berjalan") { state.playing && hub.positionMs() > 1_000 }
+        assertTrue(server.asked.isEmpty())
+        offline.remove("a")
+        run(500)
+        assertEquals(Kept.NO, offline.list.value.of("a"))
+        until("simpanannya di pemutar habis", ms = 150_000) { hub.positionMs() > 125_000 }
+        assertTrue("${server.asked}", "/a/daftar.m3u8" in server.asked)
+        assertTrue(state.playing)
+        assertNull(PlayNotes.error.value)
+        assertEquals("berkasnya dihapus", listOf("daftar.json", "kunci.bin"), File(MusikApp.instance.noBackupFilesDir, "offline").list()!!.sorted())
+    }
+
+    @Test
+    fun lagu_offline_yang_gagal_dicoba_lagi_atau_diberitahukan() {
+        val offline = MusikApp.instance.offline
+        val notes = ArrayList<String>()
+        val listening = scope.launch { offline.notes.collect { notes += it } }
+        val tried = ArrayList<String>()
+        val stopped = ArrayList<String>()
+        var trouble = "network"
+        val gate = java.util.concurrent.Semaphore(0)
+        engine = { method, args ->
+            val id = JSONObject(args).optString("id")
+            when (method) {
+                "offline_save" -> {
+                    synchronized(tried) { tried += id }
+                    if (trouble == "menunggu") gate.acquire()
+                    """{"error": {"kind": "$trouble", "message": ""}}"""
+                }
+                "offline_stop" -> {
+                    stopped += id
+                    gate.release()
+                    """{"ok": null}"""
+                }
+                else -> """{"ok": null}"""
+            }
+        }
+        // Tanpa internet, lagunya menunggu makin lama, dan lagu lain yang diminta mencobanya lagi.
+        offline.ask(song("a", 8))
+        until("dicoba", ms = 1_000) { tried.size == 1 && offline.list.value.saving == null }
+        run(28_000)
+        assertEquals(1, tried.size)
+        until("dicoba lagi", ms = 4_000) { tried.size == 2 && offline.list.value.saving == null }
+        run(40_000)
+        assertEquals(2, tried.size)
+        offline.ask(song("b", 8))
+        until("langsung dicoba", ms = 1_000) { tried.size == 3 && offline.list.value.saving == null }
+        assertEquals(listOf("a", "a", "a"), tried)
+        assertTrue(notes.isEmpty())
+
+        // Dibatalkan selagi diambil: gilirannya pindah ke lagu berikutnya.
+        trouble = "menunggu"
+        offline.ask(song("c", 8))
+        until("diambil", ms = 1_000) { offline.list.value.of("a") == Kept.SAVING }
+        offline.remove("a")
+        assertEquals(listOf("a"), stopped)
+        until("lagu berikutnya", ms = 1_000) { offline.list.value.of("b") == Kept.SAVING }
+        trouble = "unplayable"
+        gate.release()
+        until("diberitahukan", ms = 4_000) { notes.isNotEmpty() }
+        assertEquals("Lagu b tidak bisa disimpan offline.", notes.first())
+        until("semuanya gagal", ms = 4_000) { offline.list.value.songs.isEmpty() }
+
+        // Penyimpanannya penuh.
+        trouble = "disk"
+        repeat(3) { offline.ask(song("d$it", 8)) }
+        until("berhenti semua", ms = 2_000) { offline.list.value.songs.isEmpty() }
+        assertEquals("Lagu tidak bisa disimpan di HP ini.", notes.last())
+        repeat(OFFLINE_LIMIT) { assertTrue(offline.ask(song("e$it", 8))) }
+        assertTrue("sudah penuh", !offline.ask(song("f", 8)))
+        assertTrue("yang sudah ada bukan kelebihan", offline.ask(song("e3", 8)))
+        listening.cancel()
+    }
+
+    /** Mesin tiruan yang menyimpan [song] ke berkas terkunci, seperti perintah `offline_save` yang sebenarnya. */
+    private fun saves(song: Song, hls: Boolean, loudness: Int?) {
+        val frames = frames(song)
+        val parts = if (!hls) emptyList() else (0 until frames step PART).map { Audio.adts(it, minOf(PART, frames - it)) }
+        val lengths = parts.indices.map { minOf(PART, frames - it * PART) * 1024L * 1_000_000 / RATE }
+        val before = engine
+        engine = { method, args ->
+            val o = JSONObject(args)
+            when {
+                method == "lyrics" -> """{"ok": {"kind": "plain", "lines": [{"ms": null, "text": "baris karangan"}], "source": "lrclib"}}"""
+                method == "offline_save" && o.getString("id") == song.id -> {
+                    Thread.sleep(30)
+                    val key = o.getString("key").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                    lock(File(o.getString("path")), key, loudness, lengths.zip(parts.map { it.size }), parts.fold(ByteArray(0)) { all, part -> all + part }.ifEmpty { Audio.mp4(frames) })
+                    JSONObject().put("ok", JSONObject().put("lengthMs", song.duration!! * 1000L)).toString()
+                }
+                method == "offline_progress" -> """{"ok": 0.5}"""
+                else -> before(method, args)
+            }
+        }
+    }
+
+    private fun ByteArray.ifEmpty(other: () -> ByteArray) = if (isEmpty()) other() else this
+
+    /** Menulis lagu terkunci dengan susunan di crates/core/src/offline.rs. */
+    private fun lock(file: File, key: ByteArray, loudness: Int?, segments: List<Pair<Long, Int>>, audio: ByteArray) {
+        val list = JSONObject()
+            .put("length", segments.sumOf { it.first })
+            .put("loudness", loudness ?: JSONObject.NULL)
+            .put("segments", JSONArray(segments.map { JSONArray().put(it.first).put(it.second) }))
+            .toString().toByteArray()
+        val plain = ByteBuffer.allocate(4 + list.size + audio.size).putInt(list.size).put(list).put(audio).array()
+        val header = ByteBuffer.allocate(20).put("BMO1".toByteArray()).putLong(plain.size.toLong()).putLong(42).array()
+        file.outputStream().use { out ->
+            out.write(header)
+            for ((index, from) in (plain.indices step 65_536).withIndex()) {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                val nonce = ByteBuffer.allocate(12).putLong(42).putInt(index).array()
+                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+                cipher.updateAAD(header)
+                out.write(cipher.doFinal(plain, from, minOf(65_536, plain.size - from)))
+            }
+        }
     }
 
     private val state: PlayState get() = hub.state.value

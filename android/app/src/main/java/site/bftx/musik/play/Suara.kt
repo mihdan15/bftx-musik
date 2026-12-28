@@ -42,15 +42,15 @@ class SoundOnly(private val context: Context, private val equalizer: Penyama) : 
 }
 
 /**
- * Kapan unduhan yang gagal dicoba lagi. Lagu tanpa daftar HLS dan lagu yang ditolak YouTube tidak menjadi
- * bisa dengan bertanya lagi, jadi langsung diserahkan ke [PlaybackService]. Media3 sendiri mengulangnya
+ * Kapan unduhan yang gagal dicoba lagi. Lagu tanpa daftar HLS, lagu yang ditolak YouTube, dan lagu offline yang
+ * dihapus tidak menjadi bisa dengan bertanya lagi, jadi langsung diserahkan ke [PlaybackService]. Media3 sendiri mengulangnya
  * selama tiga detik.
  */
 @UnstableApi
 private class Patience : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         val hopeless = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }
-            .any { it is NoHlsException || (it is ResolveException && !it.error.offline) }
+            .any { it is NoHlsException || it is RemovedException || (it is ResolveException && !it.error.offline) }
         return if (hopeless) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
     }
 }

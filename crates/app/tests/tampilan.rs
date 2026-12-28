@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use bftx_musik_app::images::{Fetcher, Images};
 use bftx_musik_app::island::CANVAS;
+use bftx_musik_app::offline::{LIMIT, Offline};
 use bftx_musik_app::playlists::{PlaylistId, Playlists};
 use bftx_musik_app::store::{Library, LyricsSize, MiniLook, Settings};
 use bftx_musik_app::view::{
@@ -76,6 +77,7 @@ struct Setup {
     queue: Vec<Song>,
     library: Library,
     playlists: Playlists,
+    offline: Offline,
     lyrics: Option<Load<Option<Found>>>,
     translation: Option<Load<Translation>>,
     latin: Option<Load<Vec<Option<String>>>>,
@@ -110,6 +112,7 @@ impl Default for Setup {
             queue: Vec::new(),
             library: Library::default(),
             playlists: Playlists::default(),
+            offline: Offline::default(),
             // Lirik yang sudah dicari dan tidak ada, supaya halaman Sedang
             // diputar tidak terus memintanya.
             lyrics: Some(Load::Ready(None)),
@@ -162,6 +165,7 @@ impl Scene {
             recent: &setup.recent,
             library: &setup.library,
             playlists: &setup.playlists,
+            offline: &setup.offline,
             lyrics: setup.lyrics.as_ref(),
             translation: setup.translation.as_ref(),
             latin: setup.latin.as_ref(),
@@ -1878,6 +1882,110 @@ fn notice_fades_out_after_it_is_gone() {
     assert!(harness.query_by_label(&notice).is_some(), "keterangan masih memudar keluar");
     harness.run();
     assert!(harness.query_by_label(&notice).is_none(), "keterangan sudah hilang");
+}
+
+/// Lagu offline karangan. Dua yang teratas belum tersimpan, dan yang diminta
+/// lebih dulu sudah diambil sebanyak `part`.
+fn offline_songs(part: f32) -> Offline {
+    let mut offline = Offline { progress: Some(part), ..Offline::default() };
+    songs()[..8].iter().rev().for_each(|song| offline.ask(song.clone()));
+    let saved: Vec<String> = offline.songs[2..].iter().map(|song| song.video_id.clone()).collect();
+    saved.iter().for_each(|video_id| offline.kept(video_id));
+    offline
+}
+
+#[test]
+fn the_playing_song_is_kept_offline_from_the_player_bar() {
+    let song = songs()[1].clone();
+    let mut harness = harness(with_player(playing(1)));
+    harness.run();
+    press(&mut harness, "Simpan offline");
+    let mut offline = Offline::default();
+    offline.ask(song.clone());
+    harness.state_mut().setup.offline = offline.clone();
+    harness.run();
+    press(&mut harness, "Batal simpan offline");
+    harness.state_mut().setup.offline.progress = Some(0.4);
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::Button, "Batal simpan offline").click();
+    harness.run_steps(4);
+    let dropped = Action::DropOffline(song.video_id.clone());
+    assert_eq!(taken(&mut harness), [Action::KeepOffline(song.clone()), dropped.clone(), dropped.clone()]);
+
+    // Yang sudah tersimpan tidak langsung hilang karena tombolnya diklik.
+    offline.kept(&song.video_id);
+    harness.state_mut().setup.offline = offline;
+    harness.run();
+    press(&mut harness, "Tersimpan offline");
+    assert_eq!(taken(&mut harness), []);
+    choose(&mut harness, "Hapus dari offline");
+    assert_eq!(taken(&mut harness), [dropped]);
+}
+
+#[test]
+fn songs_are_kept_offline_from_their_menu() {
+    let mut harness = harness(on_search(found(4)));
+    harness.run();
+    let pick = |harness: &mut Harness, title: &str, choice: &str| {
+        hover(harness, title);
+        press(harness, &format!("Menu {}", title.split(',').next().unwrap()));
+        harness.get_by_role_and_label(Role::MenuItem, choice).click();
+        harness.run_steps(4);
+    };
+    pick(&mut harness, "Jalan Pulang, Senja Kala", "Simpan offline");
+    let (first, second) = (songs()[1].clone(), songs()[3].clone());
+    let mut offline = Offline::default();
+    offline.ask(first.clone());
+    offline.ask(second.clone());
+    offline.kept(&first.video_id);
+    harness.state_mut().setup.offline = offline;
+    harness.run();
+    harness.get_by_role_and_label(Role::Image, "Tersimpan offline");
+    harness.get_by_role_and_label(Role::Image, "Sedang disimpan offline");
+    pick(&mut harness, "Sebentar, Rana", "Batal simpan offline");
+    pick(&mut harness, "Jalan Pulang, Senja Kala", "Hapus dari offline");
+    let dropped = |song: &Song| Action::DropOffline(song.video_id.clone());
+    assert_eq!(taken(&mut harness), [Action::KeepOffline(first.clone()), dropped(&second), dropped(&first)]);
+}
+
+#[test]
+fn offline_songs_are_listed_in_the_library() {
+    let offline = offline_songs(0.4);
+    let setup = Setup { route: Route::Library, offline: offline.clone(), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run_steps(16);
+    harness.get_by_label("Offline");
+    harness.get_by_label(&format!("8 dari {LIMIT}"));
+    harness.get_by_label("8 lagu offline");
+    assert!(harness.query_by_label("Titik Temu, Dua Arah").is_none(), "baru lima yang tampil");
+    let show = |harness: &mut Harness, label: &str| {
+        harness.get_by_role_and_label(Role::Button, label).click();
+        harness.run_steps(6);
+    };
+    show(&mut harness, "Tampilkan semua lagu offline");
+    show(&mut harness, "Titik Temu, Dua Arah");
+    assert!(harness.query_by_label("Tampilkan semua lagu offline").is_none());
+    assert_eq!(taken(&mut harness), [play(&offline.songs, 5)], "sisanya menyusul dari daftar yang sama");
+}
+
+#[test]
+fn offline_songs_are_offered_without_a_connection() {
+    let failed = |offline| Load::Failed { offline, detail: "jaringan gagal".to_owned() };
+    let saved = offline_songs(0.4);
+    let mut harness = harness(Setup { home: failed(true), offline: saved.clone(), ..Setup::default() });
+    harness.run_steps(6);
+    harness.get_by_role_and_label(Role::Button, "Lagu offline").click();
+    harness.run_steps(6);
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Library)]);
+
+    // Bukan karena sambungannya, atau belum ada yang tersimpan.
+    harness.state_mut().setup.home = failed(false);
+    harness.run_steps(6);
+    assert!(harness.query_by_label("Lagu offline").is_none());
+    harness.state_mut().setup.home = failed(true);
+    harness.state_mut().setup.offline.songs.truncate(2);
+    harness.run_steps(6);
+    assert!(harness.query_by_label("Lagu offline").is_none());
 }
 
 #[test]
@@ -4170,6 +4278,17 @@ fn potret() {
         |seconds: f64| Setup { lyrics: Some(Load::Ready(Some(long_lyrics()))), ..on_top(english_at(seconds), true) };
     let paused = |index: usize| Snapshot { status: Status::Paused, ..playing(index) };
 
+    // Lagu yang diputar di urutan ketiga daftarnya, dan sudah tersimpan.
+    let on_offline = |theme: &str| Setup {
+        settings: themed(theme),
+        route: Route::Library,
+        library: library.clone(),
+        offline: offline_songs(0.35),
+        player: playing(2),
+        ..base()
+    };
+    let no_connection = || Load::Failed { offline: true, detail: "jaringan gagal: tidak ada sambungan".to_owned() };
+
     let mut own = own_playlists();
     own.create("Di jalan", &songs()[6..]);
     own.create("Pagi hari", &songs()[..3]);
@@ -4389,6 +4508,19 @@ fn potret() {
         ("99-pengaturan-mini", WINDOW, Setup { player: playing(1), ..base() }),
         ("99-pengaturan-mini-terang", WINDOW, on_panel("terang")),
         ("99-pengaturan-mini-terkecil", SMALLEST, on_panel("laut")),
+        ("100-offline-koleksi", WINDOW, Setup { playlists: own.clone(), ..on_offline("bftx") }),
+        ("100-offline-koleksi-terang", WINDOW, on_offline("terang")),
+        ("100-offline-koleksi-terkecil", SMALLEST, Setup { player: playing(1), ..on_offline("laut") }),
+        ("101-offline-menu", WINDOW, on_offline("bftx")),
+        ("101-offline-menu-lagu", WINDOW, on_offline("bftx")),
+        ("102-offline-putus", WINDOW, Setup { route: Route::Home, home: no_connection(), ..on_offline("bftx") }),
+        ("103-offline-belum", WINDOW, Setup { player: playing(9), ..on_offline("bftx") }),
+        ("103-offline-menunggu", WINDOW, Setup { player: playing(0), ..on_offline("bftx") }),
+        (
+            "104-offline-layar-lirik",
+            WINDOW,
+            Setup { lyrics: Some(Load::Ready(Some(made_up_lyrics()))), player: playing(4), ..on_offline("bftx") },
+        ),
         ("40-tema-terang-beranda", WINDOW, on_theme("terang")),
         ("41-tema-krem-beranda", WINDOW, on_theme("krem")),
         ("42-tema-hitam-beranda", WINDOW, on_theme("hitam")),
@@ -4662,6 +4794,19 @@ fn potret() {
                 harness.key_press(Key::ArrowDown);
                 harness.run();
                 harness.remove_cursor();
+            }
+            "101-offline-menu" => {
+                harness.get_by_role_and_label(Role::Button, "Tersimpan offline").click();
+                harness.run_steps(6);
+                harness.get_by_role_and_label(Role::MenuItem, "Hapus dari offline").hover();
+            }
+            "101-offline-menu-lagu" => {
+                let name = "Lampu Kota, Rana";
+                harness.get_by_role_and_label(Role::Button, name).hover();
+                harness.run_steps(6);
+                harness.get_by_role_and_label(Role::Button, "Menu Lampu Kota").click();
+                harness.run_steps(6);
+                harness.get_by_role_and_label(Role::MenuItem, "Hapus dari offline").hover();
             }
             "15-pengaturan-data" => open_settings(&mut harness, "Data"),
             "17-pengaturan-akun" => open_settings(&mut harness, "Akun Google"),

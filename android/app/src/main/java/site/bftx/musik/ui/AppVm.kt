@@ -36,6 +36,7 @@ import site.bftx.musik.data.Link
 import site.bftx.musik.data.Lyrics
 import site.bftx.musik.data.Mood
 import site.bftx.musik.data.Named
+import site.bftx.musik.data.OFFLINE_LIMIT
 import site.bftx.musik.data.Page
 import site.bftx.musik.data.Repo
 import site.bftx.musik.data.SavedAccount
@@ -153,6 +154,7 @@ data class SearchUi(
 class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewModel(app) {
     private val musik = app as MusikApp
     val store: Store = musik.store
+    val offline = musik.offline
     private val vault = musik.vault
     val hub = Hub(app, viewModelScope)
 
@@ -261,6 +263,9 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
             restoreAccount()
             loadHome()
         }
+        // Lagu offline yang belum sempat tersimpan dilanjutkan sesudah lagu pertama mendapat jaringannya.
+        offline.start(OFFLINE_AFTER_MS)
+        viewModelScope.launch { offline.notes.collect(::notify) }
         viewModelScope.launch {
             combine(store.settings, choosingTheme, hub.state) { settings, choosing, play ->
                 play.song?.thumb.takeIf { choosing || settings.theme == COVER_THEME }
@@ -387,7 +392,7 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
     private fun prepareLastSong() {
         val now = hub.state.value
         val song = now.song ?: return
-        if (!now.playing && !now.loading) viewModelScope.launch(Dispatchers.IO) { Streams.prepare(song.id) }
+        if (!now.playing && !now.loading && !offline.has(song.id)) viewModelScope.launch(Dispatchers.IO) { Streams.prepare(song.id) }
     }
 
     fun loadExplore() {
@@ -614,7 +619,9 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
         if (lyrics.size >= 40) lyrics.clear()
         lyrics[song.id] = Load.Loading
         val length = lengthMs.takeIf { it > 0 } ?: song.duration?.let { it * 1000L }
-        viewModelScope.launch { lyrics[song.id] = attempt { Repo.lyrics(song, length) } }
+        viewModelScope.launch {
+            lyrics[song.id] = attempt { withContext(Dispatchers.IO) { offline.lyrics(song.id) } ?: Repo.lyrics(song, length) }
+        }
     }
 
     fun retryLyrics(song: Song) {
@@ -694,6 +701,11 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
 
     fun toggleSave(link: Link) {
         store.toggleSave(link)
+    }
+
+    /** Menyimpan [song] untuk didengar tanpa internet. */
+    fun keepOffline(song: Song) {
+        if (!offline.ask(song)) notify("Sudah $OFFLINE_LIMIT lagu offline. Hapus salah satu dulu.")
     }
 
     // Playlist buatan sendiri.
@@ -986,6 +998,9 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
         /** Lama keterangan singkat tampil, dan lama untuk tiap hurufnya kalau panjang. */
         private const val NOTICE_SHOWN_MS = 2600L
         private const val NOTICE_LETTER_MS = 60L
+
+        /** Lagu offline yang belum sempat tersimpan dilanjutkan sesudah aplikasinya terbuka selama ini. */
+        private const val OFFLINE_AFTER_MS = 10_000L
 
         /** Halaman suasana yang disimpan. */
         private const val MOODS_KEPT = 12

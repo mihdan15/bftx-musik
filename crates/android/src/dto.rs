@@ -30,6 +30,7 @@ use bftx_musik_core::lyrics::{Found, Line, Lyrics, Source};
 use bftx_musik_core::model::{
     Account, AccountLibrary, Card, Explore, Link, Mood, Named, Page, Resolved, Shelf, Song, Target, is_video_id,
 };
+use bftx_musik_core::offline::Key;
 use bftx_musik_core::palette::{self, ACCENTS, Palette, Rgb, THEMES};
 use bftx_musik_core::translate::{self, LANGUAGES, Translation};
 use bftx_musik_core::update;
@@ -331,6 +332,14 @@ pub fn pairs(value: &Value) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
+/// Kunci lagu offline di isian `key`, ditulis sebagai 64 angka heksadesimal.
+pub fn key_from(value: &Value) -> Option<Key> {
+    let text = value.get("key")?.as_str()?;
+    let byte = |at: usize| u8::from_str_radix(text.get(at..at + 2)?, 16).ok();
+    let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2).map(byte).collect();
+    bytes?.try_into().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use bftx_musik_core::lyrics::Word;
@@ -438,6 +447,17 @@ mod tests {
         let pixels = pixels_from(&json!({ "pixels": [0xFF01_0203_u32, 0x0004_0506_u32] }));
         assert_eq!(pixels, Some(vec![[1, 2, 3, 0xFF], [4, 5, 6, 0]]));
         assert_eq!(pixels_from(&json!({ "pixels": [1, "x"] })), None);
+    }
+
+    #[test]
+    fn song_keys_are_sixty_four_digits() {
+        let key = |text: &str| key_from(&json!({ "key": text }));
+        let bytes = key(&"00ff10".repeat(11)[..64]).unwrap();
+        assert_eq!((bytes[0], bytes[1], bytes[2], bytes[31]), (0, 0xFF, 0x10, 0xFF));
+        assert_eq!(
+            (key(""), key(&"0".repeat(63)), key(&"0".repeat(66)), key(&"é".repeat(32))),
+            (None, None, None, None)
+        );
     }
 
     #[test]

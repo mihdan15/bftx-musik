@@ -72,9 +72,10 @@ fun AppRoot(vm: AppVm) {
     val error by PlayNotes.error.collectAsStateWithLifecycle()
     val library by vm.store.library.collectAsStateWithLifecycle()
     val settings by vm.store.settings.collectAsStateWithLifecycle()
+    val offline by vm.offline.list.collectAsStateWithLifecycle()
     // Tetap sama selama lagu dan koleksinya tidak berganti, supaya halaman tidak ikut disusun ulang.
     val playing = play.song?.id
-    val actions = remember(vm, playing, library) {
+    val actions = remember(vm, playing, library, offline) {
         Actions(
             playing = playing,
             isLiked = { library.isLiked(it) },
@@ -89,6 +90,10 @@ fun AppRoot(vm: AppVm) {
             openNamed = { kind, named -> vm.openNamed(kind, named) },
             copyLink = { vm.copyLink(it) },
             addToPlaylist = { vm.ask(Ask.Choose(it)) },
+            kept = offline::of,
+            keep = { vm.keepOffline(it) },
+            drop = { vm.offline.remove(it.id) },
+            part = vm.offline.part,
         )
     }
     BackHandler(enabled = vm.stack.size > 1 || vm.tab != Tab.BERANDA) { vm.back() }
@@ -163,7 +168,7 @@ fun AppRoot(vm: AppVm) {
                                         Tab.BERANDA -> HomeScreen(vm, actions)
                                         Tab.JELAJAHI -> ExploreScreen(vm, actions)
                                         Tab.CARI -> SearchScreen(vm, actions)
-                                        Tab.KOLEKSI -> LibraryScreen(vm, actions, library)
+                                        Tab.KOLEKSI -> LibraryScreen(vm, actions, library, offline)
                                     }
                                     is Screen.OfPage -> PageScreen(vm, screen, actions, library)
                                     is Screen.OfMood -> MoodScreen(vm, screen.mood, actions)

@@ -12,6 +12,7 @@ use egui::{
 };
 
 use crate::images::Images;
+use crate::offline::Kept;
 use crate::paint;
 use crate::theme;
 
@@ -89,6 +90,8 @@ pub enum Icon {
     Info,
     /// Panah ke bawah di atas garis, untuk versi baru yang bisa diunduh.
     Download,
+    /// Panah ke bawah di dalam lingkaran, untuk menyimpan lagu offline.
+    Keep,
     /// Siku ke bawah, untuk tombol yang membuka daftar pilihan.
     Down,
     /// Baris-baris dengan tanda tambah, untuk memasukkan lagu ke playlist.
@@ -516,6 +519,10 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.add(Shape::line(vec![at(0.29, 0.42), at(0.5, 0.63), at(0.71, 0.42)], stroke));
             painter.line_segment([at(0.18, 0.84), at(0.82, 0.84)], stroke);
         }
+        Icon::Keep => {
+            painter.circle_stroke(at(0.5, 0.5), 0.5 * (area.width() - stroke.width), stroke);
+            down_arrow(painter, area, stroke);
+        }
         Icon::Down => {
             painter.add(Shape::line(vec![at(0.22, 0.38), at(0.50, 0.66), at(0.78, 0.38)], stroke));
         }
@@ -564,6 +571,13 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
     }
 }
 
+/// Panah ke bawah di dalam lingkaran selebar `area`.
+fn down_arrow(painter: &Painter, area: Rect, stroke: Stroke) {
+    let at = |x: f32, y: f32| pos2(area.left() + x * area.width(), area.top() + y * area.height());
+    painter.line_segment([at(0.5, 0.27), at(0.5, 0.70)], stroke);
+    painter.add(Shape::line(vec![at(0.32, 0.54), at(0.5, 0.72), at(0.68, 0.54)], stroke));
+}
+
 /// Titik-titik tepi hati di dalam `area`, dari rumus hati yang biasa.
 fn heart_points(area: Rect) -> Vec<Pos2> {
     const STEPS: usize = 48;
@@ -603,26 +617,93 @@ pub fn heart_button(ui: &mut Ui, rect: Rect, id: Id, liked: bool, label: &str) -
     let clicked_at = ui.ctx().data(|data| data.get_temp::<f64>(id.with("klik")));
     let pop = clicked_at.map_or(1.0, |at| crate::gerak::linear(ui.ctx(), at, crate::gerak::POP));
     let swell = 1.0 + 0.32 * (pop * PI).sin();
-    let painter = ui.painter();
-    let lit = response.hovered() || response.has_focus();
-    if lit {
-        painter.circle_filled(rect.center(), rect.width().min(rect.height()) / 2.0, theme::veil(18));
-    }
-    if response.has_focus() {
-        painter.circle_stroke(
-            rect.center(),
-            rect.width().min(rect.height()) / 2.0 + 1.5,
-            Stroke::new(1.5, theme::strong()),
-        );
-    }
+    let lit = halo(ui.painter(), rect, &response);
     let area = Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height()) * 0.52 * swell));
     let (icon, color) = match (liked, lit) {
         (true, _) => (Icon::HeartFilled, theme::accent()),
         (false, true) => (Icon::Heart, theme::strong()),
         (false, false) => (Icon::Heart, theme::muted()),
     };
-    paint_icon(painter, area, icon, color);
+    paint_icon(ui.painter(), area, icon, color);
     hint(response.on_hover_cursor(CursorIcon::PointingHand), label)
+}
+
+/// Lingkaran samar di belakang tombol yang ditunjuk atau sedang dipakai.
+/// Benar kalau tombolnya begitu.
+fn halo(painter: &Painter, rect: Rect, response: &Response) -> bool {
+    let radius = rect.width().min(rect.height()) / 2.0;
+    let lit = response.hovered() || response.has_focus();
+    if lit {
+        painter.circle_filled(rect.center(), radius, theme::veil(18));
+    }
+    if response.has_focus() {
+        painter.circle_stroke(rect.center(), radius + 1.5, Stroke::new(1.5, theme::strong()));
+    }
+    lit
+}
+
+/// Nama tombol untuk menyimpan lagu offline.
+pub const KEEP: &str = "Simpan offline";
+
+/// Tombol untuk menyimpan lagu offline, membatalkannya, atau membuka menunya
+/// kalau lagunya sudah tersimpan.
+pub fn keep_button(ui: &mut Ui, rect: Rect, id: Id, kept: Kept) -> Response {
+    let label = match kept {
+        Kept::No => KEEP,
+        Kept::Waiting | Kept::Saving(_) => "Batal simpan offline",
+        Kept::Yes => "Tersimpan offline",
+    };
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let lit = halo(ui.painter(), rect, &response);
+    // Lingkarannya terisi halus walaupun lagunya datang sepotong demi sepotong.
+    let kept = match kept {
+        Kept::Saving(part) => Kept::Saving(ui.ctx().animate_value_with_time(id.with("isi"), part, 0.3)),
+        kept => kept,
+    };
+    let area = Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height()) * 0.52));
+    paint_kept(ui, area, kept, if lit { theme::strong() } else { theme::muted() });
+    hint(response.on_hover_cursor(CursorIcon::PointingHand), label)
+}
+
+/// Tanda kecil di depan nama penyanyi untuk lagu yang tersimpan offline atau
+/// yang sedang disimpan.
+pub fn keep_mark(ui: &mut Ui, kept: Kept) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+    let label = if kept == Kept::Yes { "Tersimpan offline" } else { "Sedang disimpan offline" };
+    response.widget_info(|| WidgetInfo::labeled(Role::Image, true, label));
+    paint_kept(ui, rect, kept, theme::muted());
+}
+
+/// Panah ke bawah di dalam lingkaran. Selama lagunya disimpan, tepi
+/// lingkarannya terisi searah jarum jam. Setelah tersimpan, seluruh
+/// lingkarannya berwarna aksen. `ink` warnanya sebelum itu.
+fn paint_kept(ui: &Ui, area: Rect, kept: Kept, ink: Color32) {
+    let painter = ui.painter();
+    let width = (area.width() * 0.095).clamp(1.4, 2.4);
+    let part = match kept {
+        Kept::No => return paint_icon(painter, area, Icon::Keep, ink),
+        Kept::Yes => {
+            painter.circle_filled(area.center(), area.width() / 2.0, theme::accent());
+            return down_arrow(painter, area, Stroke::new(width, theme::on_accent()));
+        }
+        Kept::Waiting => 0.0,
+        Kept::Saving(part) => part.clamp(0.0, 1.0),
+    };
+    let radius = (area.width() - width) / 2.0;
+    painter.circle_stroke(area.center(), radius, Stroke::new(width, theme::veil(56)));
+    down_arrow(painter, area, Stroke::new(width, ink));
+    if let Kept::Saving(_) = kept {
+        let steps = (part * 40.0).ceil() as usize;
+        let points = (0..=steps)
+            .map(|step| {
+                let angle = (part * step as f32 / steps.max(1) as f32 - 0.25) * TAU;
+                area.center() + radius * vec2(angle.cos(), angle.sin())
+            })
+            .collect();
+        painter.add(Shape::line(points, Stroke::new(width, theme::accent_text())));
+        ui.ctx().request_repaint_after(Duration::from_millis(120));
+    }
 }
 
 /// Tiga perempat lingkaran yang berputar, tanda sesuatu sedang dimuat. Digambar
@@ -692,29 +773,37 @@ pub enum PillLook {
     Danger,
 }
 
+pub const PILL_HEIGHT: f32 = 42.0;
+/// Jarak dari tepi tombol lonjong ke isinya, sisi ikonnya, dan jarak ikon itu
+/// ke tulisannya.
+const PILL_SIDE: f32 = 22.0;
+const PILL_ICON: f32 = 15.0;
+const PILL_ICON_GAP: f32 = 9.0;
+
+/// Lebar [`pill_button`] dengan ikon dan tulisan ini.
+pub fn pill_width(ui: &Ui, icon: Option<Icon>, label: &str) -> f32 {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.5), theme::strong()).size().x;
+    let icon = if icon.is_some() { PILL_ICON + PILL_ICON_GAP } else { 0.0 };
+    (text + icon + 2.0 * PILL_SIDE).ceil()
+}
+
 /// Tombol lonjong bertulisan, dengan ikon di depannya kalau ada. `name`
 /// dibacakan pembaca layar, dan harus memuat tulisan tombolnya.
 pub fn pill_button(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, look: PillLook) -> Response {
-    const HEIGHT: f32 = 42.0;
-    const SIDE: f32 = 22.0;
-    const ICON: f32 = 15.0;
-    const ICON_GAP: f32 = 9.0;
-
     let ink = match look {
         PillLook::Primary => theme::on_accent(),
         PillLook::Danger => theme::WHITE,
         PillLook::Quiet | PillLook::Outline => theme::strong(),
     };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.5), ink);
-    let icon_width = if icon.is_some() { ICON + ICON_GAP } else { 0.0 };
-    let width = (galley.size().x + icon_width + 2.0 * SIDE).ceil();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
+    let size = vec2(pill_width(ui, icon, label), PILL_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
 
     if ui.is_rect_visible(rect) {
         let lit = response.hovered() || response.is_pointer_button_down_on();
         let painter = ui.painter();
-        let radius = HEIGHT / 2.0;
+        let radius = PILL_HEIGHT / 2.0;
         match look {
             PillLook::Primary => {
                 paint::glow(painter, rect, radius, theme::accent().gamma_multiply(if lit { 0.55 } else { 0.35 }), 24);
@@ -744,11 +833,11 @@ pub fn pill_button(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, loo
             let ring = Stroke::new(2.0, theme::strong());
             painter.rect_stroke(rect.expand(2.5), radius + 2.5, ring, StrokeKind::Middle);
         }
-        let mut left = rect.left() + SIDE;
+        let mut left = rect.left() + PILL_SIDE;
         if let Some(icon) = icon {
-            let area = Rect::from_min_size(pos2(left, rect.center().y - ICON / 2.0), Vec2::splat(ICON));
+            let area = Rect::from_min_size(pos2(left, rect.center().y - PILL_ICON / 2.0), Vec2::splat(PILL_ICON));
             paint_icon(painter, area, icon, ink);
-            left += ICON + ICON_GAP;
+            left += PILL_ICON + PILL_ICON_GAP;
         }
         painter.galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, ink);
     }

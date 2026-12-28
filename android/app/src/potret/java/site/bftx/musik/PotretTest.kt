@@ -70,6 +70,8 @@ import org.robolectric.shadows.ShadowChoreographer
 import site.bftx.musik.data.Account
 import site.bftx.musik.data.AccountLibrary
 import site.bftx.musik.data.HomeMusic
+import site.bftx.musik.data.Offline
+import site.bftx.musik.data.OfflineList
 import site.bftx.musik.data.OwnPlaylists
 import site.bftx.musik.data.Settings
 import site.bftx.musik.data.Song
@@ -138,6 +140,8 @@ class PotretTest {
         Scene("24-diputar-huruf-besar", "w320dp-h640dp-xhdpi", 0.6f, font = 1.5f) { diputarSempit() },
         Scene("25-antrean-geser", scale = 0.45f) { antreanGeser() },
         Scene("26-antrean-acak", scale = 0.45f) { antreanAcak() },
+        Scene("27-offline") { offline() },
+        Scene("28-offline-sempit", "w360dp-h720dp-xhdpi", 0.6f) { offlineSempit() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -624,6 +628,56 @@ class PotretTest {
         shot("versi baru")
         put("home", Load.Failed(true, ""))
         shot("beranda gagal")
+    }
+
+    /** Mengisi daftar lagu offline. Dua yang teratas belum tersimpan, dan [part] bagian yang sudah diambil. */
+    private fun keep(part: Float) {
+        val songs = Contoh.songs.take(8)
+        val list = OfflineList(songs, listOf(songs[1].id, songs[0].id), saving = songs[1].id)
+        for ((name, value) in listOf("_list" to list, "_part" to part)) {
+            val field = Offline::class.java.getDeclaredField(name).apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            (field.get(vm.offline) as MutableStateFlow<Any?>).value = value
+        }
+    }
+
+    private fun offline() {
+        keep(0.4f)
+        play(playing(2))
+        vm.selectTab(Tab.KOLEKSI)
+        shot("koleksi")
+        press("Menu Sebentar")
+        shot("menu lagu")
+        pressBack()
+        openPlaying()
+        play(playing(4))
+        shot("tersimpan")
+        press("Tersimpan offline")
+        shot("menu tombolnya")
+        pressBack()
+        vm.openPlaying()
+        play(playing(1))
+        shot("sedang disimpan")
+        play(playing(9))
+        shot("belum disimpan")
+        vm.selectTab(Tab.BERANDA)
+        put("home", Load.Failed(true, ""))
+        shot("beranda gagal")
+        press("Lagu offline")
+        check(vm.tab == Tab.KOLEKSI) { "tidak sampai ke Koleksi" }
+    }
+
+    private fun offlineSempit() {
+        settings { it.copy(theme = "terang", blurredBackdrop = false) }
+        keep(0.4f)
+        play(playing(2))
+        vm.selectTab(Tab.KOLEKSI)
+        shot("koleksi")
+        press("Tampilkan semua lagu offline")
+        shot("semua")
+        openPlaying()
+        play(playing(2))
+        shot("diputar")
     }
 
     /** Playlist sendiri berisi [songs]. Mengembalikan pengenalnya. */

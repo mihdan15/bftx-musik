@@ -69,6 +69,25 @@ pub fn addresses(url: &str, pixels: u32) -> Vec<String> {
     large.into_iter().chain([covering(url, pixels)]).collect()
 }
 
+/// Sebutan gambar di `url`, sama untuk semua ukurannya.
+pub fn name_of(url: &str) -> String {
+    match video_of(url) {
+        Some(id) => format!("https://i.ytimg.com/vi/{id}"),
+        None => rewrite(url, |_, _| 0),
+    }
+}
+
+/// Sisi terpanjang gambar yang diminta alamat `url`, dalam piksel. Kosong
+/// kalau alamatnya tidak menyebut ukuran.
+pub fn side_of(url: &str) -> Option<u32> {
+    let mut longest = None;
+    rewrite(url, |_, value| {
+        longest = longest.max(Some(value));
+        value
+    });
+    longest
+}
+
 /// Gambar cuplikan video dari YouTube: melebar, bukan sampul persegi.
 pub fn is_video_picture(url: &str) -> bool {
     url.starts_with("https://i.ytimg.com/")
@@ -224,6 +243,25 @@ mod tests {
             ["https://lh3.googleusercontent.com/abc=w1024-h1024-l90-rj"]
         );
         assert!(is_video_picture(small) && !is_video_picture("https://lh3.googleusercontent.com/abc=w120-h120"));
+    }
+
+    #[test]
+    fn sizes_of_one_picture_share_a_name() {
+        let cover = "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj";
+        for pixels in [60, 544, 1024] {
+            assert_eq!(name_of(&sized(cover, pixels)), name_of(cover));
+        }
+        assert_ne!(name_of("https://lh3.googleusercontent.com/abd=w120-h120-l90-rj"), name_of(cover));
+        let video = "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg?sqp=-oaymwEWCJADEOEB&rs=AMzJL3k";
+        for address in addresses(video, 1024) {
+            assert_eq!(name_of(&address), name_of(video));
+        }
+        assert_ne!(name_of("https://i.ytimg.com/vi/abcdefghijl/hqdefault.jpg"), name_of(video));
+
+        assert_eq!(side_of(cover), Some(120));
+        assert_eq!(side_of("https://lh3.googleusercontent.com/abc=w1440-h600-p-l90-rj"), Some(1440));
+        assert_eq!(side_of("https://yt3.ggpht.com/abc=s88-c-k"), Some(88));
+        assert_eq!((side_of(video), side_of("bukan alamat")), (None, None));
     }
 
     #[test]

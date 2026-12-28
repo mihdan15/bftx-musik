@@ -17,6 +17,7 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ureq::Agent;
 
@@ -47,7 +48,7 @@ const LONG_PAUSE: Duration = Duration::from_secs(4);
 const LAST_WORD: Duration = Duration::from_millis(700);
 
 /// Satu baris lirik tersinkron.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
     /// Saat baris ini mulai dinyanyikan, dihitung dari awal lagu.
     pub at: Duration,
@@ -68,7 +69,7 @@ impl Line {
 }
 
 /// Satu kata, atau sepotong kata, di sebuah baris lirik.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Word {
     /// Kapan mulai dinyanyikan.
     pub at: Duration,
@@ -77,7 +78,7 @@ pub struct Word {
 }
 
 /// Lirik sebuah lagu.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Lyrics {
     /// Tiap baris dengan waktu mulainya, urut dari awal lagu.
     Synced(Vec<Line>),
@@ -100,7 +101,7 @@ impl Lyrics {
 }
 
 /// Dari mana sebuah lirik didapat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
     Lrclib,
     /// Lirik YouTube Music. `credit` keterangan sumbernya dari YouTube,
@@ -111,7 +112,7 @@ pub enum Source {
 }
 
 /// Lirik beserta asalnya.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     pub lyrics: Lyrics,
     pub source: Source,

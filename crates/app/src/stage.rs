@@ -166,7 +166,7 @@ impl Stage {
 
         let player = content.player;
         let library = content.library;
-        let mut cx = Cx { images, player, library, playlists: content.playlists, actions };
+        let mut cx = Cx { images, player, library, playlists: content.playlists, offline: content.offline, actions };
         let mut extras = None;
         if let Some(found) = words {
             let timed = matches!(found.lyrics, Lyrics::Synced(_));

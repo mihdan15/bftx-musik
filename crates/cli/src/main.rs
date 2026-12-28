@@ -13,6 +13,7 @@ use bftx_musik_core::lyrics::{Found, Lyrics, Source};
 use bftx_musik_core::model::{
     Card, HomeMusic, Link, Page, ResolveSource, Resolved, SearchKind, Shelf, Song, Target, is_video_id,
 };
+use bftx_musik_core::offline;
 use bftx_musik_core::output::Output;
 use bftx_musik_core::translate::{self, language_name};
 use bftx_musik_core::update;
@@ -34,6 +35,7 @@ Perintah:
   saran <teks>                Tampilkan saran kata kunci YouTube Music untuk teks itu
   terjemah <teks>             Terjemahkan teks seperti lirik. Baris dipisah tanda /
   hls <lagu>                  Periksa potongan berkas utuh dan dekode versi HLS tanpa suara
+  simpan <lagu>               Simpan lagu offline, buka lagi, dan dekode tanpa suara
   versi                       Tampilkan versi ini dan versi terbaru di GitHub
 
 <lagu> adalah ID video 11 karakter atau kata kunci. Kata kunci memakai hasil
@@ -149,6 +151,7 @@ fn run() -> Outcome {
         "terjemah" => translation(&options),
         "versi" => version(),
         "hls" => hls_check(&options),
+        "simpan" => offline_check(&options),
         "bantuan" => {
             print!("{HELP}");
             Ok(())
@@ -431,6 +434,63 @@ fn address(options: &Options) -> Outcome {
 }
 
 /// Lirik lagu dari LRCLIB. Tanpa --teks hanya ringkasannya yang ditampilkan.
+/// Melompat ke tengah lagu sepanjang `stated` detik, lalu mundur ke detik 10,
+/// dan mendekode dua detik sesudahnya.
+fn jumps(probe: &mut AudioSource, stated: f64) -> String {
+    let rate = f64::from(rodio::Source::sample_rate(probe).get()) * f64::from(rodio::Source::channels(probe).get());
+    let mut jump = |target: Duration| {
+        let started = Instant::now();
+        let landed = rodio::Source::try_seek(probe, target);
+        let heard = probe.by_ref().take((rate * 2.0) as usize).count();
+        match landed {
+            Ok(()) if heard as f64 >= rate * 1.9 => {
+                format!("{} berhasil ({} ms)", clock(target.as_secs()), started.elapsed().as_millis())
+            }
+            Ok(()) => format!("{} hanya {:.1} detik terdengar", clock(target.as_secs()), heard as f64 / rate),
+            Err(err) => format!("{} gagal: {err}", clock(target.as_secs())),
+        }
+    };
+    format!("maju ke {}, mundur ke {}", jump(Duration::from_secs_f64(stated / 2.0)), jump(Duration::from_secs(10)))
+}
+
+/// Menyimpan lagu seperti tombol Simpan offline, membukanya lagi, dan
+/// mendekodenya tanpa suara. Berkasnya dihapus sesudahnya.
+fn offline_check(options: &Options) -> Outcome {
+    let query = query(options)?;
+    let engine = Engine::new();
+    let (video_id, _) = find_song(&engine, &query)?;
+    let started = Instant::now();
+    let audio = engine.download(&video_id, &offline::Saving::default())?;
+    println!(
+        "Diambil: {} potongan, {:.1} MB, kenyaringan {} dalam {} ms",
+        audio.contents.segments.len(),
+        audio.data.len() as f64 / 1_048_576.0,
+        audio.contents.loudness_db().map_or("tidak diketahui".to_owned(), |db| format!("{db:+.1} dB")),
+        started.elapsed().as_millis()
+    );
+    let path = std::env::temp_dir().join(format!("bftx-musik-simpan-{}.lagu", std::process::id()));
+    let key = offline::new_key()?;
+    offline::save(&path, &key, &audio)?;
+    let started = Instant::now();
+    let opened = offline::load(&path, &key);
+    std::fs::remove_file(&path)?;
+    let opened = opened?;
+    let same = opened == audio;
+    let mut source = offline::source(opened)?;
+    let stated = source.duration().map_or(0.0, |duration| duration.as_secs_f64());
+    println!(
+        "Dibuka : {} dari berkas terkunci dalam {} ms, isinya {}",
+        clock(stated.round() as u64),
+        started.elapsed().as_millis(),
+        if same { "sama" } else { "berbeda" }
+    );
+    println!("Lompat : {}", jumps(&mut source, stated));
+    let started = Instant::now();
+    let report = offline::source(audio)?.measure();
+    print_report(&report, started.elapsed());
+    if same && report.passed() { Ok(()) } else { Err("lagu yang disimpan tidak utuh".into()) }
+}
+
 /// Memeriksa jalur HLS sebuah lagu tanpa suara: apakah server memotong berkas
 /// utuhnya di sesi ini, apakah jawaban YouTube membawa versi HLS, dan apakah
 /// versi itu bisa didekode sampai habis. Tidak ada alamat yang dicetak.
@@ -476,22 +536,7 @@ fn hls_check(options: &Options) -> Outcome {
     // supaya dekode seluruh lagu di bawah tetap dari awal.
     let (mut probe, whole) = engine.open_hls(manifest, &resolved.user_agent)?;
     whole.take_all();
-    let middle = Duration::from_secs_f64(stated / 2.0);
-    let rate = f64::from(rodio::Source::sample_rate(&probe).get()) * f64::from(rodio::Source::channels(&probe).get());
-    let mut jumps = Vec::new();
-    for target in [middle, Duration::from_secs(10)] {
-        let started = Instant::now();
-        let landed = rodio::Source::try_seek(&mut probe, target);
-        let heard = probe.by_ref().take((rate * 2.0) as usize).count();
-        jumps.push(match landed {
-            Ok(()) if heard as f64 >= rate * 1.9 => {
-                format!("{} berhasil ({} ms)", clock(target.as_secs()), started.elapsed().as_millis())
-            }
-            Ok(()) => format!("{} hanya {:.1} detik terdengar", clock(target.as_secs()), heard as f64 / rate),
-            Err(err) => format!("{} gagal: {err}", clock(target.as_secs())),
-        });
-    }
-    println!("Lompat : maju ke {}, mundur ke {}", jumps[0], jumps[1]);
+    println!("Lompat : {}", jumps(&mut probe, stated));
     drop(probe);
 
     let started = Instant::now();
