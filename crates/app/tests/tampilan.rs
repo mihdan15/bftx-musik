@@ -3568,6 +3568,48 @@ fn top_panel_tells_the_song_and_its_lyrics() {
     harness.get_by_label("Pagi di Teras");
 }
 
+/// Lirik karangan yang barisnya tidak muat di mini player. Baris panjangnya
+/// mulai pada detik 40, dan baris sesudahnya pada detik 50.
+fn long_lyrics() -> Found {
+    let rows = [
+        (30, "Lampu kota menyala satu per satu"),
+        (40, "Kalau nanti hujan turun lagi di kota ini, tunggu aku di beranda sambil menyeduh teh"),
+        (50, "Esok pagi kita mulai lagi"),
+    ];
+    let line = |(seconds, text): (u64, &str)| Line::new(Duration::from_secs(seconds), text);
+    Found { lyrics: Lyrics::Synced(paced(rows.map(line).to_vec())), source: Source::Lrclib }
+}
+
+#[test]
+fn a_long_lyric_line_takes_turns() {
+    // Di panel atas dan di kartu: kedua bagiannya tampil bergantian, utuh, dan
+    // tepat di tengah.
+    for (mini, size, room) in [(TOP, CANVAS, 312.0), (Some(Mini::Card), MINI, 360.0)] {
+        let at = |seconds: f64| Snapshot { position: Duration::from_secs_f64(seconds), ..playing(4) };
+        let lyrics = Some(Load::Ready(Some(long_lyrics())));
+        let mut harness = harness_sized(Setup { mini, lyrics, player: at(40.1), ..Setup::default() }, size);
+        harness.run_steps(24);
+        let mut seen: Vec<String> = Vec::new();
+        for step in 0..100 {
+            harness.state_mut().setup.player = at(40.1 + f64::from(step) * 0.1);
+            harness.step();
+            let labels = harness.query_all_by_role(Role::Label).map(|node| (node.rect(), node.value()));
+            let line = labels.filter(|(rect, _)| (rect.width() - room).abs() < 1.0).find_map(|(rect, text)| {
+                assert!((rect.center().x - size.x / 2.0).abs() < 0.6, "{rect:?}");
+                text
+            });
+            let Some(line) = line else { panic!("barisnya hilang pada langkah {step}") };
+            if seen.last() != Some(&line) {
+                seen.push(line);
+            }
+        }
+        let whole = "Kalau nanti hujan turun lagi di kota ini, tunggu aku di beranda sambil menyeduh teh";
+        let shown = &seen[..seen.len() - 1];
+        assert!(shown.len() >= 2 && shown.join(" ") == whole, "{seen:?}");
+        assert_eq!(seen.last().map(String::as_str), Some("Esok pagi kita mulai lagi"));
+    }
+}
+
 #[test]
 fn top_panel_without_a_song_leads_back_to_the_big_window() {
     let mut harness = harness_sized(Setup { mini: TOP, ..Setup::default() }, CANVAS);
@@ -3938,6 +3980,13 @@ fn film() {
     let scenes = [
         ("film-panel-buka", AROUND_TOP, whole, opening, on_top(false)),
         ("film-panel-tutup", AROUND_TOP, whole, closing, on_top(false)),
+        (
+            "film-panel-lirik-panjang",
+            AROUND_TOP,
+            area(60.0, 0.0, 500.0, 60.0),
+            [176, 184, 190, 196, 202, 208, 216, 230],
+            Setup { lyrics: Some(Load::Ready(Some(long_lyrics()))), player: at(41.2), ..on_top(true) },
+        ),
         ("film-panel-lagu-baru", AROUND_TOP, whole, [0, 3, 5, 8, 12, 20, 186, 196], on_top(true)),
         ("film-layar-lirik", WINDOW, area(520.0, 56.0, 1180.0, 640.0), slow, base()),
         ("film-berjalan", WINDOW, area(520.0, 180.0, 1180.0, 420.0), sung, base()),
@@ -4117,6 +4166,8 @@ fn potret() {
         ..base()
     };
     let english_at = |seconds: f64| Snapshot { position: Duration::from_secs_f64(seconds), ..playing(4) };
+    let on_long_line =
+        |seconds: f64| Setup { lyrics: Some(Load::Ready(Some(long_lyrics()))), ..on_top(english_at(seconds), true) };
     let paused = |index: usize| Snapshot { status: Status::Paused, ..playing(index) };
 
     let mut own = own_playlists();
@@ -4316,6 +4367,9 @@ fn potret() {
         ("88-panel-ditunjuk", AROUND_TOP, on_top(playing(4), false)),
         ("89-panel-lirik", AROUND_TOP, on_top(english_at(43.3), true)),
         ("90-panel-garis", AROUND_TOP, on_top(paused(4), false)),
+        ("90-panel-lirik-panjang-awal", AROUND_TOP, on_long_line(42.0)),
+        ("90-panel-lirik-panjang-akhir", AROUND_TOP, on_long_line(47.0)),
+        ("90-mini-lirik-panjang", MINI, Setup { mini: Some(Mini::Card), over_browser: None, ..on_long_line(47.0) }),
         ("91-panel-panjang-lagu-baru", AROUND_TOP, on_top(playing(2), false)),
         ("92-panel-panjang-ditunjuk", AROUND_TOP, on_top(paused_long, false)),
         ("93-panel-kosong-kecil", AROUND_TOP, Setup { player: Snapshot::default(), ..on_top(playing(4), false) }),

@@ -25,6 +25,7 @@ use egui::{
 use crate::images::Images;
 use crate::playing::Clock;
 use crate::roll::Spring;
+use crate::ticker::Ticker;
 use crate::view::{Action, Content, Load, Slide, ViewState};
 use crate::widgets::{self, CoverShape};
 use crate::{gerak, mini, paint, parts, theme};
@@ -54,8 +55,10 @@ const FADE: f64 = 0.26;
 const NOT_YET: f64 = 0.36;
 /// Kekuatan pegas yang mengubah ukurannya.
 const PULL: f32 = 21.0;
-/// Sudut bawahnya.
-const ROUND: f32 = 18.0;
+/// Sudut sampulnya, di keadaan mana pun. Sudut panelnya sebesar ini ditambah
+/// jarak sampul dari tepinya, jadi kedua lengkungannya selalu sejajar, juga
+/// selama panelnya membesar dan mengecil.
+const COVER_ROUND: f32 = 8.0;
 
 /// Keadaan panelnya.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,7 +274,8 @@ impl Island {
         let fill = self.fill(ui, now, wanted);
         // Garis tipisnya berwarna aksen, supaya mudah ditemukan lagi.
         let grown = ((height - 5.0) / 20.0).clamp(0.0, 1.0);
-        let round = (height / 2.0).min(ROUND) as u8;
+        let pad = (height - side) / 2.0;
+        let round = (COVER_ROUND + pad).min(height / 2.0).round() as u8;
         let corners = CornerRadius { sw: round, se: round, ..CornerRadius::ZERO };
         // Tepi atasnya di luar jendela, jadi garis tepinya tidak terlihat.
         let body = shape.with_min_y(shape.top() - 3.0);
@@ -312,12 +316,13 @@ impl Island {
             child.multiply_opacity(opacity);
             child
         };
-        let cover = Rect::from_min_size(shape.min + Vec2::splat((height - side) / 2.0), Vec2::splat(side));
+        let cover = Rect::from_min_size(shape.min + Vec2::splat(pad), Vec2::splat(side));
         if side > 1.0 {
             let ui = child(ui, ((side - 6.0) / 14.0).clamp(0.0, 1.0));
+            let round = COVER_ROUND.min(side / 2.0);
             match song {
-                Some(_) => widgets::cover(&ui, images, cover, url, CoverShape::Square),
-                None => mini::disc(&ui, cover),
+                Some(_) => widgets::rounded_cover(&ui, images, cover, url, CoverShape::Square, round),
+                None => mini::disc(&ui, cover, round),
             }
         }
         if let Some(url) = url.filter(|_| !moving) {
@@ -333,7 +338,7 @@ impl Island {
         }
         if ![self.before, Some(self.look)].contains(&Some(Look::Lyric)) {
             // Baris terakhirnya tidak muncul lagi waktu liriknya kembali.
-            state.ticker = mini::Ticker::default();
+            state.ticker = Ticker::default();
         }
         let not_yet = self.since + NOT_YET - now;
         if not_yet > 0.0 {

@@ -44,6 +44,7 @@ mod soft;
 mod stage;
 pub mod store;
 pub mod theme;
+mod ticker;
 pub mod tray;
 pub mod vault;
 pub mod view;

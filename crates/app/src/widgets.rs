@@ -1120,13 +1120,17 @@ fn placeholder(painter: &Painter, rect: Rect, radius: f32, shape: CoverShape) {
 /// Menggambar sampul atau foto persegi di `rect`. Selama gambarnya belum ada,
 /// yang tampil bidang polos dengan ikon.
 pub fn cover(ui: &Ui, images: &mut Images, rect: Rect, url: Option<&str>, shape: CoverShape) {
+    rounded_cover(ui, images, rect, url, shape, radius_of(rect, shape));
+}
+
+/// Seperti [`cover`], dengan sudut sebesar `radius`.
+pub fn rounded_cover(ui: &Ui, images: &mut Images, rect: Rect, url: Option<&str>, shape: CoverShape, radius: f32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
     // Sampul diletakkan pas di piksel layar, dan gambarnya dibuat seukuran
     // itu, jadi tiap titik gambar jatuh tepat di satu piksel.
     let rect = rect.round_to_pixels(ui.pixels_per_point());
-    let radius = radius_of(rect, shape);
     let shown = url.and_then(|url| images.shown(url, rect.width().max(rect.height())));
     if shown.is_none_or(|shown| shown.opacity < 1.0) {
         placeholder(ui.painter(), rect, radius, shape);

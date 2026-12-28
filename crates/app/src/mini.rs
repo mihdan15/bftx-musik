@@ -8,23 +8,17 @@
 
 use std::time::Duration;
 
-use bftx_musik_core::lyrics::{Found, Line, Lyrics};
+use bftx_musik_core::lyrics::{Found, Lyrics};
 use bftx_musik_core::model::Song;
 use bftx_musik_core::player::Status;
-use egui::text::{LayoutJob, TextWrapping};
-use egui::{
-    Align, Color32, Id, Label, PointerButton, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
-    pos2, vec2,
-};
+use egui::{Align, Color32, Id, Label, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::images::Images;
 use crate::paint::{self, Side};
-use crate::sing::Singing;
-use crate::soft::{self, Placing, Soft, Strength};
 use crate::store::Settings;
 use crate::view::{self, Action, Content, Load, ViewState, WindowAction, clock};
 use crate::widgets::{self, ButtonLook, CoverShape, Icon};
-use crate::{gerak, parts, playing, theme};
+use crate::{parts, playing, theme};
 
 const WIDTH: f32 = 392.0;
 const COVER: f32 = 88.0;
@@ -34,10 +28,6 @@ const PAD: f32 = 16.0;
 /// Tinggi baris lirik dan baris posisi lagu.
 const LYRIC: f32 = 30.0;
 const TRACK: f32 = 40.0;
-/// Jarak antara dua gambar selama huruf liriknya menyala satu per satu. Untuk
-/// huruf sekecil ini kira-kira 30 kali sedetik sudah halus, dan mini player
-/// biasanya terbuka berjam-jam.
-const LIT_EVERY: Duration = Duration::from_millis(40);
 
 /// Ukuran jendela mini player. Lebih tinggi kalau baris liriknya tampil.
 pub fn size(settings: &Settings) -> Vec2 {
@@ -80,7 +70,7 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     let side = Rect::from_min_max(pos2(cover.right() + PAD, cover.top()), pos2(window.right() - PAD, cover.bottom()));
     corner(ui, side, actions);
     let Some(song) = song else {
-        disc(ui, cover);
+        disc(ui, cover, widgets::cover_radius(COVER));
         nothing(ui, side);
         return;
     };
@@ -144,8 +134,8 @@ pub(crate) fn second_line(content: &Content<'_>, song: &Song) -> (String, Color3
 }
 
 /// Gambar piringan di tempat sampul, selama belum ada lagu.
-pub(crate) fn disc(ui: &Ui, rect: Rect) {
-    ui.painter().rect_filled(rect, widgets::cover_radius(rect.width()), theme::surface());
+pub(crate) fn disc(ui: &Ui, rect: Rect, radius: f32) {
+    ui.painter().rect_filled(rect, radius, theme::surface());
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.34));
     widgets::paint_icon(ui.painter(), icon, Icon::Disc, theme::muted());
 }
@@ -205,116 +195,30 @@ pub(crate) fn lyric(
     row: Rect,
     actions: &mut Vec<Action>,
 ) {
-    let quiet = theme::strong().gamma_multiply(0.5);
-    let mut sung = None;
-    let (text, ink) = match content.lyrics {
+    let text = match content.lyrics {
         None => {
             actions.push(Action::NeedLyrics { song: song.clone(), length: content.player.duration });
-            ("Mencari lirik", quiet)
+            "Mencari lirik"
         }
-        Some(Load::Loading) => ("Mencari lirik", quiet),
+        Some(Load::Loading) => "Mencari lirik",
         Some(Load::Ready(Some(Found { lyrics: Lyrics::Synced(lines), .. }))) => {
             // Sebelum baris pertama dan di jeda tanpa vokal, barisnya kosong.
             let (current, position) = playing::sung(ui, state, content.player, song, lines);
-            sung = current.map(|index| (&lines[index], position));
-            (sung.map_or("", |(line, _)| line.text.as_str()), theme::strong())
+            let Some(line) = current.map(|index| &lines[index]) else {
+                return state.ticker.tell(ui, row, "", theme::strong());
+            };
+            let again = state.ticker.sing(ui, row, line, position);
+            if let Some(again) = again.filter(|_| content.player.status == Status::Playing) {
+                ui.ctx().request_repaint_after(again);
+            }
+            return;
         }
-        Some(Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, .. }))) => ("Lagu ini tanpa lirik", quiet),
-        Some(Load::Ready(Some(_))) => ("Lirik lagu ini tidak punya waktu", quiet),
-        Some(Load::Ready(None)) => ("Belum ada lirik untuk lagu ini", quiet),
-        Some(Load::Failed { .. }) => ("Lirik tidak bisa dimuat", quiet),
+        Some(Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, .. }))) => "Lagu ini tanpa lirik",
+        Some(Load::Ready(Some(_))) => "Lirik lagu ini tidak punya waktu",
+        Some(Load::Ready(None)) => "Belum ada lirik untuk lagu ini",
+        Some(Load::Failed { .. }) => "Lirik tidak bisa dimuat",
     };
-    if state.ticker.show(ui, row, text, ink, sung) && content.player.status == Status::Playing {
-        ui.ctx().request_repaint_after(LIT_EVERY);
-    }
-}
-
-/// Baris lirik di tengah mini player. Baris yang diganti naik sambil mengabur
-/// sampai hilang, lalu penggantinya naik dari bawah sambil menajam. Hurufnya
-/// menyala satu per satu mengikuti nyanyiannya.
-#[derive(Default)]
-pub(crate) struct Ticker {
-    said: Option<Said>,
-    before: Option<Said>,
-    /// Kapan barisnya terakhir berganti.
-    since: f64,
-}
-
-struct Said {
-    text: String,
-    ink: Color32,
-    soft: Option<Soft>,
-}
-
-impl Ticker {
-    /// Lama satu baris berganti, dan sejauh mana barisnya naik.
-    const TIME: f64 = 0.45;
-    const RISE: f32 = 12.0;
-    /// Bagian dari waktunya sampai baris lamanya hilang, dan kapan baris
-    /// barunya mulai muncul.
-    const GONE: f32 = 0.5;
-    const COMES: f32 = 0.3;
-
-    /// Menggambar `text` di `row`. `sung` barisnya dan posisi lagu, kalau
-    /// tulisannya memang baris lirik. Benar selama ada hurufnya yang belum
-    /// menyala.
-    fn show(&mut self, ui: &mut Ui, row: Rect, text: &str, ink: Color32, sung: Option<(&Line, Duration)>) -> bool {
-        if self.said.as_ref().is_none_or(|said| said.text != text) {
-            let next = Said { text: text.to_owned(), ink, soft: None };
-            self.before = self.said.replace(next);
-            self.since = gerak::now(ui);
-        }
-        let response = ui.interact(row, Id::unique(("mini", "lirik")), Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-
-        let past = gerak::linear(ui.ctx(), self.since, Ticker::TIME);
-        let left = past / Ticker::GONE;
-        if left >= 1.0 {
-            self.before = None;
-        }
-        if let Some(before) = &mut self.before {
-            before.paint(ui, row, -left * left * Ticker::RISE, left, 1.0 - left, None);
-        }
-        let came = gerak::ease_out((past - Ticker::COMES) / (1.0 - Ticker::COMES));
-        self.said.as_mut().is_some_and(|said| said.paint(ui, row, (1.0 - came) * Ticker::RISE, 1.0 - came, came, sung))
-    }
-}
-
-impl Said {
-    /// Menggambar barisnya `shift` di bawah tempatnya, dengan `blur` dari 0
-    /// sampai 1. Baris yang panjang dikecilkan sampai muat, lalu dipotong.
-    /// Benar selama ada hurufnya yang belum menyala.
-    fn paint(
-        &mut self,
-        ui: &Ui,
-        row: Rect,
-        shift: f32,
-        blur: f32,
-        opacity: f32,
-        sung: Option<(&Line, Duration)>,
-    ) -> bool {
-        const POINTS: f32 = 14.5;
-        const SMALLEST: f32 = 0.78;
-        let painter = ui.painter();
-        let mut job = LayoutJob::simple_singleline(self.text.clone(), theme::semibold(POINTS), self.ink);
-        job.wrap = TextWrapping::truncate_at_width(row.width() / SMALLEST);
-        let galley = painter.layout_job(job);
-        let singing = sung.and_then(|(line, at)| Singing::new(line, &galley, POINTS, at, crate::sing::Look::FULL));
-        if self.soft.is_none() && (blur > 0.0 || singing.is_some()) {
-            let atlas = ui.ctx().fonts(|fonts| fonts.image());
-            self.soft = Soft::new(ui.ctx(), &atlas, &galley, POINTS);
-        }
-        let scale = (row.width() / galley.size().x.max(1.0)).min(1.0);
-        let middle = row.center() + vec2(0.0, shift);
-        let place = Placing { origin: middle - galley.size() / 2.0, pivot: middle, scale };
-        let strength = Strength { ink: self.ink, opacity, edge: None, singing: singing.as_ref() };
-        // Tulisan gelap di tema terang tidak bercahaya.
-        if let Some(soft) = self.soft.as_ref().filter(|_| self.ink.r() > 128) {
-            soft.glow(painter, &galley, place, &strength);
-        }
-        soft::paint(painter, &galley, self.soft.as_ref(), blur * soft::MOST, place, &strength);
-        singing.is_some_and(|singing| !singing.is_done())
-    }
+    state.ticker.tell(ui, row, text, theme::strong().gamma_multiply(0.5));
 }
 
 /// Posisi lagu, dengan waktu berjalan dan panjangnya.

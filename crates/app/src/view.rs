@@ -37,6 +37,7 @@ use crate::roll::Roll;
 use crate::settings::{self, Dialog, Section};
 use crate::stage::Stage;
 use crate::store::{Library, LyricsSize, MiniLook, Settings};
+use crate::ticker::Ticker;
 use crate::widgets::{self, Bar, ButtonLook, CoverShape, Icon};
 use crate::{gerak, island, mini, own, pages, playing, profile, reorder, stage, theme};
 
@@ -490,7 +491,7 @@ pub struct ViewState {
     /// berganti memudar masuk.
     bar_song: Option<(String, f64)>,
     /// Baris lirik di mini player.
-    pub(crate) ticker: mini::Ticker,
+    pub(crate) ticker: Ticker,
     /// Panel atas, selama dipakai.
     pub(crate) island: Island,
     /// Layar lirik, kalau sedang terbuka.
@@ -532,7 +533,7 @@ impl Default for ViewState {
             page_shown: None,
             notice_shown: None,
             bar_song: None,
-            ticker: mini::Ticker::default(),
+            ticker: Ticker::default(),
             island: Island::default(),
             stage: None,
             beside_since: f64::NEG_INFINITY,
