@@ -346,6 +346,7 @@ impl Engine {
     /// [`offline::save`]. Menunggu jaringan beberapa detik.
     pub fn download(&self, video_id: &str, saving: &offline::Saving) -> Result<offline::Audio> {
         let resolved = self.resolve(video_id)?;
+        saving.answered();
         let playlist = resolved.hls_manifest.as_ref().map(|_| self.hls_audio_playlist(&resolved)).transpose()?;
         offline::download(&self.agent, &resolved, playlist.as_deref(), saving)
     }

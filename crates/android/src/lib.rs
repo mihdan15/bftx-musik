@@ -120,7 +120,7 @@ fn dispatch(method: &str, args: &str) -> Answer {
             let key = dto::key_from(&args).ok_or_else(|| failure("args", "kunci lagu tidak dikenal".to_owned()))?;
             let mine = Arc::new(Saving::default());
             saving().push((id.clone(), Arc::clone(&mine)));
-            let outcome = engine.download(&id, &mine).map_err(Trouble::from).and_then(|audio| {
+            let outcome = engine.download(&id, &mine).map_err(|err| mine.trouble(err)).and_then(|audio| {
                 offline::save(Path::new(&path), &key, &audio).map_err(|_| Trouble::Disk)?;
                 Ok(audio.contents.duration())
             });
@@ -257,7 +257,8 @@ fn error(err: Error) -> Value {
 /// lagi, `disk` berarti berkasnya tidak bisa ditulis.
 fn trouble(trouble: Trouble) -> Value {
     let (kind, message) = match trouble {
-        Trouble::Offline => ("network", "sambungannya putus"),
+        Trouble::Offline => ("network", "tidak ada internet"),
+        Trouble::Cut => ("cut", "sambungannya putus di tengah jalan"),
         Trouble::Refused => ("refused", "YouTube menolak"),
         Trouble::Never => ("unplayable", "lagunya tidak bisa diambil"),
         Trouble::Disk => ("disk", "berkasnya tidak bisa ditulis"),
@@ -338,9 +339,9 @@ mod tests {
         assert!(mine.is_stopped());
         saving().clear();
         assert_eq!(answer("offline_stop", "{}")["error"]["kind"], "args");
-        let kinds = [Trouble::Offline, Trouble::Refused, Trouble::Never, Trouble::Disk]
+        let kinds = [Trouble::Offline, Trouble::Cut, Trouble::Refused, Trouble::Never, Trouble::Disk]
             .map(|kind| trouble(kind)["kind"].clone());
-        assert_eq!(kinds, ["network", "refused", "unplayable", "disk"]);
+        assert_eq!(kinds, ["network", "cut", "refused", "unplayable", "disk"]);
     }
 
     #[test]

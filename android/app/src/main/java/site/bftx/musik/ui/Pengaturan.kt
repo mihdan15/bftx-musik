@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -216,10 +217,10 @@ val WIDE = 640.dp
 /**
  * Pengaturan di atas halaman yang sedang dibuka: lembar yang naik dari bawah di HP, dan dialog di
  * tengah di layar lebar. Tertutup dengan tombol kembali, tombol silang, atau ketukan di luarnya.
- * Tiap pengaturan langsung berlaku.
+ * Tiap pengaturan langsung berlaku. [covered] berarti ada dialog di atasnya, jadi pembaca layar melewatinya.
  */
 @Composable
-fun SettingsLayer(vm: AppVm) {
+fun SettingsLayer(vm: AppVm, covered: Boolean) {
     val now = vm.screen as? Screen.Settings
     val open = now != null
     // Bagian yang terakhir terbuka diingat, supaya lembarnya tidak berganti isi selagi menutup.
@@ -233,7 +234,7 @@ fun SettingsLayer(vm: AppVm) {
         finder.query = ""
         finder.marked = null
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
         val wide = maxWidth >= WIDE
         // Di dialog lebar daftarnya selalu terlihat, jadi tombol kembali langsung menutupnya.
         BackHandler(enabled = open && wide) { vm.closeSettings() }

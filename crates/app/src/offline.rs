@@ -36,8 +36,11 @@ const UNFINISHED: &str = "tmp";
 
 /// Jeda antar lagu yang disimpan, supaya permintaannya tidak beruntun.
 const BETWEEN: Duration = Duration::from_secs(2);
-/// Jeda sebelum lagu yang gagal dicoba lagi, berlipat dua tiap kali gagal
-/// sampai [`LONGEST`].
+/// Jeda sebelum mencoba lagi selama tidak ada internet, supaya lagunya cepat
+/// tersimpan begitu internetnya kembali.
+const UNREACHED: Duration = Duration::from_secs(10);
+/// Jeda sebelum lagu yang putus di tengah jalan atau ditolak dicoba lagi,
+/// berlipat dua tiap kali gagal sampai [`LONGEST`].
 const RETRY: Duration = Duration::from_secs(30);
 const LONGEST: Duration = Duration::from_secs(5 * 60);
 /// Lagu yang ditolak YouTube sebanyak ini tidak dicoba lagi.
@@ -191,7 +194,7 @@ impl Turns {
         self.running.take()?;
         let verdict = match outcome {
             Ok(()) => Verdict::Kept,
-            Err(Trouble::Offline) => Verdict::Again,
+            Err(Trouble::Offline | Trouble::Cut) => Verdict::Again,
             Err(Trouble::Refused) if self.refusals + 1 < REFUSALS => {
                 self.refusals += 1;
                 Verdict::Again
@@ -199,7 +202,9 @@ impl Turns {
             Err(Trouble::Refused | Trouble::Never) => Verdict::Dropped,
             Err(Trouble::Disk) => Verdict::NoRoom,
         };
-        if verdict == Verdict::Again {
+        if outcome == Err(Trouble::Offline) {
+            self.due = now + UNREACHED;
+        } else if verdict == Verdict::Again {
             self.due = now + (RETRY * 2u32.pow(self.failures.min(8))).min(LONGEST);
             self.failures += 1;
         } else {
@@ -287,7 +292,8 @@ impl Files {
         let audio = thread::scope(|scope| {
             scope.spawn(|| covers.iter().for_each(|url| self.keep_cover(engine, url)));
             engine.download(&song.video_id, saving)
-        })?;
+        })
+        .map_err(|err| saving.trouble(err))?;
         self.put(&song.video_id, &audio)?;
         // Tanpa lirik pun lagunya sudah bisa didengar.
         let length = Some(audio.contents.duration()).filter(|length| !length.is_zero());
@@ -437,9 +443,11 @@ mod tests {
             let verdict = turns.ended(number, Err(trouble), now).unwrap();
             (verdict, turns.wait(now).unwrap().as_secs())
         };
-        // Tanpa internet, lagunya menunggu terus.
-        let waits: Vec<_> = (0..6).map(|_| fail(Trouble::Offline)).collect();
+        let waits: Vec<_> = (0..6).map(|_| fail(Trouble::Cut)).collect();
         assert_eq!(waits, [30, 60, 120, 240, 300, 300].map(|seconds| (Verdict::Again, seconds)));
+        // Tanpa internet lagunya menunggu terus, dan jedanya tetap pendek.
+        assert_eq!([(); 4].map(|()| fail(Trouble::Offline)), [(Verdict::Again, 10); 4]);
+        assert_eq!(fail(Trouble::Cut), (Verdict::Again, 300));
         assert_eq!(fail(Trouble::Never), (Verdict::Dropped, 2));
         // Yang ditolak YouTube dicoba tiga kali.
         let refused = [(); 4].map(|()| fail(Trouble::Refused));

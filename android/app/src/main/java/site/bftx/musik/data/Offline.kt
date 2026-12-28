@@ -143,7 +143,11 @@ class Offline(private val folder: File, private val picture: (String) -> ByteArr
                 _list.value = _list.value.copy(saving = song.id)
                 val trouble = save(song)
                 _list.value = _list.value.copy(saving = null)
-                if (trouble == NETWORK || (trouble == REFUSED && ++refusals < REFUSALS)) {
+                if (trouble == NETWORK) {
+                    delay(UNREACHED_MS)
+                    continue
+                }
+                if (trouble == CUT || (trouble == REFUSED && ++refusals < REFUSALS)) {
                     delay((RETRY_MS shl failures.coerceAtMost(8)).coerceAtMost(LONGEST_MS))
                     failures++
                     continue
@@ -289,13 +293,17 @@ class Offline(private val folder: File, private val picture: (String) -> ByteArr
 
         /** Jenis galat mesin yang bisa dicoba lagi, dan yang berarti berkasnya tidak bisa ditulis. */
         private const val NETWORK = "network"
+        private const val CUT = "cut"
         private const val REFUSED = "refused"
         private const val DISK = "disk"
 
         /** Jeda antar lagu yang disimpan, supaya permintaannya tidak beruntun. */
         private const val BETWEEN_MS = 2_000L
 
-        /** Jeda sebelum lagu yang gagal dicoba lagi, berlipat dua tiap kali gagal sampai [LONGEST_MS]. */
+        /** Jeda sebelum mencoba lagi selama tidak ada internet, supaya lagunya cepat tersimpan begitu internetnya kembali. */
+        private const val UNREACHED_MS = 10_000L
+
+        /** Jeda sebelum lagu yang putus di tengah jalan atau ditolak dicoba lagi, berlipat dua sampai [LONGEST_MS]. */
         private const val RETRY_MS = 30_000L
         private const val LONGEST_MS = 5 * 60_000L
 

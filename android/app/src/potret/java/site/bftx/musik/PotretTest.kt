@@ -695,6 +695,10 @@ class PotretTest {
         shot("tentang")
         put("news", told)
         shot("dari Tentang")
+        val readable = { nodes().any { "Tutup pengaturan" in names(it) } }
+        check(!readable()) { "pembaca layar masih membaca halaman di belakang dialognya" }
+        pressBack()
+        check(vm.news == null && readable()) { "tombol kembali menutup dialognya saja" }
     }
 
     private fun offlineSempit() {

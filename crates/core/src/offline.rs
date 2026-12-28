@@ -100,6 +100,8 @@ pub struct Saving {
     done: AtomicU32,
     total: AtomicU32,
     stopped: AtomicBool,
+    /// YouTube sudah menjawab untuk lagu ini.
+    answered: AtomicBool,
 }
 
 impl Saving {
@@ -118,6 +120,21 @@ impl Saving {
         self.stopped.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn answered(&self) {
+        self.answered.store(true, Ordering::Relaxed);
+    }
+
+    /// Kenapa penyimpanan ini gagal dengan `err`.
+    pub fn trouble(&self, err: Error) -> Trouble {
+        match err {
+            Error::Network(_) | Error::Io(_) if self.answered.load(Ordering::Relaxed) => Trouble::Cut,
+            Error::Network(_) | Error::Io(_) => Trouble::Offline,
+            Error::Status { .. } => Trouble::Refused,
+            Error::Unplayable { status, .. } if status == "LOGIN_REQUIRED" => Trouble::Refused,
+            _ => Trouble::Never,
+        }
+    }
+
     fn step(&self, done: usize, total: usize) -> Result<()> {
         self.total.store(total as u32, Ordering::Relaxed);
         self.done.store(done as u32, Ordering::Relaxed);
@@ -131,26 +148,18 @@ impl Saving {
 /// Kenapa sebuah lagu tidak tersimpan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trouble {
-    /// Sambungannya putus. Bisa dicoba lagi nanti.
+    /// Belum ada jawaban dari YouTube, biasanya karena tidak ada internet.
+    /// Mencobanya lagi tidak memakai kuota.
     Offline,
+    /// Sambungannya putus selagi lagunya diambil. Percobaan berikutnya mulai
+    /// dari awal lagi.
+    Cut,
     /// YouTube menolak, mungkin hanya sementara.
     Refused,
     /// Lagunya tidak bisa diambil.
     Never,
     /// Berkasnya tidak bisa ditulis.
     Disk,
-}
-
-impl From<Error> for Trouble {
-    /// Kenapa lagunya gagal diambil.
-    fn from(err: Error) -> Trouble {
-        match err {
-            Error::Network(_) | Error::Io(_) => Trouble::Offline,
-            Error::Status { .. } => Trouble::Refused,
-            Error::Unplayable { status, .. } if status == "LOGIN_REQUIRED" => Trouble::Refused,
-            _ => Trouble::Never,
-        }
-    }
 }
 
 /// Kunci baru yang acak.
@@ -593,9 +602,13 @@ mod tests {
             (unplayable("UNPLAYABLE"), Trouble::Never),
             (Error::NoAudioFormat, Trouble::Never),
         ];
+        let saving = Saving::default();
         for (err, trouble) in expected {
-            assert_eq!(Trouble::from(err), trouble);
+            assert_eq!(saving.trouble(err), trouble);
         }
+        saving.answered();
+        assert_eq!(saving.trouble(Error::Network("putus".to_owned())), Trouble::Cut);
+        assert_eq!(saving.trouble(Error::Status { code: 403, what: "segmen audio" }), Trouble::Refused);
     }
 
     #[test]

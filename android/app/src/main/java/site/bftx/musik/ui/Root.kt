@@ -189,7 +189,7 @@ fun AppRoot(vm: AppVm) {
                 }
             }
         }
-        SettingsLayer(vm)
+        SettingsLayer(vm, covered = asking)
         PlaylistLayer(vm)
         NewsLayer(vm)
 

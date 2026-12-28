@@ -394,17 +394,25 @@ class PutarTest {
                 else -> """{"ok": null}"""
             }
         }
-        // Tanpa internet, lagunya menunggu makin lama, dan lagu lain yang diminta mencobanya lagi.
+        // Tanpa internet, lagunya dicoba lagi tiap 10 detik.
         offline.ask(song("a", 8))
         until("dicoba", ms = 1_000) { tried.size == 1 && offline.list.value.saving == null }
+        for (count in 2..4) {
+            run(8_000)
+            assertEquals(count - 1, tried.size)
+            until("dicoba lagi", ms = 4_000) { tried.size == count && offline.list.value.saving == null }
+        }
+        // Yang putus di tengah jalan menunggu makin lama, dan lagu lain yang diminta mencobanya lagi.
+        trouble = "cut"
+        until("putus di tengah", ms = 12_000) { tried.size == 5 && offline.list.value.saving == null }
         run(28_000)
-        assertEquals(1, tried.size)
-        until("dicoba lagi", ms = 4_000) { tried.size == 2 && offline.list.value.saving == null }
+        assertEquals(5, tried.size)
+        until("dicoba lagi", ms = 4_000) { tried.size == 6 && offline.list.value.saving == null }
         run(40_000)
-        assertEquals(2, tried.size)
+        assertEquals(6, tried.size)
         offline.ask(song("b", 8))
-        until("langsung dicoba", ms = 1_000) { tried.size == 3 && offline.list.value.saving == null }
-        assertEquals(listOf("a", "a", "a"), tried)
+        until("langsung dicoba", ms = 1_000) { tried.size == 7 && offline.list.value.saving == null }
+        assertEquals(List(7) { "a" }, tried)
         assertTrue(notes.isEmpty())
 
         // Dibatalkan selagi diambil: gilirannya pindah ke lagu berikutnya.
