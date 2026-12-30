@@ -1,5 +1,5 @@
-//! Membaca jawaban `browse` YouTube Music: rak beranda dan halaman album,
-//! playlist, dan penyanyi.
+//! Membaca jawaban `browse` YouTube Music: rak beranda, yang terkait dengan
+//! sebuah lagu, dan halaman album, playlist, dan penyanyi.
 
 use std::collections::HashSet;
 
@@ -34,6 +34,26 @@ const THUMBNAILS: &str = "/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails
 pub fn parse_feed(answer: &Value) -> Vec<Shelf> {
     let sections = section_list(answer).map(|list| array_at(list, "/contents")).unwrap_or(&[]);
     sections.iter().filter_map(parse_shelf).collect()
+}
+
+/// Rak-rak halaman Terkait lagu `video_id`. Keterangan penyanyinya dilewati.
+///
+/// Playlist ditaruh paling belakang, karena untuk banyak lagu isinya playlist
+/// pribadi yang jarang didengar orang lain.
+pub fn parse_related(answer: &Value, video_id: &str) -> Vec<Shelf> {
+    let sections = array_at(answer, "/contents/sectionListRenderer/contents");
+    let mut shelves: Vec<Shelf> = sections.iter().filter_map(parse_shelf).collect();
+    for shelf in &mut shelves {
+        shelf.cards.retain(|card| !matches!(card, Card::Song(song) if song.video_id == video_id));
+    }
+    shelves.retain(|shelf| !shelf.cards.is_empty());
+    shelves.sort_by_key(|shelf| is_all(shelf, |target| matches!(target, Target::Playlist(_))));
+    shelves
+}
+
+/// Semua kartu di rak ini membuka halaman yang `wanted`.
+fn is_all(shelf: &Shelf, wanted: fn(&Target) -> bool) -> bool {
+    shelf.cards.iter().all(|card| matches!(card, Card::Link(link) if wanted(&link.target)))
 }
 
 /// Tombol suasana dan jenis musik dari halaman jelajah, dalam urutan dari
@@ -127,9 +147,6 @@ pub(super) fn songs_shelf(page: Page, title: &str) -> Option<Shelf> {
 /// Penyanyi teratas dan playlist tangga lagu dari halaman tangga lagu sebuah
 /// negara, dengan nama negaranya di judul raknya.
 pub(super) fn country_shelves(charts: Vec<Shelf>, country: &str) -> Vec<Shelf> {
-    let is_all = |shelf: &Shelf, wanted: fn(&Target) -> bool| {
-        shelf.cards.iter().all(|card| matches!(card, Card::Link(link) if wanted(&link.target)))
-    };
     let (mut artists, mut playlists) = (None, None);
     for shelf in charts {
         if is_all(&shelf, |target| matches!(target, Target::Artist(_))) {
@@ -454,6 +471,42 @@ mod tests {
         assert_eq!(first.title, "Jam Galau");
         assert_eq!(first.subtitle, "Tiara Andini, Mahalini, Fabio Asher, Raisa");
         assert!(first.thumbnail.as_deref().unwrap().ends_with("=w544-h544-l90-rj"));
+    }
+
+    #[test]
+    fn reads_real_related_page() {
+        let answer = real(include_str!("../../tests/data/related.json"));
+        let shelves = parse_related(&answer, "aaaaaaaaaa1");
+        // Keterangan penyanyinya bukan rak, dan playlistnya paling belakang.
+        let expected = [
+            "Kamu mungkin juga suka",
+            "Penampilan lainnya",
+            "Artis serupa",
+            "Tate McRae",
+            "Playlist yang direkomendasikan",
+        ];
+        assert_eq!(titles(&shelves), expected);
+        assert!(shelves.iter().all(|shelf| shelf.cards.len() == 3));
+
+        let first = song(&shelves[0].cards[0]);
+        assert_eq!((first.video_id.as_str(), first.title.as_str()), ("YMyx3tfgeks", "i don't need ur love"));
+        assert_eq!(first.artist_line(), "Rumelis, Minzie, Hotel Red");
+        assert_eq!(first.album.as_ref().map(|album| album.name.as_str()), Some("i don't need ur love"));
+        assert!(first.thumbnail.is_some());
+        // Penampilan lain berupa video, jadi keterangannya jumlah ditonton.
+        let live = song(&shelves[1].cards[0]);
+        assert_eq!((live.artist_line(), live.album.as_ref()), ("Tate McRae".to_owned(), None));
+
+        let artist = link(&shelves[2].cards[0]);
+        assert!(matches!(artist.target, Target::Artist(_)));
+        assert_eq!((artist.title.as_str(), artist.subtitle.as_str()), ("Madison Beer", "4,16\u{a0}jt subscriber"));
+        assert!(matches!(link(&shelves[3].cards[0]).target, Target::Album(_)));
+        assert!(matches!(link(&shelves[4].cards[0]).target, Target::Playlist(_)));
+
+        // Lagunya sendiri tidak ikut.
+        let without_first = parse_related(&answer, "YMyx3tfgeks");
+        assert_eq!((without_first.len(), without_first[0].cards.len()), (5, 2));
+        assert!(parse_related(&json!({}), "aaaaaaaaaa1").is_empty());
     }
 
     #[test]

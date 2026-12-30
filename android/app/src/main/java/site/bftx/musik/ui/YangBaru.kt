@@ -69,6 +69,7 @@ private fun ChangeRow(change: Change) {
                 "offline" -> Ikon.Offline
                 "lyrics" -> Ikon.Lirik
                 "queue" -> Ikon.Antrean
+                "related" -> Ikon.Radio
                 else -> Ikon.Nada
             }
             Icon(icon, contentDescription = null, tint = Warna.AksenTeks, modifier = Modifier.size(22.dp))

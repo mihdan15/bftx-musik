@@ -56,6 +56,9 @@ object Repo {
     /** Suasana, rilis baru, dan tangga lagu dari halaman jelajah YouTube Music. */
     suspend fun explore(): Explore = io { Json.explore(obj(engineCall("explore"))) }
 
+    /** Rak yang terkait dengan lagu [id]: lagu yang mirip, lalu penyanyi, album, dan playlistnya. */
+    suspend fun related(id: String): List<Shelf> = io { Json.shelves(array(engineCall("related", JSONObject().put("id", id)))) }
+
     /** Rak-rak satu suasana atau jenis musik. */
     suspend fun mood(mood: Mood): List<Shelf> = io { Json.shelves(array(engineCall("mood", Json.moodJson(mood)))) }
 

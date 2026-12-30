@@ -97,6 +97,15 @@ object Contoh {
         Shelf("Playlist pilihan", playlists.map { Card.OfLink(it) }),
     )
 
+    /** Halaman Terkait, dengan susunan yang sama seperti dari YouTube Music: lagunya tanpa durasi. */
+    val related = listOf(
+        Shelf("Kamu mungkin juga suka", listOf(5, 6, 1, 0, 8, 7, 9, 2).map { Card.OfSong(songs[it].copy(duration = null)) }),
+        Shelf("Penampilan lainnya", listOf(3, 0).map { Card.OfSong(video(it)) }),
+        Shelf("Artis serupa", artists.map { Card.OfLink(it) }),
+        Shelf("Rana", albums.drop(1).take(3).map { Card.OfLink(it) }),
+        Shelf("Playlist yang direkomendasikan", playlists.map { Card.OfLink(it) }),
+    )
+
     val albumPage = Page(
         Kind.ALBUM, "MPREb_1", "Rumah Kayu", "Album \u2022 Senja Kala \u2022 2021 \u2022 8 lagu, 31 menit", cover("album1"),
         songs.take(8), emptyList(),

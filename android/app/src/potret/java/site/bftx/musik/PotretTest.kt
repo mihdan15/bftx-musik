@@ -148,6 +148,9 @@ class PotretTest {
         Scene("29-yang-baru") { yangBaru() },
         Scene("30-yang-baru-sempit", "w320dp-h568dp-xhdpi", 0.6f, font = 1.3f) { yangBaru() },
         Scene("31-situs", scale = 1f) { situs() },
+        Scene("32-terkait") { terkait() },
+        Scene("33-terkait-sempit", "w320dp-h568dp-xhdpi", 0.6f, font = 1.3f) { terkait() },
+        Scene("34-terkait-mendatar", "w860dp-h400dp-xhdpi", 0.45f) { terkait() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -448,10 +451,40 @@ class PotretTest {
     private fun chosen(): String = nodes().first {
         it.config.getOrNull(SemanticsProperties.Role) == Role.Tab &&
             it.config.getOrNull(SemanticsProperties.Selected) == true &&
-            names(it).any { name -> name in listOf("Lagu", "Lirik", "Antrean") }
+            names(it).any { name -> name in listOf("Lagu", "Lirik", "Antrean", "Terkait") }
     }.let { names(it).first() }
 
-    /** Sampul, lirik, dan antrean digeser dengan sentuhan sungguhan. */
+    /** Daftar yang terkait dengan lagunya, digulung sampai habis, lalu tanpa internet. */
+    private fun terkait() {
+        openPlaying()
+        vm.related[song.id] = Load.Ready(Contoh.related)
+        press("Terkait")
+        val page = controller.get().window.decorView
+        // Di layar mendatar daftarnya hanya di separuh kirinya.
+        val along = page.width * if (page.width > page.height) 0.2f else 0.4f
+        fun up(times: Int) = repeat(times) {
+            val finger = Finger(along, page.height * 0.36f)
+            finger.send(MotionEvent.ACTION_DOWN)
+            finger.by(-page.height * 0.3f)
+            finger.send(MotionEvent.ACTION_UP)
+            settle(500)
+        }
+        // Judul bagian pertama ada di samping tombol tutup, dan diganti judul bagian yang tergulung ke sana.
+        val shown = { title: String -> nodes().any { title in names(it) } }
+        check(shown("Kamu mungkin juga suka")) { "judul bagian pertama tidak ada" }
+        shot("terkait")
+        up(2)
+        shot("digulung")
+        up(10)
+        check(!shown("Kamu mungkin juga suka")) { "judul bagian pertama masih di atas" }
+        shot("paling bawah")
+        settings { it.copy(theme = "terang", blurredBackdrop = false) }
+        shot("tema terang")
+        vm.related[song.id] = Load.Failed(true, "")
+        shot("tanpa internet")
+    }
+
+    /** Sampul, lirik, antrean, dan yang terkait digeser dengan sentuhan sungguhan. */
     private fun halamanDigeser() {
         openPlaying()
         val page = controller.get().window.decorView
@@ -479,9 +512,13 @@ class PotretTest {
         swipe(0.7f, -0.3f, steps = 3)
         check(chosen() == "Antrean") { "disapu cepat: ${chosen()}" }
         shot("antrean")
+        vm.related[song.id] = Load.Ready(Contoh.related)
+        swipe(0.7f, -0.3f, steps = 3)
+        check(chosen() == "Terkait") { "disapu ke halaman terakhir: ${chosen()}" }
         // Di halaman terakhir tidak ada lagi yang bisa digeser.
         swipe(0.7f, -0.3f, steps = 3)
-        check(chosen() == "Antrean") { "lewat halaman terakhir: ${chosen()}" }
+        check(chosen() == "Terkait") { "lewat halaman terakhir: ${chosen()}" }
+        swipe(0.3f, 0.5f)
         swipe(0.3f, 0.5f)
         check(chosen() == "Lirik") { "digeser balik: ${chosen()}" }
         // Halamannya tetap sama sesudah layarnya diputar dan sesudah latarnya berganti.

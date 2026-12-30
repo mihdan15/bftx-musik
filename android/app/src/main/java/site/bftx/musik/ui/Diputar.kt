@@ -36,7 +36,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,8 +69,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
@@ -95,12 +97,14 @@ const val NOTHING_PLAYING = "Belum ada lagu yang diputar. Pilih lagu dari Berand
 /** Halaman Sedang diputar memakai sampul lagunya yang dikaburkan sebagai latar. */
 fun overCover(settings: Settings, play: PlayState): Boolean = settings.blurredBackdrop && play.song?.thumb != null
 
-/** Halaman yang bisa digeser di Sedang diputar, dan nomor halaman Lirik. */
-private val PAGES = listOf("Lagu", "Lirik", "Antrean")
+/** Halaman yang bisa digeser di Sedang diputar, dan nomor halamannya. */
+private val PAGES = listOf("Lagu", "Lirik", "Antrean", "Terkait")
 private const val LYRICS = 1
+private const val QUEUE = 2
+private const val RELATED = 3
 
 /** Baris paling atas tiap halamannya, dan tempat tombol tutup di kirinya. */
-private val TOP_ROW = 48.dp
+internal val TOP_ROW = 48.dp
 internal val CLOSE_SPACE = 56.dp
 
 /** Selama ini sesudah tombol acak ditekan, urutan antreannya masih bisa berganti sekali lagi. */
@@ -112,7 +116,7 @@ private val BESIDE_TITLE = Modifier.width(42.dp)
 /** Di layar mendatar mulai selebar ini, tombol pemutarnya di samping halamannya. */
 private val SIDE_BY_SIDE = 600.dp
 
-/** Halaman Sedang diputar: sampul besar, lirik, atau antrean, dan tombol pemutar di bawahnya. */
+/** Halaman Sedang diputar: sampul besar, lirik, antrean, atau yang terkait, dan tombol pemutar di bawahnya. */
 @Composable
 fun NowPlaying(vm: AppVm, play: PlayState, error: String?, actions: Actions) {
     val settings by vm.store.settings.collectAsStateWithLifecycle()
@@ -198,7 +202,7 @@ private fun LargeLyrics(vm: AppVm, play: PlayState, song: Song, error: String?, 
 }
 
 /**
- * Sampul, lirik, dan antrean sebagai halaman yang bisa digeser ke samping. Tombol pemutar dan pilihan
+ * Sampul, lirik, antrean, dan yang terkait sebagai halaman yang bisa digeser ke samping. Tombol pemutar dan pilihan
  * halamannya ada di bawah, dekat ibu jari, atau di sampingnya kalau layarnya mendatar.
  */
 @Composable
@@ -215,7 +219,8 @@ private fun Pages(
         HorizontalPager(pager, modifier) { page ->
             when (page) {
                 LYRICS -> LyricsView(vm, song, play, large = false, onResize = onEnlarge)
-                2 -> QueueView(vm, play, actions)
+                QUEUE -> QueueView(vm, play, actions)
+                RELATED -> RelatedView(vm, song, actions)
                 else -> LargeCover(song)
             }
         }
@@ -257,45 +262,59 @@ private fun PageChoice(pager: PagerState) {
     val scope = rememberCoroutineScope()
     val (strong, muted) = Warna.Kuat to Warna.Redup
     val (back, mark) = strong.copy(alpha = 0.08f) to strong.copy(alpha = 0.17f)
-    val label = gaya(14.sp, FontWeight.SemiBold)
     // Dibaca waktu menggambar saja, jadi menggeser halaman tidak menyusun ulang barisnya.
     val place = { pager.currentPage + pager.currentPageOffsetFraction }
-    Row(
-        Modifier
-            .padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
-            .fillMaxWidth()
-            .height(44.dp)
-            .clip(RoundedCornerShape(50))
-            .background(back)
-            .drawBehind {
-                val wide = size.width / PAGES.size
-                val edge = 4.dp.toPx()
-                val shape = Size(wide - 2 * edge, size.height - 2 * edge)
-                drawRoundRect(mark, Offset(place() * wide + edge, edge), shape, CornerRadius(shape.height / 2))
+    BoxWithConstraints(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp).fillMaxWidth().height(44.dp)) {
+        val label = fitting(gaya(14.sp, FontWeight.SemiBold), PAGES, maxWidth / PAGES.size - 20.dp)
+        Row(
+            Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(50))
+                .background(back)
+                .drawBehind {
+                    val wide = size.width / PAGES.size
+                    val edge = 4.dp.toPx()
+                    val shape = Size(wide - 2 * edge, size.height - 2 * edge)
+                    drawRoundRect(mark, Offset(place() * wide + edge, edge), shape, CornerRadius(shape.height / 2))
+                }
+                .selectableGroup(),
+        ) {
+            PAGES.forEachIndexed { index, name ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(50))
+                        .selectable(selected = index == pager.currentPage, role = Role.Tab) {
+                            scope.launch { pager.animateScrollToPage(index) }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        name,
+                        style = label,
+                        maxLines = 1,
+                        color = { lerp(strong, muted, abs(index - place()).coerceAtMost(1f)) },
+                    )
+                }
             }
-            .selectableGroup(),
-    ) {
-        PAGES.forEachIndexed { index, name ->
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(50))
-                    .selectable(selected = index == pager.currentPage, role = Role.Tab) {
-                        scope.launch { pager.animateScrollToPage(index) }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                BasicText(
-                    name,
-                    Modifier.padding(horizontal = 8.dp),
-                    style = label,
-                    maxLines = 1,
-                    color = { lerp(strong, muted, abs(index - place()).coerceAtMost(1f)) },
-                    // Huruf HP yang diperbesar tetap muat di bagiannya.
-                    autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 14.sp),
-                )
-            }
+        }
+    }
+}
+
+/**
+ * [style] dengan huruf yang dikecilkan sampai yang terpanjang dari [names] muat selebar [room], supaya semuanya
+ * sama besar, juga di layar kecil dan dengan huruf HP yang diperbesar.
+ */
+@Composable
+private fun fitting(style: TextStyle, names: List<String>, room: Dp): TextStyle {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    return remember(style, names, room, density) {
+        val widest = names.maxOf { measurer.measure(it, style, maxLines = 1).size.width }
+        with(density) {
+            val shrink = room.toPx() / widest
+            if (shrink < 1f) style.copy(fontSize = (style.fontSize.toPx() * shrink).toSp()) else style
         }
     }
 }

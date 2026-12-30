@@ -121,6 +121,14 @@ pub struct Shelf {
     pub cards: Vec<Card>,
 }
 
+impl Shelf {
+    /// Lagu-lagu di rak ini, kalau isinya hanya lagu.
+    pub fn songs(&self) -> Option<Vec<&Song>> {
+        let cards = self.cards.iter();
+        cards.map(|card| if let Card::Song(song) = card { Some(song) } else { None }).collect()
+    }
+}
+
 /// Musik yang didahulukan di beranda selama belum ada akun.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HomeMusic {

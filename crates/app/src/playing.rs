@@ -1,4 +1,5 @@
-//! Halaman Sedang diputar: sampul besar, lirik, dan antrean.
+//! Halaman Sedang diputar: sampul besar, lirik, antrean, dan yang terkait
+//! dengan lagunya.
 //!
 //! Di bawah tiap baris lirik bisa tampil bacaan Latin dan terjemahannya.
 //! Keduanya diminta saat pertama kali perlu ditampilkan. Kalau gagal,
@@ -7,7 +8,7 @@
 use std::time::Duration;
 
 use bftx_musik_core::lyrics::{Found, Line, Lyrics};
-use bftx_musik_core::model::{Song, Target};
+use bftx_musik_core::model::{Shelf, Song, Target};
 use bftx_musik_core::player::{Snapshot, Status};
 use bftx_musik_core::translate::{self, Translation};
 use egui::text::{LayoutJob, TextFormat};
@@ -17,7 +18,7 @@ use egui::{
 };
 
 use crate::paint::{self, Side};
-use crate::parts::{self, Cx, Lead, Place};
+use crate::parts::{self, CardRef, Cx, Fit, Place, Row};
 use crate::roll::{INSET, Lane, Roll};
 use crate::view::{Action, Content, Load, Route, Setting, ViewState};
 use crate::widgets::{self, ButtonLook, ChipState, ChoiceLook, CoverShape, Icon, PillLook};
@@ -30,17 +31,33 @@ pub(crate) const SEARCHING: &str = "Mencari lirik";
 pub(crate) const NO_LYRICS: &str = "LRCLIB dan YouTube Music belum punya lirik lagu ini.";
 pub(crate) const INSTRUMENTAL: &str = "Lagu ini instrumental, tanpa lirik.";
 pub(crate) const UNTIMED: &str = "Lirik ini tanpa waktu, jadi tidak mengikuti lagu.";
+const FINDING_RELATED: &str = "Mencari lagu terkait";
+const NO_RELATED: &str = "YouTube Music belum punya lagu terkait untuk lagu ini.";
+const RELATED_FAILED: &str = "Lagu terkait tidak bisa dimuat.";
 
-/// Yang tampil di samping sampul besar.
+/// Yang tampil di samping sampul besar, seurut tabnya.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Beside {
     #[default]
     Lyrics,
     Queue,
+    Related,
+}
+
+impl Beside {
+    const ALL: [Beside; 3] = [Beside::Lyrics, Beside::Queue, Beside::Related];
+
+    fn label(self) -> &'static str {
+        match self {
+            Beside::Lyrics => "Lirik",
+            Beside::Queue => "Antrean",
+            Beside::Related => "Terkait",
+        }
+    }
 }
 
 /// Lagu yang sedang diputar: sampul besar di atas latar warna sampulnya, dan
-/// di sampingnya liriknya atau antreannya.
+/// di sampingnya liriknya, antreannya, atau yang terkait dengannya.
 pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>) {
     let Some(song) = cx.playing().cloned() else {
         return parts::notice(ui, NOTHING_PLAYING, None, false);
@@ -100,7 +117,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         }
     }
 
-    // Lirik atau antrean di panel tembus pandang.
+    // Isi tabnya di panel tembus pandang.
     let panel = if wide {
         Rect::from_min_max(pos2(cover.right() + 36.0, inner.top()), inner.max)
     } else {
@@ -114,11 +131,12 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
     let inside = panel.shrink2(vec2(14.0, 12.0));
     let row = Rect::from_min_size(inside.min, vec2(inside.width(), 38.0));
     // Pilihannya di tengah panel, sama jauhnya dari kedua tepinya.
-    let tabs = Rect::from_center_size(row.center(), vec2((row.width() - 80.0).min(240.0), 36.0));
-    let selected = usize::from(state.beside == Beside::Queue);
+    let tabs = Rect::from_center_size(row.center(), vec2((row.width() - 80.0).min(330.0), 36.0));
+    let selected = state.beside as usize;
     let id = Id::unique("samping-sampul");
-    if let Some(index) = widgets::choices(ui, tabs, id, ChoiceLook::Tabs, &["Lirik", "Antrean"], selected) {
-        state.beside = if index == 0 { Beside::Lyrics } else { Beside::Queue };
+    if let Some(index) = widgets::choices(ui, tabs, id, ChoiceLook::Tabs, &Beside::ALL.map(Beside::label), selected) {
+        state.beside = Beside::ALL[index];
+        state.beside_from_right = index > selected;
         state.beside_since = ui.input(|input| input.time);
     }
     if state.beside == Beside::Lyrics {
@@ -132,7 +150,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
     // Isi tab yang baru dipilih memudar masuk dari sisi tabnya.
     let shown = gerak::progress(ui.ctx(), state.beside_since, gerak::PAGE);
     let body = inside.with_min_y(row.bottom() + 10.0);
-    let side = if state.beside == Beside::Queue { 28.0 } else { -28.0 };
+    let side = if state.beside_from_right { 28.0 } else { -28.0 };
     let moved = body.translate(vec2((1.0 - shown) * side, 0.0));
     let builder = UiBuilder::new().max_rect(moved).layout(Layout::top_down(Align::Min));
     let mut body_ui = ui.new_child(builder.ui_stack_info(theme::on_fill(fill)));
@@ -142,13 +160,80 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
     }
     body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
     body_ui.set_opacity(shown);
+    if state.beside != Beside::Lyrics {
+        state.roll = Roll::default();
+    }
     match state.beside {
         Beside::Lyrics => lyrics_view(&mut body_ui, state, cx, &song, content),
-        Beside::Queue => {
-            state.roll = Roll::default();
-            queue_view(&mut body_ui, state, cx, &song, content.queue);
-        }
+        Beside::Queue => queue_view(&mut body_ui, state, cx, &song, content.queue),
+        Beside::Related => related_view(&mut body_ui, cx, &song, content.related),
     }
+}
+
+/// Yang terkait dengan `song`: lagu-lagunya sebagai daftar, dan penyanyi,
+/// album, dan playlistnya sebagai deretan kartu. Diminta saat pertama kali
+/// ditampilkan.
+fn related_view(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, related: Option<&Load<Vec<Shelf>>>) {
+    let shelves = match related {
+        None => {
+            cx.actions.push(Action::NeedRelated(song.clone()));
+            return parts::notice(ui, FINDING_RELATED, None, true);
+        }
+        Some(Load::Loading) => return parts::notice(ui, FINDING_RELATED, None, true),
+        Some(Load::Failed { offline, detail }) => {
+            let text = if *offline { parts::OFFLINE } else { RELATED_FAILED };
+            return try_again(ui, cx, text, detail, Action::RetryRelated);
+        }
+        Some(Load::Ready(shelves)) if shelves.is_empty() => return parts::notice(ui, NO_RELATED, None, false),
+        Some(Load::Ready(shelves)) => shelves,
+    };
+    let scroll = ScrollArea::vertical().id_salt(("terkait", song.video_id.as_str())).auto_shrink([false, false]);
+    scroll.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (index, shelf) in shelves.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(16.0);
+            }
+            let Some(songs) = shelf.songs() else {
+                parts::shelf(
+                    ui,
+                    cx,
+                    ("terkait", index),
+                    &shelf.title,
+                    shelf.cards.iter().map(CardRef::from),
+                    Fit::Panel,
+                );
+                continue;
+            };
+            parts::panel_title(ui, &shelf.title);
+            let lengths = songs.iter().any(|song| song.duration_secs.is_some());
+            // Nama baris tiap bagiannya berbeda.
+            ui.push_id(index, |ui| {
+                parts::rows(ui, songs.len(), |ui, row| {
+                    let is_current = cx.playing().is_some_and(|now| now.video_id == songs[row].video_id);
+                    let place = Row { lengths, ..Row::covered(row, is_current) };
+                    if parts::song_row(ui, cx, songs[row], place).clicked() {
+                        let songs = songs.iter().map(|&song| song.clone()).collect();
+                        cx.actions.push(Action::Play { songs, index: row });
+                    }
+                });
+            });
+        }
+        ui.add_space(12.0);
+    });
+}
+
+/// Isi tab yang gagal dimuat, dengan tombol untuk memintanya lagi.
+fn try_again(ui: &mut Ui, cx: &mut Cx<'_>, text: &str, detail: &str, retry: Action) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.3).max(16.0));
+        ui.add(Label::new(RichText::new(text).font(theme::regular(15.0)).color(theme::muted())).wrap());
+        ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::faint()));
+        ui.add_space(12.0);
+        if widgets::pill_button(ui, None, "Coba lagi", "Coba lagi", PillLook::Quiet).clicked() {
+            cx.actions.push(retry);
+        }
+    });
 }
 
 /// Antrean pemutar dalam urutan putar. Barisnya bisa digeser ke urutan lain.
@@ -185,7 +270,7 @@ fn queue_view(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song, 
         let moved = reorder::rows(ui, &mut state.moving, Id::unique("geser-antrean"), queue, |ui, index| {
             let is_current = current == Some(index);
             let place = Place::Queue(index);
-            let response = parts::song_row(ui, cx, index, &queue[index], Lead::Cover, is_current, place);
+            let response = parts::song_row(ui, cx, &queue[index], Row { place, ..Row::covered(index, is_current) });
             if response.clicked() {
                 cx.actions.push(Action::JumpTo(index));
             }
@@ -277,16 +362,7 @@ fn lyrics_view(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, song: &Song,
     match lyrics {
         Load::Loading => parts::notice(ui, SEARCHING, None, true),
         Load::Failed { offline, detail } => {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.3).max(16.0));
-                let text = failure_text(*offline);
-                ui.add(Label::new(RichText::new(text).font(theme::regular(15.0)).color(theme::muted())).wrap());
-                ui.label(RichText::new(detail).font(theme::regular(12.5)).color(theme::faint()));
-                ui.add_space(12.0);
-                if widgets::pill_button(ui, None, "Coba lagi", "Coba lagi", PillLook::Quiet).clicked() {
-                    cx.actions.push(Action::RetryLyrics);
-                }
-            });
+            try_again(ui, cx, failure_text(*offline), detail, Action::RetryLyrics);
         }
         Load::Ready(None) => parts::notice(ui, NO_LYRICS, None, false),
         Load::Ready(Some(Found { lyrics: Lyrics::Instrumental, .. })) => parts::notice(ui, INSTRUMENTAL, None, false),

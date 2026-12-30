@@ -1,8 +1,9 @@
 //! Uji alur nyata lewat aplikasi yang sebenarnya: beranda, cari, putar, jeda,
 //! lompat, lagu berikutnya, lalu halaman album (disimpan ke Koleksi), halaman
 //! penyanyi, halaman Sedang diputar dengan lirik dari LRCLIB, menyukai lagu,
-//! halaman Koleksi, putar otomatis lagu serupa, playlist buatan sendiri, dan
-//! lagu yang disimpan offline lalu diputar tanpa internet.
+//! halaman Koleksi, putar otomatis lagu serupa, playlist buatan sendiri, lagu
+//! dari tab Terkait, dan lagu yang disimpan offline lalu diputar tanpa
+//! internet.
 //! Semuanya memakai YouTube Music dan LRCLIB yang sebenarnya. Dari liriknya
 //! hanya jumlah baris yang dicetak.
 //!
@@ -147,8 +148,9 @@ fn press(harness: &mut Harness, button: &str) {
 /// harus terlihat: di dalam jendela dan tidak tertutup bilah pemutar.
 fn click(harness: &mut Harness, label: &str) {
     // Bidang kiri bilah pemutar setinggi bilahnya.
-    let floor = harness
-        .query_by_role_and_label(Role::Button, "Buka Sedang diputar")
+    let floor = ["Buka Sedang diputar", "Kembali ke Beranda"]
+        .iter()
+        .find_map(|label| harness.query_by_role_and_label(Role::Button, label))
         .map_or(TALL.y, |bar| bar.rect().top() - 8.0);
     let node = harness.query_all_by_label(label).next().unwrap_or_else(|| panic!("tidak ada kendali bernama {label}"));
     let center = node.rect().center();
@@ -1062,6 +1064,84 @@ fn explore_themes_equalizer_and_translation() {
     assert!(!harness.state().is_mini());
 }
 
+/// Mengetik `text` di kolom cari, dan mengembalikan lagu-lagu yang ketemu.
+fn search_songs(harness: &mut Harness, text: &str) -> Vec<Song> {
+    harness.get_by_role(Role::TextInput).focus();
+    harness.step();
+    harness.get_by_role(Role::TextInput).type_text(text);
+    harness.step();
+    harness.key_press(Key::Enter);
+    pump(harness, "mendapat hasil cari", Duration::from_secs(40), |app| {
+        app.search().is_some_and(|search| !search.songs.is_loading())
+    });
+    match &harness.state().search().expect("pencarian ada").songs {
+        Load::Ready(songs) => songs.clone(),
+        other => panic!("lagunya tidak termuat: {other:?}"),
+    }
+}
+
+/// Mengeklik baris `song`, dan menunggu sampai lagunya berjalan.
+fn play_row(harness: &mut Harness, song: &Song) -> Duration {
+    click(harness, &row_label(song));
+    let took = pump(harness, "memutar lagu", Duration::from_secs(40), |app| {
+        let snapshot = app.player().snapshot();
+        let ours = snapshot.song.is_some_and(|playing| playing.video_id == song.video_id);
+        ours && (snapshot.status == Status::Playing || snapshot.trouble.is_some())
+    });
+    assert_eq!(snapshot(harness).trouble, None);
+    took
+}
+
+#[test]
+#[ignore = "butuh internet dan perangkat suara, lihat keterangan di atas berkas ini"]
+fn a_related_song_is_played_and_the_bar_leads_home() {
+    let folder = std::env::var_os("BFTX_MUSIK_POTRET").map(PathBuf::from);
+    let mut builder = Harness::builder().with_size(TALL).allow_missing_glyphs();
+    if folder.is_some() {
+        builder = alat::painted(builder);
+    }
+    let data = DataFolder::new("terkait");
+    data.store().save_settings(&quiet()).expect("folder data sementara bisa ditulis");
+    let mut harness = open(builder, data.store());
+    harness.state().player().set_volume(0.0);
+    let song = search_songs(&mut harness, "hindia evaluasi").remove(0);
+    play_row(&mut harness, &song);
+
+    press(&mut harness, "Buka Sedang diputar");
+    idle(&mut harness, Duration::from_millis(300));
+    press(&mut harness, "Terkait");
+    let took = pump(&mut harness, "memuat lagu terkait", Duration::from_secs(40), |app| {
+        app.related(&song.video_id).is_some_and(|related| !related.is_loading())
+    });
+    let shelves = match harness.state().related(&song.video_id) {
+        Some(Load::Ready(shelves)) => shelves.clone(),
+        other => panic!("yang terkait tidak termuat: {other:?}"),
+    };
+    println!("Terkait     : {} rak dalam {} ms", shelves.len(), took.as_millis());
+    for shelf in &shelves {
+        println!("  {:<34}: {} kartu, lagu semua: {}", shelf.title, shelf.cards.len(), shelf.songs().is_some());
+    }
+    idle(&mut harness, Duration::from_millis(600));
+    portrait(&mut harness, folder.as_deref(), "terkait", WINDOW);
+
+    let similar = shelves.first().and_then(|shelf| shelf.songs()).expect("rak pertamanya berisi lagu");
+    assert!(similar.iter().all(|found| found.video_id != song.video_id), "lagunya sendiri tidak ikut");
+    let took = play_row(&mut harness, similar[1]);
+    let now = snapshot(&harness);
+    assert_eq!((now.index, now.queue_len >= similar.len()), (1, true), "antreannya seisi raknya");
+    println!("Putar       : lagu kedua dari sana berjalan dalam {} ms", took.as_millis());
+
+    press(&mut harness, "Kembali ke Beranda");
+    idle(&mut harness, Duration::from_millis(400));
+    assert_eq!(harness.state().route(), &Route::Home);
+    assert_eq!(snapshot(&harness).status, Status::Playing, "lagunya tetap berjalan");
+    portrait(&mut harness, folder.as_deref(), "terkait-beranda", WINDOW);
+    press(&mut harness, "Buka Sedang diputar");
+    idle(&mut harness, Duration::from_millis(300));
+    assert_eq!(harness.state().route(), &Route::Playing);
+    println!("Beranda     : terbuka dari bilah pemutar, dan kembali lagi ke Sedang diputar");
+}
+
 /// Folder data untuk bagian kedua [`saved_songs_play_without_internet`].
 const WITHOUT_INTERNET: &str = "BFTX_MUSIK_UJI_TANPA_INTERNET";
 
@@ -1075,25 +1155,11 @@ fn saved_songs_play_without_internet() {
     data.store().save_settings(&quiet()).expect("folder data sementara bisa ditulis");
     let mut harness = open(Harness::builder().with_size(TALL).allow_missing_glyphs(), data.store());
     harness.state().player().set_volume(0.0);
-    harness.get_by_role(Role::TextInput).focus();
-    harness.step();
-    harness.get_by_role(Role::TextInput).type_text("hindia evaluasi");
-    harness.step();
-    harness.key_press(Key::Enter);
-    pump(&mut harness, "mendapat hasil cari", Duration::from_secs(40), |app| {
-        app.search().is_some_and(|search| !search.songs.is_loading())
-    });
-    let songs = match &harness.state().search().expect("pencarian ada").songs {
-        Load::Ready(songs) if songs.len() > 1 => [songs[0].clone(), songs[1].clone()],
-        other => panic!("lagunya tidak termuat: {other:?}"),
-    };
+    let mut songs = search_songs(&mut harness, "hindia evaluasi");
+    songs.truncate(2);
 
     // Lagu pertama disimpan dari bilah pemutar, lagu kedua dari menunya.
-    click(&mut harness, &row_label(&songs[0]));
-    pump(&mut harness, "memutar lagu", Duration::from_secs(40), |app| {
-        let snapshot = app.player().snapshot();
-        snapshot.status == Status::Playing || snapshot.trouble.is_some()
-    });
+    play_row(&mut harness, &songs[0]);
     press(&mut harness, "Simpan offline");
     harness.get_by_role_and_label(Role::Button, &row_label(&songs[1])).hover();
     idle(&mut harness, Duration::from_millis(200));

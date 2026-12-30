@@ -82,6 +82,7 @@ struct Setup {
     lyrics: Option<Load<Option<Found>>>,
     translation: Option<Load<Translation>>,
     latin: Option<Load<Vec<Option<String>>>>,
+    related: Option<Load<Vec<Shelf>>>,
     settings: Settings,
     start_menu: bool,
     data_folder: Option<PathBuf>,
@@ -119,6 +120,7 @@ impl Default for Setup {
             lyrics: Some(Load::Ready(None)),
             translation: None,
             latin: None,
+            related: None,
             settings: Settings::default(),
             start_menu: true,
             data_folder: None,
@@ -170,6 +172,7 @@ impl Scene {
             lyrics: setup.lyrics.as_ref(),
             translation: setup.translation.as_ref(),
             latin: setup.latin.as_ref(),
+            related: setup.related.as_ref(),
             settings: &setup.settings,
             start_menu: setup.start_menu,
             data_folder: setup.data_folder.as_deref(),
@@ -396,6 +399,23 @@ fn shelves() -> Vec<Shelf> {
         Shelf { title: "Album baru".to_owned(), cards: links(albums()) },
         Shelf { title: "Penyanyi".to_owned(), cards: links(artists()) },
         Shelf { title: "Playlist pilihan".to_owned(), cards: links(playlists()) },
+    ]
+}
+
+/// Isi tab Terkait, dengan susunan yang sama seperti dari YouTube Music:
+/// lagunya tanpa durasi.
+fn related() -> Vec<Shelf> {
+    let all = songs();
+    let bare = |place: &usize| Card::Song(Song { duration_secs: None, ..all[*place].clone() });
+    let picked = |places: &[usize]| places.iter().map(bare).collect();
+    let links = |links: Vec<Link>| links.into_iter().map(Card::Link).collect();
+    let shelf = |title: &str, cards| Shelf { title: title.to_owned(), cards };
+    vec![
+        shelf("Kamu mungkin juga suka", picked(&[5, 6, 1, 0, 8, 7, 9, 10])),
+        shelf("Penampilan lainnya", picked(&[3, 2])),
+        shelf("Artis serupa", links(artists())),
+        shelf("Rana", links(vec![albums()[1].clone(), albums()[9].clone()])),
+        shelf("Playlist yang direkomendasikan", links(playlists())),
     ]
 }
 
@@ -1802,7 +1822,7 @@ fn player_bar_opens_the_song_menu_and_artist_pages() {
     assert_eq!(taken(&mut harness), [Action::Go(Route::Page(Target::Album("MPREb_rumahkayu".to_owned())))]);
 
     // Klik kanan pada sampul di bilah pemutar membuka menu lagu juga.
-    let open = harness.get_by_role_and_label(Role::Button, "Buka Sedang diputar").rect();
+    let open = harness.get_by_role_and_label(Role::Button, "Kembali ke Beranda").rect();
     let cover = pos2(open.left() + 20.0, open.center().y);
     harness.hover_at(cover);
     harness.run();
@@ -2347,6 +2367,68 @@ fn playlist_songs_are_dragged_into_another_order() {
 }
 
 #[test]
+fn the_song_in_the_bar_opens_its_page_and_leads_back_home() {
+    let mut harness = harness(with_player(playing(1)));
+    harness.run();
+    press(&mut harness, "Buka Sedang diputar");
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Playing)]);
+    harness.state_mut().setup.route = Route::Playing;
+    harness.run();
+    assert!(harness.query_by_label("Buka Sedang diputar").is_none(), "halamannya sudah terbuka");
+    press(&mut harness, "Kembali ke Beranda");
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Home)]);
+    // Tombol di atasnya tetap tombolnya sendiri.
+    press(&mut harness, "Sukai lagu yang sedang diputar");
+    assert_eq!(taken(&mut harness), [Action::ToggleLike(songs()[1].clone())]);
+}
+
+#[test]
+fn related_songs_sit_beside_the_queue() {
+    let setup = Setup { route: Route::Playing, queue: songs(), player: playing(4), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run();
+    assert!(!taken(&mut harness).contains(&Action::NeedRelated(songs()[4].clone())), "tabnya belum dibuka");
+    press(&mut harness, "Terkait");
+    assert!(taken(&mut harness).contains(&Action::NeedRelated(songs()[4].clone())));
+    harness.state_mut().setup.related = Some(Load::Loading);
+    harness.run_steps(3);
+    harness.get_by_label("Mencari lagu terkait");
+    assert_eq!(taken(&mut harness), [], "tidak diminta dua kali");
+
+    // Memilih lagunya memutar rak itu mulai dari sana.
+    harness.state_mut().setup.related = Some(Load::Ready(related()));
+    harness.run();
+    harness.get_by_label("Kamu mungkin juga suka");
+    press(&mut harness, "Laut Tenang, Dua Arah");
+    let list: Vec<Song> = related()[0].songs().expect("hanya lagu").into_iter().cloned().collect();
+    assert_eq!(taken(&mut harness), [play(&list, 1)]);
+    // Menunya memasukkan lagunya ke antrean tanpa menggantinya.
+    hover(&mut harness, "Titik Temu, Dua Arah");
+    press(&mut harness, "Menu Titik Temu");
+    harness.get_by_role_and_label(Role::MenuItem, "Tambah ke antrean").click();
+    harness.run();
+    assert_eq!(taken(&mut harness), [Action::Enqueue(list[0].clone())]);
+    // Penyanyi dan albumnya membuka halamannya.
+    press(&mut harness, "Senja Kala, 1,2 jt pendengar bulanan");
+    assert_eq!(taken(&mut harness), [open(&artists()[0])]);
+
+    // Yang gagal bisa diminta lagi, dan yang tidak ada dikatakan.
+    harness.state_mut().setup.related = Some(Load::Failed { offline: false, detail: "server menjawab 500".to_owned() });
+    harness.run();
+    harness.get_by_label("Lagu terkait tidak bisa dimuat.");
+    press(&mut harness, "Coba lagi");
+    assert_eq!(taken(&mut harness), [Action::RetryRelated]);
+    harness.state_mut().setup.related = Some(Load::Failed { offline: true, detail: String::new() });
+    harness.run();
+    harness.get_by_label(OFFLINE);
+    harness.state_mut().setup.related = Some(Load::Ready(Vec::new()));
+    harness.run();
+    harness.get_by_label("YouTube Music belum punya lagu terkait untuk lagu ini.");
+    press(&mut harness, "Antrean");
+    harness.get_by_label("6 lagu lagi");
+}
+
+#[test]
 fn queue_songs_are_dragged_into_another_order() {
     let setup = Setup { route: Route::Playing, queue: songs(), player: playing(4), ..Setup::default() };
     let mut harness = harness_sized(setup, TALL);
@@ -2815,8 +2897,8 @@ fn foreign_scripts_get_a_latin_reading() {
     assert!(no_source_shown(&harness));
 }
 
-/// Pilihan Lirik dan Antrean di tengah panelnya, dan alat di bawah lirik tidak
-/// bertumpuk dan tidak keluar dari panelnya, selebar apa pun jendelanya.
+/// Pilihan tabnya di tengah panelnya, dan alat di bawah lirik tidak bertumpuk
+/// dan tidak keluar dari panelnya, selebar apa pun jendelanya.
 #[test]
 fn lyric_tools_stay_below_the_lyrics() {
     let (found, latin) = made_up_japanese();
@@ -2844,7 +2926,7 @@ fn lyric_tools_stay_below_the_lyrics() {
             let shifter = button("Tampilkan lirik setengah detik lebih lambat")
                 .union(button("Tampilkan lirik setengah detik lebih cepat"));
             let enlarge = button("Besarkan lirik");
-            let tabs = button("Lirik").union(button("Antrean"));
+            let tabs = button("Lirik").union(button("Terkait"));
             let inside = switches.left() - 12.0..=enlarge.right();
             assert!(first.right() < second.left(), "{size:?}: {first:?} {second:?}");
             assert!(!switches.intersects(shifter), "{size:?}: {switches:?} menimpa {shifter:?}");
@@ -3872,6 +3954,9 @@ fn with_covers(mut setup: Setup) -> Setup {
     if let Some(Load::Ready(shelves)) = &mut setup.mood {
         shelf_covers(shelves);
     }
+    if let Some(Load::Ready(shelves)) = &mut setup.related {
+        shelf_covers(shelves);
+    }
     if let Some(search) = &mut setup.search {
         if let Load::Ready(songs) = &mut search.songs {
             songs.iter_mut().for_each(song_cover);
@@ -4490,6 +4575,14 @@ fn potret() {
         ..base()
     };
     let no_connection = || Load::Failed { offline: true, detail: "jaringan gagal: tidak ada sambungan".to_owned() };
+    let on_related = |theme: &str| Setup {
+        settings: themed(theme),
+        route: Route::Playing,
+        related: Some(Load::Ready(related())),
+        offline: offline_songs(0.35),
+        player: playing(4),
+        ..base()
+    };
 
     let mut own = own_playlists();
     own.create("Di jalan", &songs()[6..]);
@@ -4723,6 +4816,12 @@ fn potret() {
             WINDOW,
             Setup { lyrics: Some(Load::Ready(Some(made_up_lyrics()))), player: playing(4), ..on_offline("bftx") },
         ),
+        ("107-terkait", WINDOW, on_related("malam")),
+        ("107-terkait-bawah", WINDOW, on_related("malam")),
+        ("107-terkait-tunjuk", vec2(1500.0, 900.0), on_related("malam")),
+        ("107-terkait-terkecil", SMALLEST, on_related("hitam")),
+        ("107-terkait-terang", vec2(1000.0, 700.0), plain(on_related("terang"), "terang")),
+        ("107-terkait-gagal", WINDOW, Setup { related: Some(no_connection()), ..on_related("malam") }),
         ("106-yang-baru", WINDOW, Setup { player: playing(1), ..base() }),
         ("106-yang-baru-terang", WINDOW, on_theme("terang")),
         ("106-yang-baru-terkecil", SMALLEST, Setup { player: playing(1), ..base() }),
@@ -4999,6 +5098,26 @@ fn potret() {
                 harness.key_press(Key::ArrowDown);
                 harness.run();
                 harness.remove_cursor();
+            }
+            name if name.starts_with("107-") => {
+                press(&mut harness, "Terkait");
+                settle(&mut harness);
+                harness.hover_at(pos2(size.x * 0.75, size.y * 0.6));
+                if name.ends_with("bawah") {
+                    harness.event(Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -640.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Modifiers::NONE,
+                    });
+                    harness.run_steps(30);
+                    hover(&mut harness, "Rana, 860 rb pendengar bulanan");
+                } else if name.ends_with("tunjuk") {
+                    hover(&mut harness, "Jalan Pulang, Senja Kala");
+                } else {
+                    harness.remove_cursor();
+                }
             }
             "106-yang-baru" | "106-yang-baru-terang" | "106-yang-baru-terkecil" => {
                 harness.state_mut().state.tell(told(name.ends_with("terkecil")));

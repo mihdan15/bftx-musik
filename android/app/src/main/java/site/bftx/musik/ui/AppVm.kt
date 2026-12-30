@@ -196,6 +196,9 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
     val pages = mutableStateMapOf<String, Load<Page>>()
     val lyrics = mutableStateMapOf<String, Load<Lyrics?>>()
 
+    /** Yang terkait dengan lagu-lagu terakhir, menurut ID lagunya. */
+    val related = mutableStateMapOf<String, Load<List<Shelf>>>()
+
     /** Geseran lirik per lagu, dalam sepersepuluh detik. Positif berarti lebih cepat. */
     val lyricShift = mutableStateMapOf<String, Int>()
 
@@ -634,6 +637,22 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
         lyrics.remove(song.id)
     }
 
+    fun needRelated(song: Song) {
+        if (related.containsKey(song.id)) return
+        if (related.size >= RELATED_KEPT) related.clear()
+        related[song.id] = Load.Loading
+        val asked = generation
+        viewModelScope.launch {
+            val found = attempt { Repo.related(song.id) }
+            if (asked == generation) related[song.id] = found
+            keepAccount()
+        }
+    }
+
+    fun retryRelated(song: Song) {
+        related.remove(song.id)
+    }
+
     /** Terjemahan lirik [song] ke bahasa yang dipilih, kalau sudah pernah diminta. */
     fun translation(song: Song, to: String): Load<Translation>? = translations[song.id to to]
 
@@ -1007,6 +1026,7 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
     private fun reload() {
         pages.clear()
         moods.clear()
+        related.clear()
         explore = null
         loadHome()
         if (tab == Tab.JELAJAHI) loadExplore()
@@ -1030,6 +1050,9 @@ class AppVm(app: Application, private val kept: SavedStateHandle) : AndroidViewM
 
         /** Halaman suasana yang disimpan. */
         private const val MOODS_KEPT = 12
+
+        /** Lagu yang isi halaman Terkait-nya disimpan. */
+        private const val RELATED_KEPT = 24
 
         /** Nama akun sebelum YouTube Music memberi tahu namanya. */
         private val UNNAMED = Account("Akun Google", null, null)

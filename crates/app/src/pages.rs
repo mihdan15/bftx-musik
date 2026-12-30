@@ -13,7 +13,7 @@ use egui::{
 
 use crate::offline::LIMIT;
 use crate::paint::{self, Side};
-use crate::parts::{self, CardRef, Cx, INSET, Lead, Look};
+use crate::parts::{self, CardRef, Cx, Fit, INSET, Lead, Look};
 use crate::view::{AccountState, Action, Content, Load, Route, SearchResults, ViewState};
 use crate::widgets::{self, ButtonLook, CoverShape, Icon, PillLook};
 use crate::{explore, gerak, own, playing, theme};
@@ -119,7 +119,7 @@ pub fn shelves_below(ui: &mut Ui, cx: &mut Cx<'_>, salt: &str, shelves: &[Shelf]
         if index > 0 || gap_first {
             ui.add_space(SHELF_GAP);
         }
-        parts::shelf(ui, cx, (salt, index), &shelf.title, shelf.cards.iter().map(CardRef::from));
+        parts::shelf(ui, cx, (salt, index), &shelf.title, shelf.cards.iter().map(CardRef::from), Fit::Page);
     }
 }
 
@@ -134,7 +134,7 @@ struct Feature<'a> {
 fn featured(shelves: &[Shelf]) -> Vec<Feature<'_>> {
     shelves
         .iter()
-        .filter(|shelf| parts::look_of(shelf.cards.iter().map(CardRef::from)) != Look::Videos)
+        .filter(|shelf| parts::look_of(shelf.cards.iter().map(CardRef::from), Fit::Page) != Look::Videos)
         .filter_map(|shelf| shelf.cards.first().map(|card| Feature { card: CardRef::from(card), shelf }))
         .take(BANNER_ITEMS)
         .collect()
@@ -402,7 +402,7 @@ fn search(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, search: Option<&S
                 Load::Ready(links) if links.is_empty() => {}
                 Load::Ready(links) => {
                     gap(ui);
-                    parts::shelf(ui, cx, ("cari", index), title, links.iter().map(CardRef::Link));
+                    parts::shelf(ui, cx, ("cari", index), title, links.iter().map(CardRef::Link), Fit::Page);
                 }
                 Load::Loading => {
                     section(ui, title);
@@ -745,7 +745,7 @@ fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, account: &Accoun
 
         if !own.is_empty() {
             gap(ui);
-            parts::shelf(ui, cx, ("koleksi", 2), "Playlist saya", own.iter().map(CardRef::Own));
+            parts::shelf(ui, cx, ("koleksi", 2), "Playlist saya", own.iter().map(CardRef::Own), Fit::Page);
         }
 
         if let AccountState::SignedIn { library: found, .. } = account {
@@ -772,13 +772,20 @@ fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, account: &Accoun
         let pages: Vec<&Link> = library.saved.iter().filter(|link| !matches!(link.target, Target::Artist(_))).collect();
         if !pages.is_empty() {
             gap(ui);
-            parts::shelf(ui, cx, ("koleksi", 0), "Album dan playlist", pages.iter().map(|link| CardRef::Link(link)));
+            parts::shelf(
+                ui,
+                cx,
+                ("koleksi", 0),
+                "Album dan playlist",
+                pages.iter().map(|link| CardRef::Link(link)),
+                Fit::Page,
+            );
         }
         let artists: Vec<&Link> =
             library.saved.iter().filter(|link| matches!(link.target, Target::Artist(_))).collect();
         if !artists.is_empty() {
             gap(ui);
-            parts::shelf(ui, cx, ("koleksi", 1), "Penyanyi", artists.iter().map(|link| CardRef::Link(link)));
+            parts::shelf(ui, cx, ("koleksi", 1), "Penyanyi", artists.iter().map(|link| CardRef::Link(link)), Fit::Page);
         }
 
         if !library.history.is_empty() {
@@ -885,7 +892,7 @@ fn youtube_library(
     for (index, title, links) in shelves {
         if !links.is_empty() {
             gap(ui);
-            parts::shelf(ui, cx, ("koleksi-youtube", index), title, links.iter().map(CardRef::Link));
+            parts::shelf(ui, cx, ("koleksi-youtube", index), title, links.iter().map(CardRef::Link), Fit::Page);
         }
     }
     if !found.history.is_empty() {

@@ -153,6 +153,8 @@ const HISTORY_KEPT: usize = 60;
 /// Lirik yang diingat, untuk lagu-lagu terakhir. Terjemahan dan bacaan
 /// Latinnya masing-masing sebanyak ini juga.
 const LYRICS_KEPT: usize = 40;
+/// Lagu yang isi tab Terkait-nya diingat.
+const RELATED_KEPT: usize = 24;
 /// Halaman suasana yang diingat.
 const MOODS_KEPT: usize = 24;
 /// Versi baru dicari sesering ini.
@@ -237,6 +239,10 @@ enum Request {
         video_id: String,
         lines: Vec<String>,
     },
+    /// Yang terkait dengan lagu ini.
+    Related {
+        video_id: String,
+    },
     /// Simpan `song` untuk didengar tanpa internet, dengan gambar di
     /// `covers`. `lyrics` liriknya, kalau sudah ada. `number` nomor
     /// penyimpanannya.
@@ -275,6 +281,10 @@ enum Arrival {
     Lyrics {
         video_id: String,
         lyrics: Load<Option<Found>>,
+    },
+    Related {
+        video_id: String,
+        shelves: Load<Vec<Shelf>>,
     },
     Account {
         generation: u64,
@@ -377,6 +387,10 @@ impl Request {
                 let found = translated(engine.romanize_lyrics(&lines));
                 Arrival::Latin { video_id, found }
             }
+            Request::Related { video_id } => {
+                let shelves = loaded(engine.related(&video_id));
+                Arrival::Related { video_id, shelves }
+            }
             Request::Keep { number, song, covers, lyrics, saving } => {
                 let outcome = files.keep(engine, &song, &covers, lyrics, &saving);
                 Arrival::Kept { number, video_id: song.video_id, outcome }
@@ -415,6 +429,7 @@ impl Request {
             }
             Request::Translate { video_id, to, .. } => Arrival::Translate { video_id, to, found: failed(detail) },
             Request::Latin { video_id, .. } => Arrival::Latin { video_id, found: failed(detail) },
+            Request::Related { video_id } => Arrival::Related { video_id, shelves: failed(detail) },
             Request::Keep { number, song, .. } => {
                 Arrival::Kept { number, video_id: song.video_id, outcome: Err(Trouble::Never) }
             }
@@ -593,6 +608,8 @@ pub struct App {
     cover_sought: Option<String>,
     /// Lirik per ID lagu.
     lyrics: HashMap<String, Load<Option<Found>>>,
+    /// Yang terkait dengan lagu-lagu terakhir, menurut ID videonya.
+    related: HashMap<String, Load<Vec<Shelf>>>,
     /// Terjemahan lirik per ID lagu dan bahasa tujuan.
     translations: HashMap<(String, String), Load<Translation>>,
     /// Bacaan Latin lirik per ID lagu.
@@ -767,6 +784,7 @@ impl App {
             last_played: None,
             cover_sought: None,
             lyrics: HashMap::new(),
+            related: HashMap::new(),
             translations: HashMap::new(),
             latin: HashMap::new(),
             explore: None,
@@ -911,6 +929,11 @@ impl App {
     /// Bacaan Latin lirik lagu `video_id` per baris, kalau pernah diminta.
     pub fn latin(&self, video_id: &str) -> Option<&Load<Vec<Option<String>>>> {
         self.latin.get(video_id)
+    }
+
+    /// Yang terkait dengan lagu `video_id`, kalau pernah diminta.
+    pub fn related(&self, video_id: &str) -> Option<&Load<Vec<Shelf>>> {
+        self.related.get(video_id)
     }
 
     /// Isi halaman Jelajahi, kalau pernah dibuka.
@@ -1219,6 +1242,7 @@ impl App {
                 .as_ref()
                 .and_then(|song| self.translations.get(&(song.video_id.clone(), self.settings.translate_to.clone()))),
             latin: snapshot.song.as_ref().and_then(|song| self.latin.get(&song.video_id)),
+            related: snapshot.song.as_ref().and_then(|song| self.related.get(&song.video_id)),
             update: &self.update,
             mini: self.mini.map(|mini| match mini {
                 Mini::Card(_) => view::Mini::Card,
@@ -1538,6 +1562,20 @@ impl App {
                     }
                     self.latin.insert(video_id.clone(), Load::Loading);
                     self.send(Request::Latin { video_id, lines });
+                }
+            }
+            Action::NeedRelated(Song { video_id, .. }) => {
+                if !self.related.contains_key(&video_id) {
+                    if self.related.len() >= RELATED_KEPT {
+                        self.related.clear();
+                    }
+                    self.related.insert(video_id.clone(), Load::Loading);
+                    self.send(Request::Related { video_id });
+                }
+            }
+            Action::RetryRelated => {
+                if let Some(song) = self.player.snapshot().song {
+                    self.related.remove(&song.video_id);
                 }
             }
             // Yang gagal dibuang, lalu halaman liriknya memintanya lagi.
@@ -1885,6 +1923,7 @@ impl App {
         self.pages.clear();
         self.explore = None;
         self.moods.clear();
+        self.related.clear();
         match self.route.clone() {
             Route::Page(target) => self.load_page(target),
             Route::Explore => self.load_explore(),
@@ -2279,6 +2318,11 @@ impl App {
                     *slot = lyrics;
                 }
             }
+            Arrival::Related { video_id, shelves } => {
+                if let Some(slot) = self.related.get_mut(&video_id) {
+                    *slot = shelves;
+                }
+            }
             Arrival::SignIn(outcome) => self.signed_in(outcome),
             Arrival::Recognize { generation, session, outcome } => {
                 if generation == self.account_generation {
@@ -2463,6 +2507,7 @@ mod tests {
                 Request::Recording(_) => "sampul",
                 Request::Keep { .. } => "simpan",
                 Request::KeepCover(_) => "simpan sampul",
+                Request::Related { .. } => "terkait",
                 _ => "lain",
             };
             self.app.sent.drain(..).map(name).collect()
@@ -2881,6 +2926,30 @@ mod tests {
             thumbnail: None,
             explicit: false,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn related_songs_are_asked_once() {
+        let mut desk = Desk::new("terkait");
+        desk.sent();
+        let song = named_song("aaaaaaaaaa1");
+        for _ in 0..2 {
+            desk.app.apply(Action::NeedRelated(song.clone()));
+        }
+        assert_eq!(desk.sent(), ["terkait"]);
+        let cards = vec![bftx_musik_core::model::Card::Song(named_song("aaaaaaaaaa2"))];
+        let shelves = Load::Ready(vec![Shelf { title: "Kamu mungkin juga suka".to_owned(), cards }]);
+        desk.app.accept(Arrival::Related { video_id: song.video_id.clone(), shelves });
+        assert!(desk.app.related[&song.video_id].ready().is_some());
+        desk.app.apply(Action::NeedRelated(song.clone()));
+        assert!(desk.sent().is_empty());
+
+        // Isinya bergantung pada akun, jadi diminta lagi sesudah akunnya berganti.
+        desk.app.account_changed();
+        desk.sent();
+        desk.app.apply(Action::NeedRelated(song));
+        assert_eq!(desk.sent(), ["terkait"]);
     }
 
     #[cfg(windows)]

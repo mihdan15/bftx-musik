@@ -41,9 +41,9 @@ use crate::model::{
 };
 use crate::recording;
 
-pub use browse::{parse_feed, parse_moods, parse_page};
+pub use browse::{parse_feed, parse_moods, parse_page, parse_related};
 pub use library::{library_continuation, parse_account, parse_library_links, parse_library_songs};
-pub use next::{parse_lyrics_id, parse_lyrics_page, parse_radio};
+pub use next::{parse_lyrics_id, parse_lyrics_page, parse_radio, parse_related_id};
 pub use player::{parse_formats, parse_player};
 pub use search::{parse_search_links, parse_search_songs, parse_suggestions};
 
@@ -523,6 +523,20 @@ impl Client {
         });
         let answer = self.music("next", None, fields, "lagu serupa")?;
         Ok(parse_radio(&answer))
+    }
+
+    /// Yang terkait dengan sebuah lagu menurut YouTube Music: lagu yang mirip
+    /// di rak pertama, lalu biasanya penampilan lain, penyanyi serupa, album
+    /// penyanyinya, dan playlist. Kosong kalau YouTube Music tidak punya
+    /// halamannya.
+    pub fn related(&self, video_id: &str) -> Result<Vec<Shelf>> {
+        const WHAT: &str = "lagu terkait";
+        if !is_video_id(video_id) {
+            return Err(Error::BadVideoId(video_id.to_owned()));
+        }
+        let next = self.music("next", None, json!({ "videoId": video_id, "isAudioOnly": true }), WHAT)?;
+        let Some(page) = parse_related_id(&next) else { return Ok(Vec::new()) };
+        Ok(parse_related(&self.browse(&page, WHAT)?, video_id))
     }
 
     /// Lirik sebuah lagu dari YouTube Music: teksnya, tanpa waktu, dan

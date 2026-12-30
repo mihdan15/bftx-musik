@@ -13,7 +13,7 @@ use egui::{
 };
 
 use crate::images::Images;
-use crate::parts::{self, Cx, Lead, Place};
+use crate::parts::{self, Cx, Place, Row};
 use crate::playlists::{NAME_LENGTH, Playlist, PlaylistId, Playlists, clean_name};
 use crate::view::{Action, Route, ViewState};
 use crate::widgets::{self, ButtonLook, Icon, PillLook};
@@ -391,7 +391,7 @@ fn songs(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, playlist: &Playlis
         let song = &songs[index];
         let current = cx.playing().is_some_and(|playing| playing.video_id == song.video_id);
         let place = Place::Own(playlist.id, index);
-        let response = parts::song_row(ui, cx, index, song, Lead::Cover, current, place);
+        let response = parts::song_row(ui, cx, song, Row { place, ..Row::covered(index, current) });
         if response.clicked() {
             cx.actions.push(Action::Play { songs: songs.clone(), index });
         }

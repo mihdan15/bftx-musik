@@ -98,6 +98,10 @@ fn dispatch(method: &str, args: &str) -> Answer {
             let id = text(&args, "id")?;
             engine.radio(&id).map(|songs| dto::songs(&songs)).map_err(error)
         }
+        "related" => {
+            let id = text(&args, "id")?;
+            engine.related(&id).map(|shelves| dto::shelves(&shelves)).map_err(error)
+        }
         "lyrics" => {
             let song = args
                 .get("song")

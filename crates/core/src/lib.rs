@@ -210,6 +210,13 @@ impl Engine {
         self.innertube.radio(video_id)
     }
 
+    /// Rak-rak yang terkait dengan lagu `video_id` di YouTube Music: lagu yang
+    /// mirip, lalu biasanya penampilan lain, penyanyi serupa, album
+    /// penyanyinya, dan playlist. Kosong kalau YouTube Music tidak punya.
+    pub fn related(&self, video_id: &str) -> Result<Vec<Shelf>> {
+        self.innertube.related(video_id)
+    }
+
     /// Rekaman album dari lagu yang berupa video musik (lihat
     /// [`recording::is_video`]). `None` kalau tidak ada yang judul dan
     /// penyanyinya sama.

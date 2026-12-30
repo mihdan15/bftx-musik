@@ -1,6 +1,6 @@
 //! Membaca jawaban `next` YouTube Music: daftar putar yang disusun YouTube
-//! setelah sebuah lagu, yaitu radio lagu itu, dan letak halaman liriknya. Juga
-//! membaca halaman lirik itu.
+//! setelah sebuah lagu, yaitu radio lagu itu, dan letak halaman lirik dan
+//! halaman terkaitnya. Juga membaca halaman lirik itu.
 
 use serde_json::Value;
 
@@ -19,6 +19,17 @@ const TABS: &str =
 /// YouTube Music. Lagu tanpa lirik punya tab Lirik yang tidak bisa dipilih dan
 /// tidak membawa ID.
 pub fn parse_lyrics_id(answer: &Value) -> Option<String> {
+    tab_page(answer, "MUSIC_PAGE_TYPE_TRACK_LYRICS", "MPLY")
+}
+
+/// ID halaman Terkait dari jawaban `next`, kalau lagu itu punya.
+pub fn parse_related_id(answer: &Value) -> Option<String> {
+    tab_page(answer, "MUSIC_PAGE_TYPE_TRACK_RELATED", "MPTR")
+}
+
+/// ID halaman yang dibuka tab berjenis `kind`, atau yang ID-nya berawalan
+/// `prefix`.
+fn tab_page(answer: &Value, kind: &str, prefix: &str) -> Option<String> {
     let tabs = answer.pointer(TABS)?.as_array()?;
     tabs.iter().find_map(|tab| {
         let endpoint = tab.pointer("/tabRenderer/endpoint/browseEndpoint")?;
@@ -26,7 +37,7 @@ pub fn parse_lyrics_id(answer: &Value) -> Option<String> {
         let page = endpoint
             .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
             .and_then(Value::as_str);
-        (page == Some("MUSIC_PAGE_TYPE_TRACK_LYRICS") || id.starts_with("MPLY")).then(|| id.to_owned())
+        (page == Some(kind) || id.starts_with(prefix)).then(|| id.to_owned())
     })
 }
 
@@ -158,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_lyrics_page() {
+    fn finds_the_pages_behind_the_tabs() {
         let tab = |id: Option<&str>, page: &str| match id {
             Some(id) => json!({ "tabRenderer": { "endpoint": { "browseEndpoint": {
                 "browseId": id,
@@ -177,10 +188,13 @@ mod tests {
             tab(Some("MPTRt_contoh"), "MUSIC_PAGE_TYPE_TRACK_RELATED"),
         ]);
         assert_eq!(parse_lyrics_id(&with_lyrics).as_deref(), Some("MPLYt_contoh"));
+        assert_eq!(parse_related_id(&with_lyrics).as_deref(), Some("MPTRt_contoh"));
         let without =
             answer(vec![tab(None, ""), tab(None, ""), tab(Some("MPTRt_contoh"), "MUSIC_PAGE_TYPE_TRACK_RELATED")]);
         assert_eq!(parse_lyrics_id(&without), None);
+        assert_eq!(parse_related_id(&without).as_deref(), Some("MPTRt_contoh"));
         assert_eq!(parse_lyrics_id(&json!({})), None);
+        assert_eq!(parse_related_id(&answer(vec![tab(None, "")])), None);
     }
 
     #[test]

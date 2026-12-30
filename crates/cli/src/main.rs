@@ -32,6 +32,7 @@ Perintah:
   putar <lagu>                Putar lagu
   lirik <kata kunci>          Cari lirik lagu di LRCLIB, lalu di YouTube Music
   serupa <lagu>               Tampilkan lagu-lagu serupa dari radio lagu itu
+  terkait <lagu>              Tampilkan lagu, playlist, dan penyanyi yang terkait dengan lagu itu
   saran <teks>                Tampilkan saran kata kunci YouTube Music untuk teks itu
   terjemah <teks>             Terjemahkan teks seperti lirik. Baris dipisah tanda /
   hls <lagu>                  Periksa potongan berkas utuh dan dekode versi HLS tanpa suara
@@ -45,7 +46,7 @@ pencarian pertama.
 playlist berawalan VL, dan penyanyi berawalan UC.
 
 Pilihan:
-  --json            Keluaran JSON (cari, beranda, buka, alamat, periksa, serupa)
+  --json            Keluaran JSON (cari, beranda, buka, alamat, periksa, serupa, terkait)
   --jenis <jenis>   Yang dicari oleh cari: lagu, album, penyanyi, atau playlist. Bawaan lagu
   --ytdlp           Cari alamat audio lewat yt-dlp, bukan langsung ke YouTube
   --volume <0-100>  Volume awal untuk putar. Bawaan 60
@@ -147,6 +148,7 @@ fn run() -> Outcome {
         "putar" => play(&options),
         "lirik" => lyrics(&options),
         "serupa" => similar(&options),
+        "terkait" => related(&options),
         "saran" => suggestions(&options),
         "terjemah" => translation(&options),
         "versi" => version(),
@@ -575,6 +577,24 @@ fn similar(options: &Options) -> Outcome {
     for (number, song) in songs.iter().enumerate() {
         println!("{:>3}. {} | {}", number + 1, song.title, song_details(song));
     }
+    Ok(())
+}
+
+fn related(options: &Options) -> Outcome {
+    let query = query(options)?;
+    let engine = Engine::new();
+    let (video_id, _) = find_song(&engine, &query)?;
+    let started = Instant::now();
+    let shelves = engine.related(&video_id)?;
+    let took = started.elapsed().as_millis();
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&shelves)?);
+        return Ok(());
+    }
+    for shelf in &shelves {
+        print_shelf(shelf);
+    }
+    println!("\n{} rak terkait dalam {took} ms.", shelves.len());
     Ok(())
 }
 

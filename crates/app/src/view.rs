@@ -246,6 +246,8 @@ pub struct Content<'a> {
     pub translation: Option<&'a Load<Translation>>,
     /// Bacaan Latin lirik itu, kalau sudah diminta.
     pub latin: Option<&'a Load<Vec<Option<String>>>>,
+    /// Yang terkait dengan lagu yang sedang diputar, kalau sudah diminta.
+    pub related: Option<&'a Load<Vec<Shelf>>>,
     pub settings: &'a Settings,
     /// Pintasan menu Start sedang dipakai.
     pub start_menu: bool,
@@ -398,6 +400,10 @@ pub enum Action {
     RetryLyrics,
     /// Minta lagi terjemahan dan bacaan Latin yang gagal dimuat.
     RetryTranslation,
+    /// Minta yang terkait dengan lagu ini.
+    NeedRelated(Song),
+    /// Minta lagi yang terkait dengan lagu ini, yang tadi gagal dimuat.
+    RetryRelated,
     /// Muat ulang isi halaman yang sedang dibuka.
     Retry,
     Window(WindowAction),
@@ -511,8 +517,10 @@ pub struct ViewState {
     pub(crate) island: Island,
     /// Layar lirik, kalau sedang terbuka.
     pub(crate) stage: Option<Stage>,
-    /// Kapan isi di samping sampul halaman Sedang diputar terakhir berganti.
+    /// Kapan isi di samping sampul halaman Sedang diputar terakhir berganti,
+    /// dan apakah tab yang baru ada di kanan tab sebelumnya.
     pub(crate) beside_since: f64,
+    pub(crate) beside_from_right: bool,
     /// Kapan daftar saran terakhir dibuka.
     suggest_since: f64,
     /// Letak sorotan tombol halaman di sisi kiri, supaya sorotan yang hilang
@@ -554,6 +562,7 @@ impl Default for ViewState {
             island: Island::default(),
             stage: None,
             beside_since: f64::NEG_INFINITY,
+            beside_from_right: false,
             suggest_since: f64::NEG_INFINITY,
             side_mark: None,
         }
@@ -1405,16 +1414,21 @@ pub(crate) fn player_bar(
     let right = Rect::from_min_max(pos2(inner.right() - right_width, inner.top()), inner.max);
     let middle = Rect::from_min_max(pos2(left.right() + 20.0, inner.top()), pos2(right.left() - 20.0, inner.bottom()));
 
-    // Kiri: sampul dan keterangan lagu. Mengekliknya membuka Sedang diputar.
+    // Kiri: sampul dan keterangan lagu. Mengekliknya membuka Sedang diputar,
+    // dan dari halaman itu kembali ke Beranda.
     const COVER: f32 = 58.0;
     let cover = Rect::from_min_size(pos2(left.left(), left.center().y - COVER / 2.0), Vec2::splat(COVER));
+    let (page, name) = match content.route {
+        Route::Playing => (Route::Home, "Kembali ke Beranda"),
+        _ => (Route::Playing, "Buka Sedang diputar"),
+    };
     let open = (!on_stage).then(|| {
         let open = ui.interact(left, Id::unique("buka-sedang-diputar"), Sense::click());
-        open.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Buka Sedang diputar"));
+        open.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
         open.on_hover_cursor(CursorIcon::PointingHand)
     });
     if open.as_ref().is_some_and(Response::clicked) {
-        actions.push(Action::Go(Route::Playing));
+        actions.push(Action::Go(page));
     }
     if !on_stage {
         // Latar halaman Sedang diputar dan layar lirik disiapkan dari sekarang,

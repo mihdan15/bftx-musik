@@ -83,6 +83,8 @@ fn row(ui: &mut Ui, change: &Change) {
             Mark::Mini => Icon::Mini,
             Mark::Lyrics => Icon::Lines,
             Mark::Queue => Icon::Shuffle,
+            Mark::Related => Icon::Radio,
+            Mark::Home => Icon::Home,
         };
         let area = Rect::from_center_size(rect.center(), Vec2::splat(20.0));
         widgets::paint_icon(ui.painter(), area, icon, theme::accent_text());

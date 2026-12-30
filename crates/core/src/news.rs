@@ -13,6 +13,8 @@ pub enum Mark {
     Mini,
     Lyrics,
     Queue,
+    Related,
+    Home,
 }
 
 impl Mark {
@@ -23,6 +25,8 @@ impl Mark {
             Mark::Mini => "mini",
             Mark::Lyrics => "lyrics",
             Mark::Queue => "queue",
+            Mark::Related => "related",
+            Mark::Home => "home",
         }
     }
 }
@@ -60,31 +64,51 @@ const OFFLINE: Change = Change {
     text: "Tombolnya di samping tanda hati. Lagu yang disimpan ada di Koleksi dan bisa diputar tanpa internet.",
 };
 
+const RELATED: Change = Change {
+    mark: Mark::Related,
+    title: "Terkait",
+    text: "Tab baru di samping Antrean, di halaman Sedang diputar. Isinya lagu yang mirip dan penyanyi serupa.",
+};
+
 /// Yang terbaru lebih dulu.
-const RELEASES: &[Release] = &[Release {
-    version: "0.8.0",
-    windows: &[
-        OFFLINE,
-        Change {
-            mark: Mark::Mini,
-            title: "Panel atas",
-            text: "Mini player bisa menempel di tepi atas layar. Bentuknya dipilih di Pengaturan, bagian Mini player.",
-        },
-        Change {
-            mark: Mark::Lyrics,
-            title: "Lirik di mini player",
-            text: "Baris yang tidak muat sekarang tampil bergantian.",
-        },
-    ],
-    android: &[
-        OFFLINE,
-        Change {
-            mark: Mark::Queue,
-            title: "Antrean",
-            text: "Sesudah acak ditekan, daftarnya langsung menampilkan lagu yang sedang diputar.",
-        },
-    ],
-}];
+const RELEASES: &[Release] = &[
+    Release {
+        version: "0.9.0",
+        windows: &[
+            RELATED,
+            Change {
+                mark: Mark::Home,
+                title: "Kembali ke Beranda",
+                text: "Klik lagu di kiri bawah membuka Sedang diputar. Klik sekali lagi untuk kembali ke Beranda.",
+            },
+        ],
+        android: &[RELATED],
+    },
+    Release {
+        version: "0.8.0",
+        windows: &[
+            OFFLINE,
+            Change {
+                mark: Mark::Mini,
+                title: "Panel atas",
+                text: "Mini player bisa menempel di tepi atas layar. Bentuknya dipilih di Pengaturan, bagian Mini player.",
+            },
+            Change {
+                mark: Mark::Lyrics,
+                title: "Lirik di mini player",
+                text: "Baris yang tidak muat sekarang tampil bergantian.",
+            },
+        ],
+        android: &[
+            OFFLINE,
+            Change {
+                mark: Mark::Queue,
+                title: "Antrean",
+                text: "Sesudah acak ditekan, daftarnya langsung menampilkan lagu yang sedang diputar.",
+            },
+        ],
+    },
+];
 
 /// Yang baru di versi-versi sesudah `seen` sampai versi `running`, yang terbaru
 /// lebih dulu. `seen` versi yang terakhir dibuka, kosong kalau tidak diketahui.

@@ -48,7 +48,7 @@ impl Cx<'_> {
 /// sejauh ini juga, supaya sejajar dengan sampul.
 pub const INSET: f32 = 10.0;
 
-const OFFLINE: &str = "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.";
+pub(crate) const OFFLINE: &str = "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.";
 
 /// Ruang gambar di dalam `rect` yang menyusun isinya dari atas ke bawah.
 pub fn column(ui: &mut Ui, rect: Rect, align: Align) -> Ui {
@@ -166,6 +166,27 @@ pub enum Place {
     Own(PlaylistId, usize),
 }
 
+/// Keterangan sebuah baris lagu di daftarnya.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Row {
+    /// Urutannya, dihitung dari 0.
+    pub index: usize,
+    pub lead: Lead,
+    /// Lagunya sedang diputar.
+    pub current: bool,
+    pub place: Place,
+    /// Ada kolom untuk panjang lagunya. Rak dari YouTube Music tidak membawa
+    /// panjang lagu, jadi tempatnya dipakai judulnya.
+    pub lengths: bool,
+}
+
+impl Row {
+    /// Baris bersampul di daftar biasa.
+    pub fn covered(index: usize, current: bool) -> Row {
+        Row { index, lead: Lead::Cover, current, place: Place::List, lengths: true }
+    }
+}
+
 pub const ROW_HEIGHT: f32 = 60.0;
 const ROW_COVER: f32 = 44.0;
 /// Jarak antar baris lagu.
@@ -219,7 +240,7 @@ pub fn song_list(ui: &mut Ui, cx: &mut Cx<'_>, songs: &[Song], shown: usize, lea
             Some(current) => current == index,
             None => cx.playing().is_some_and(|playing| playing.video_id == song.video_id),
         };
-        if song_row(ui, cx, index, song, lead, is_current, Place::List).clicked() {
+        if song_row(ui, cx, song, Row { lead, ..Row::covered(index, is_current) }).clicked() {
             cx.actions.push(Action::Play { songs: songs.to_vec(), index });
         }
     });
@@ -238,16 +259,9 @@ fn prepare_when_pressed(ui: &Ui, cx: &mut Cx<'_>, response: &Response, song: &So
 /// menu lagu.
 ///
 /// Baris lagu yang sedang diputar diberi latar aksen dan batang yang naik
-/// turun. `place` tempat barisnya, supaya lagunya bisa dihapus dari sana.
-pub fn song_row(
-    ui: &mut Ui,
-    cx: &mut Cx<'_>,
-    index: usize,
-    song: &Song,
-    lead: Lead,
-    current: bool,
-    place: Place,
-) -> Response {
+/// turun.
+pub fn song_row(ui: &mut Ui, cx: &mut Cx<'_>, song: &Song, row: Row) -> Response {
+    let Row { index, lead, current, place, lengths } = row;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let artists = song.artist_line();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}, {artists}", song.title)));
@@ -270,11 +284,11 @@ pub fn song_row(
         painter.rect_filled(rect, 14, theme::veil((14.0 * lighting) as u8));
     }
 
-    let inner = rect.shrink2(vec2(INSET + 4.0, 0.0));
+    let inner = rect.shrink2(vec2(INSET, 0.0));
     let lead_width = if lead == Lead::Number { 36.0 } else { ROW_COVER + 16.0 };
     let (lead_rect, rest) = inner.split_left_right_at_x(inner.left() + lead_width);
     let (rest, more_column) = rest.split_left_right_at_x(rest.right() - 38.0);
-    let (rest, length) = rest.split_left_right_at_x(rest.right() - 54.0);
+    let (rest, length) = rest.split_left_right_at_x(rest.right() - if lengths { 54.0 } else { 0.0 });
     let (rest, heart_column) = rest.split_left_right_at_x(rest.right() - 40.0);
     // Di halaman album semua lagunya dari album itu, jadi namanya tidak
     // diulang di tiap baris.
@@ -671,8 +685,9 @@ pub enum Look {
     Tiles,
 }
 
-/// Cara menggambar rak berisi `cards`.
-pub fn look_of<'a>(cards: impl Iterator<Item = CardRef<'a>> + Clone) -> Look {
+/// Cara menggambar rak berisi `cards`. Panelnya terlalu sempit untuk ubin
+/// lebar.
+pub fn look_of<'a>(cards: impl Iterator<Item = CardRef<'a>> + Clone, fit: Fit) -> Look {
     let total = cards.clone().count();
     let songs = cards.clone().filter(|card| matches!(card, CardRef::Song(_))).count();
     let videos = cards.clone().filter(|card| card.thumbnail().is_some_and(is_video_picture)).count();
@@ -680,7 +695,7 @@ pub fn look_of<'a>(cards: impl Iterator<Item = CardRef<'a>> + Clone) -> Look {
         cards.clone().filter(|card| matches!(card, CardRef::Link(link) if matches!(link.target, Target::Playlist(_))));
     if total > 0 && songs == total {
         if videos * 2 > total { Look::Videos } else { Look::Rows }
-    } else if (2..=4).contains(&total) && playlists.count() == total {
+    } else if fit == Fit::Page && (2..=4).contains(&total) && playlists.count() == total {
         Look::Tiles
     } else {
         Look::Cards
@@ -695,7 +710,6 @@ fn spread(width: f32, smallest: f32, gap: f32) -> (usize, f32) {
 }
 
 const CARD_GAP: f32 = 4.0;
-const CARD_SMALLEST: f32 = 176.0;
 const ROWS_PER_COLUMN: usize = 4;
 const COLUMN_GAP: f32 = 12.0;
 const COLUMN_SMALLEST: f32 = 320.0;
@@ -703,17 +717,45 @@ const VIDEO_GAP: f32 = 4.0;
 const VIDEO_SMALLEST: f32 = 264.0;
 const TILE_GAP: f32 = 16.0;
 
+/// Ukuran sebuah rak menurut tempatnya.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fit {
+    /// Selebar halaman.
+    Page,
+    /// Panel di samping sampul di halaman Sedang diputar.
+    Panel,
+}
+
+impl Fit {
+    /// Kartu paling sempit.
+    fn card(self) -> f32 {
+        match self {
+            Fit::Page => 176.0,
+            Fit::Panel => 122.0,
+        }
+    }
+
+    /// Tinggi baris judulnya, besar hurufnya, dan sisi tombol gesernya.
+    fn header(self) -> [f32; 3] {
+        match self {
+            Fit::Page => [40.0, 22.0, 32.0],
+            Fit::Panel => [34.0, 16.0, 28.0],
+        }
+    }
+}
+
 /// Tombol putar bulat di pojok kanan bawah `cover`, yang muncul saat kartunya
 /// ditunjuk. `shown` 0 sampai 1 mengikuti munculnya. Mengembalikan benar kalau
 /// diklik.
 fn play_badge(ui: &mut Ui, cover: Rect, id: Id, shown: f32, label: &str) -> bool {
-    const SIZE: f32 = 44.0;
     if shown <= 0.01 {
         return false;
     }
+    let size = (cover.width() * 0.32).clamp(34.0, 44.0);
+    let edge = size * 0.23;
     let lift = (1.0 - shown) * 10.0;
-    let center = cover.right_bottom() - vec2(SIZE / 2.0 + 10.0, SIZE / 2.0 + 10.0 - lift);
-    let rect = Rect::from_center_size(center, Vec2::splat(SIZE));
+    let center = cover.right_bottom() - vec2(size / 2.0 + edge, size / 2.0 + edge - lift);
+    let rect = Rect::from_center_size(center, Vec2::splat(size));
     let mut clicked = false;
     let mut hovered = false;
     if shown > 0.5 {
@@ -723,11 +765,11 @@ fn play_badge(ui: &mut Ui, cover: Rect, id: Id, shown: f32, label: &str) -> bool
         clicked = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
     }
     let painter = ui.painter();
-    let size = if hovered { SIZE / 2.0 + 1.5 } else { SIZE / 2.0 };
-    let circle = Rect::from_center_size(center, Vec2::splat(2.0 * size));
-    paint::glow(painter, circle, size, Color32::from_black_alpha(160).gamma_multiply(shown), 16);
+    let radius = if hovered { size / 2.0 + 1.5 } else { size / 2.0 };
+    let circle = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
+    paint::glow(painter, circle, radius, Color32::from_black_alpha(160).gamma_multiply(shown), 16);
     paint::disc(painter, circle, theme::accent().gamma_multiply(shown));
-    let icon = Rect::from_center_size(center + vec2(1.0, 0.0), Vec2::splat(SIZE * 0.42));
+    let icon = Rect::from_center_size(center + vec2(1.0, 0.0), Vec2::splat(size * 0.42));
     widgets::paint_icon(painter, icon, Icon::Play, theme::on_accent().gamma_multiply(shown));
     clicked
 }
@@ -933,8 +975,9 @@ pub fn shelf<'a>(
     salt: (&str, usize),
     title: &str,
     cards: impl Iterator<Item = CardRef<'a>> + Clone,
+    fit: Fit,
 ) {
-    let look = look_of(cards.clone());
+    let look = look_of(cards.clone(), fit);
     let songs: Vec<&Song> = cards
         .clone()
         .filter_map(|card| match card {
@@ -945,7 +988,7 @@ pub fn shelf<'a>(
     let mut picked: Option<(CardRef<'a>, Picked)> = None;
 
     if look == Look::Tiles {
-        header(ui, title, None);
+        header(ui, title, None, fit);
         let count = cards.clone().count();
         let width = ui.available_width();
         let tile_width = (width - (count as f32 - 1.0) * TILE_GAP) / count as f32;
@@ -965,7 +1008,7 @@ pub fn shelf<'a>(
         // Posisi geser dan batasnya dari bingkai lalu, untuk tombol geser.
         let metrics = ui.make_persistent_id(("rak", salt));
         let [offset, max]: [f32; 2] = ui.data(|data| data.get_temp(metrics)).unwrap_or([0.0, 0.0]);
-        let turn = header(ui, title, Some((metrics, offset, max)));
+        let turn = header(ui, title, Some((metrics, offset, max)), fit);
 
         let width = ui.available_width();
         let (stride, unit_gap) = match look {
@@ -978,7 +1021,7 @@ pub fn shelf<'a>(
                 (card + VIDEO_GAP, VIDEO_GAP)
             }
             Look::Cards | Look::Tiles => {
-                let (_, card) = spread(width, CARD_SMALLEST, CARD_GAP);
+                let (_, card) = spread(width, fit.card(), CARD_GAP);
                 (card + CARD_GAP, CARD_GAP)
             }
         };
@@ -996,6 +1039,7 @@ pub fn shelf<'a>(
                     }
                     match look {
                         Look::Rows => {
+                            let lengths = songs.iter().any(|song| song.duration_secs.is_some());
                             for (number, column) in songs.chunks(ROWS_PER_COLUMN).enumerate() {
                                 let first = number * ROWS_PER_COLUMN;
                                 ui.allocate_ui_with_layout(
@@ -1006,10 +1050,8 @@ pub fn shelf<'a>(
                                         ui.spacing_mut().item_spacing.y = ROW_GAP;
                                         for (row, song) in column.iter().enumerate() {
                                             let current = cx.playing().is_some_and(|now| now.video_id == song.video_id);
-                                            let place = Place::List;
-                                            if song_row(ui, cx, first + row, song, Lead::Cover, current, place)
-                                                .clicked()
-                                            {
+                                            let row = Row { lengths, ..Row::covered(first + row, current) };
+                                            if song_row(ui, cx, song, row).clicked() {
                                                 picked = Some((CardRef::Song(song), Picked::Card));
                                             }
                                         }
@@ -1057,16 +1099,15 @@ pub fn shelf<'a>(
 /// Judul rak. Kalau `scroll` diberikan (ID, posisi geser, batas geser) dan
 /// isinya tidak muat, tombol geser ikut digambar. Mengembalikan arah geser
 /// yang diminta: -1, 0, atau 1.
-fn header(ui: &mut Ui, title: &str, scroll: Option<(Id, f32, f32)>) -> f32 {
-    const HEIGHT: f32 = 40.0;
-    const ARROW: f32 = 32.0;
-    let (_, header) = ui.allocate_space(vec2(ui.available_width(), HEIGHT));
+fn header(ui: &mut Ui, title: &str, scroll: Option<(Id, f32, f32)>, fit: Fit) -> f32 {
+    let [height, points, arrow] = fit.header();
+    let (_, header) = ui.allocate_space(vec2(ui.available_width(), height));
     let mut title_rect = header.shrink2(vec2(INSET, 0.0));
     let mut turn = 0.0;
     if let Some((metrics, offset, max)) = scroll.filter(|(_, _, max)| *max > 0.5) {
         let right =
-            Rect::from_center_size(pos2(header.right() - INSET - ARROW / 2.0, header.center().y), Vec2::splat(ARROW));
-        let left = right.translate(vec2(-(ARROW + 8.0), 0.0));
+            Rect::from_center_size(pos2(header.right() - INSET - arrow / 2.0, header.center().y), Vec2::splat(arrow));
+        let left = right.translate(vec2(-(arrow + 8.0), 0.0));
         title_rect.max.x = left.left() - 12.0;
         let (left_id, right_id) = (metrics.with("kiri"), metrics.with("kanan"));
         let label = format!("Geser {title} ke kiri");
@@ -1080,8 +1121,13 @@ fn header(ui: &mut Ui, title: &str, scroll: Option<(Id, f32, f32)>) -> f32 {
             turn = 1.0;
         }
     }
-    text_in(ui, title_rect, Align::Min, RichText::new(title).font(theme::bold(22.0)).color(theme::text()));
+    text_in(ui, title_rect, Align::Min, RichText::new(title).font(theme::bold(points)).color(theme::text()));
     turn
+}
+
+/// Judul bagian di panel samping sampul, sama dengan judul raknya.
+pub fn panel_title(ui: &mut Ui, title: &str) {
+    header(ui, title, None, Fit::Panel);
 }
 
 #[cfg(test)]
@@ -1107,7 +1153,7 @@ mod tests {
     }
 
     fn look(cards: &[Card]) -> Look {
-        look_of(cards.iter().map(CardRef::from))
+        look_of(cards.iter().map(CardRef::from), Fit::Page)
     }
 
     #[test]
