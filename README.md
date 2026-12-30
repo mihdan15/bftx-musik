@@ -36,6 +36,7 @@ Berkas untuk Windows belum ditandatangani sertifikat penerbit, jadi SmartScreen 
 - Cari lagu, album, penyanyi, dan playlist, atau buka Jelajahi untuk melihat suasana, rilis baru, dan tangga lagu.
 - Huruf liriknya menyala mengikuti nyanyian. Lirik bisa dibesarkan sampai mengisi layar, diterjemahkan ke 22 bahasa, dan diberi bacaan Latin.
 - Lagu di antrean bisa digeser ke urutan lain. Setelah antrean habis, lagu yang mirip diputar sendiri.
+- Tab Terkait berisi lagu yang mirip dengan lagu yang sedang diputar, penyanyi serupa, album, dan playlist.
 - Playlist buatan sendiri, lagu disukai, album dan penyanyi yang disimpan, dan riwayat putar ada di perangkat, tanpa akun.
 - Sembilan belas tema, termasuk yang mengikuti warna sampul lagu. Warna aksennya bisa diganti.
 - Equalizer 10 pita, timer tidur, dan kekerasan suara yang disamakan antar lagu.
